@@ -21,10 +21,10 @@ Same host as below.
 
 | Build | agent_unittests | agent_integration_tests | M1 and M2 tests |
 | --- | --- | --- | --- |
-| Release | 14/14 | 19/19 | pass |
-| Debug (DCHECKs) | 14/14 | 19/19 | pass |
-| ASan with leak detection | 14/14 | 19/19 | pass |
-| UBSan | 14/14 | 19/19 | pass |
+| Release | 14/14 | 20/20 | pass |
+| Debug (DCHECKs) | 14/14 | 20/20 | pass |
+| ASan with leak detection | 14/14 | 20/20 | pass |
+| UBSan | 14/14 | 20/20 | pass |
 
 Sanitizers do not instrument the prebuilt Foundation. The agent integration program also passed 24 runs executed in parallel. The `miniswe` binary was driven by a script through a pseudo-terminal and pipes against a local scripted model: confirm, reject, Ctrl+C at a prompt and during a command, end of input, control characters, a non-ASCII task, step limit, usage error. That script is not part of the repository. The line editor was also checked by hand in tmux: cursor movement, insertion and erasing in CJK text, also across wrapped lines, and terminal settings after Ctrl+C. Resizing the window while typing can garble the display (the text entered is unaffected).
 
@@ -44,11 +44,11 @@ Not verified: whether models solve realistic tasks with these prompts, a non-zer
 | turn p50, btrfs | 2.7 ms | 3.6 ms | not measured |
 | peak RSS | 21 MB | 46 MB | 281 MB |
 
-Before the trajectory write dropped `fsync`, the C++ turn on btrfs was 5.9 ms (201 syncs, 0.53 s in total); upstream does not sync. C++ turn time grows with the history; the cause was not profiled.
+Before the trajectory write dropped `fsync`, the C++ turn on btrfs was 5.9 ms (201 syncs, 0.53 s in total); upstream does not sync. C++ turn time grew with the history. Timing the parts showed that most of the growth was saving: cloning and re-serializing the whole history each step (0.2 ms in the first 20 steps, 1.8 ms in the last 20), then request encoding (0.1 to 0.7 ms). Each message is now serialized once and cached.
 
 A later run on tmpfs added [pi](https://github.com/earendil-works/pi) 1.8.0 (Node 24), a different agent rather than a port: it streams, appends to a session log and sends its own prompt. Print mode, bash tool only, extensions and context files off: 1-step run 183 ms, turn p50 4.6 ms (4.3 first 20, 5.4 last 20), 200 steps 1.15 s, peak RSS 206 MB. C++ in the same run: 15 ms, 2.9 ms, 0.61 s, 21 MB.
 
-The run of the committed script quoted in the README (installed as `bench/README.md` says, 5 rounds, load 2.3): C++ / pi / Python requests / Python LiteLLM, 1-step run 14 / 178 / 149 / 1967 ms; 200 steps 0.60 / 1.17 / 0.99 / 3.35 s; turn p50 2.7 / 4.6 / 3.9 / 6.8 ms; peak RSS 22 / 206 / 46 / 281 MB.
+The run quoted in the README, with that cache (installed as `bench/README.md` says, 5 rounds, load 3.6): C++ / Python direct HTTP / Python LiteLLM / pi, 1-step run 14 / 148 / 1969 / 180 ms; 200 steps 0.45 / 0.97 / 3.33 / 1.17 s; turn p50 2.0 / 3.9 / 6.6 / 4.6 ms (last 20: 2.5 / 4.4 / 7.6 / 5.9); CPU 0.39 / 0.87 / 3.30 / 1.54 s; peak RSS 22 / 46 / 281 / 209 MB. The tables above are from before the cache.
 
 ## Milestone 2, 2026-12-06
 

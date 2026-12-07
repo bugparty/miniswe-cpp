@@ -2,17 +2,23 @@
 
 ## 14 ms to start. 22 MB of memory.
 
-**On the same scripted job, MiniSWE++ starts over 100× sooner and finishes 200 steps 5× faster than mini-SWE-agent's default Python setup.**
+How much time and memory does the **agent itself** cost, leaving the model out? Four programs did the same job: a fake model on localhost asks for `echo hello` 200 times, then ends the run.
 
-| 200 agent steps | **MiniSWE++** | [pi](https://github.com/earendil-works/pi) (Node) | mini-SWE-agent (`requests`) | mini-SWE-agent (LiteLLM, default) |
+| | **MiniSWE++** | mini-SWE-agent, direct HTTP | mini-SWE-agent, default (LiteLLM) | pi |
 | --- | --- | --- | --- | --- |
-| Start and finish one step | **14 ms** | 178 ms | 149 ms | 1967 ms |
-| Total time | **0.60 s** | 1.17 s | 0.99 s | 3.35 s |
-| Overhead per step (median) | **2.7 ms** | 4.6 ms | 3.9 ms | 6.8 ms |
-| CPU time | **0.55 s** | 1.55 s | 0.87 s | 3.29 s |
-| Peak memory | **22 MB** | 206 MB | 46 MB | 281 MB |
+| Start, run one step, exit | **14 ms** | 148 ms | 1969 ms | 180 ms |
+| 200 steps | **0.45 s** | 0.97 s | 3.33 s | 1.17 s |
+| Agent time per step (median) | **2.0 ms** | 3.9 ms | 6.6 ms | 4.6 ms |
+| CPU time, 200 steps | **0.39 s** | 0.87 s | 3.30 s | 1.54 s |
+| Peak memory | **22 MB** | 46 MB | 281 MB | 209 MB |
 
-The fine print: this measures the agent, not the model. All four talked to the same scripted model on localhost and ran `echo hello`; with a real model, each step waits seconds for the reply and these milliseconds disappear. The per-step lead over the `requests` setup shrinks as the history grows. pi is a different, fuller agent (run here with only its bash tool), not a port. One machine, not idle. [Run it yourself](bench/README.md).
+Who is who:
+
+- **mini-SWE-agent, default (LiteLLM)**: the Python original as it comes. It reaches models through [LiteLLM](https://github.com/BerriAI/litellm), an adapter library that offers one interface to 100+ model providers (request translation, error types, cost). It is what you get unless you choose another model class, and it does much more than MiniSWE++, which speaks only the OpenAI Chat Completions format. Loading it is a large part of that two-second start and of the memory.
+- **mini-SWE-agent, direct HTTP**: the same Python agent with its `OpenRouterModel` class, which sends the HTTP requests itself, without an adapter library. This is the closer comparison. (Here it is pointed at the local fake model.)
+- **[pi](https://github.com/earendil-works/pi)**: a coding agent for Node. Not a port of mini-SWE-agent and fuller than either; run with only its bash tool.
+
+**What this does not show:** nothing about how well tasks get solved, and little about real-world speed. A real model takes seconds per step, so a few milliseconds of agent time will not be noticed; the start-up time and memory are what you would feel. One machine, not idle. [Run it yourself](bench/README.md).
 
 A C++ rewrite of [mini-SWE-agent](https://github.com/SWE-agent/mini-swe-agent) (Python) .
 
@@ -28,9 +34,9 @@ build/miniswe --base-url=https://openrouter.ai/api/v1 --model=<a model that supp
   --task="fix the failing test" --cwd=<repository>
 ```
 
-The key can also go in `~/.config/miniswe/.env`, one line `OPENROUTER_API_KEY=...` (quotes optional, a leading `export ` optional). Or pass `--env-file=that-file` when you start it; names in that file win over the home-directory one. The model and the URL can live in the same file: `MINISWE_MODEL`, `MINISWE_BASE_URL`.
+A `.env` file in the current directory is **not** picked up automatically. Pass `--env-file=.env`, or put the file at `~/.config/miniswe/.env`, which is always read. (Otherwise a repository you did not write could send your key to a server of its choosing.) A line is `OPENROUTER_API_KEY=...`; `MINISWE_MODEL` and `MINISWE_BASE_URL` can go in the same file.
 
-Easy to get wrong: a `./.env` in the repository **is not** read. On purpose — an untrusted repository that could change the endpoint would receive your key. A name already set in the environment wins, and an empty value counts, so a blank `OPENROUTER_API_KEY` in your shell means the one in the file is ignored. These values are not passed to commands, but commands run as you and can read the files.
+Variables already set in your shell win over the files, even if empty, and `--env-file` wins over the one in your home directory. Commands the model runs do not receive these values, but they can read the files.
 
 By default every command waits for you to say yes. **This is not a sandbox**: commands run with your permissions, so they can do whatever you can. See [environment](docs/environment.md).
 
