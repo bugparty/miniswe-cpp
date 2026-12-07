@@ -17,6 +17,23 @@ namespace miniswe::agent {
 namespace {
 
 constexpr char kVersion[] = "miniswe-cpp (port of mini-swe-agent 2.4.6)";
+constexpr char kTrajectoryFormat[] = "mini-swe-agent-1.1";
+
+// |value| pretty-printed, continuation lines starting with |indent|. Newlines inside JSON
+// strings are escaped, so every newline in the text is layout.
+std::optional<std::string> PrettyJson(base::ValueView value, std::string_view indent) {
+  std::optional<std::string> json =
+      base::WriteJsonWithOptions(value, base::JSONWriter::OPTIONS_PRETTY_PRINT);
+  if (!json) return std::nullopt;
+  if (json->ends_with('\n')) json->pop_back();
+  std::string out;
+  out.reserve(json->size() + json->size() / 4);
+  for (char c : *json) {
+    out += c;
+    if (c == '\n') out += indent;
+  }
+  return out;
+}
 
 double Now() { return base::Time::Now().InSecondsFSinceUnixEpoch(); }
 
@@ -185,6 +202,7 @@ void DefaultAgent::Run(std::string task, RunCallback on_done) {
   running_ = true;
   on_done_ = std::move(on_done);
   messages_.clear();
+  message_json_.clear();
   n_consecutive_format_errors_ = 0;
 
   struct utsname u = {};
@@ -528,7 +546,7 @@ std::string DefaultAgent::AgentType() const {
   return "miniswe.agent.DefaultAgent";
 }
 
-base::DictValue DefaultAgent::Serialize() const {
+base::DictValue DefaultAgent::Info() const {
   std::string exit_status, submission;
   if (!messages_.empty()) {
     if (const base::DictValue* extra = messages_.back().GetDict().FindDict("extra")) {
@@ -564,24 +582,41 @@ base::DictValue DefaultAgent::Serialize() const {
                                .Set("model_type", "miniswe.openai.ChatCompletionClient")
                                .Set("environment", std::move(environment))
                                .Set("environment_type", "miniswe.environment.LocalEnvironment");
-  base::DictValue info = base::DictValue()
-                             .Set("model_stats", std::move(stats))
-                             .Set("config", std::move(config))
-                             .Set("mini_version", kVersion)
-                             .Set("exit_status", exit_status)
-                             .Set("submission", submission);
   return base::DictValue()
-      .Set("info", std::move(info))
+      .Set("model_stats", std::move(stats))
+      .Set("config", std::move(config))
+      .Set("mini_version", kVersion)
+      .Set("exit_status", exit_status)
+      .Set("submission", submission);
+}
+
+base::DictValue DefaultAgent::Serialize() const {
+  return base::DictValue()
+      .Set("info", Info())
       .Set("messages", messages_.Clone())
-      .Set("trajectory_format", "mini-swe-agent-1.1");
+      .Set("trajectory_format", kTrajectoryFormat);
 }
 
 bool DefaultAgent::Save() {
   if (config_.output_path.empty()) return true;
   save_error_.clear();
-  std::optional<std::string> json =
-      base::WriteJsonWithOptions(Serialize(), base::JSONWriter::OPTIONS_PRETTY_PRINT);
-  if (!json || !WriteTrajectory(config_.output_path, *json)) {
+  while (message_json_.size() < messages_.size()) {
+    std::optional<std::string> message = PrettyJson(messages_[message_json_.size()], "      ");
+    if (!message) break;
+    message_json_.push_back(std::move(*message));
+  }
+  std::optional<std::string> info = PrettyJson(Info(), "   ");
+  bool saved = info && message_json_.size() == messages_.size();
+  if (saved) {
+    std::string json = "{\n   \"info\": " + *info + ",\n   \"messages\": [";
+    for (size_t i = 0; i < message_json_.size(); ++i) {
+      json += i == 0 ? "\n      " : ",\n      ";
+      json += message_json_[i];
+    }
+    json += std::string("\n   ],\n   \"trajectory_format\": \"") + kTrajectoryFormat + "\"\n}\n";
+    saved = WriteTrajectory(config_.output_path, json);
+  }
+  if (!saved) {
     save_error_ = "could not write " + config_.output_path.value();
     return false;
   }
