@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agent overhead: miniswe against mini-SWE-agent (Python) and pi (Node).
+"""Agent overhead: miniswe against mini-SWE-agent (Python), pi (Node) and Codex CLI (Rust).
 
 Every agent talks to the same scripted model on localhost, which asks for `echo hello`
 N times and then ends the run. No real model, network access or API key is involved.
@@ -49,6 +49,14 @@ assert agent.run("bench")["exit_status"] == "Submitted"
 '''
 
 
+# Codex features that do nothing for a run of shell commands. shell_snapshot stays on:
+# without it every command starts a full login shell.
+CODEX_OFF = ("apps", "plugins", "remote_plugin", "multi_agent", "goals", "hooks", "image_generation",
+             "browser_use", "browser_use_external", "in_app_browser", "computer_use", "tool_suggest",
+             "daemon_auto_start", "daemon_updates", "sleep_tool", "skill_mcp_dependency_install",
+             "workspace_dependencies", "enable_request_compression")
+
+
 class Run:
     """What the server saw during one agent process."""
 
@@ -64,7 +72,42 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def event_stream(self, text):
+        data = text.encode()
+        self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
+                         b"%x\r\n%s\r\n0\r\n\r\n" % (len(data), data))
+
+    def responses(self):
+        """The Responses API, which is all Codex speaks."""
+        received = time.perf_counter()
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        run = Handler.run
+        if run.sent is not None:
+            run.turns.append(received - run.sent)
+        index, run.requests = run.requests, run.requests + 1
+        run.results = sum(1 for item in request["input"]
+                          if item.get("type") == "function_call_output" and "hello" in json.dumps(item.get("output")))
+        if index < run.steps:  # login=False: a plain shell, as miniswe uses
+            item = {"type": "function_call", "name": "exec_command", "call_id": f"c{index}",
+                    "arguments": json.dumps({"cmd": COMMAND, "login": False})}
+        else:
+            item = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "done"}]}
+        usage = {"input_tokens": 1, "input_tokens_details": None, "output_tokens": 1,
+                 "output_tokens_details": None, "total_tokens": 2}
+        events = [{"type": "response.created", "response": {"id": f"r{index}"}},
+                  {"type": "response.output_item.done", "output_index": 0, "item": item},
+                  {"type": "response.completed", "response": {"id": f"r{index}", "usage": usage}}]
+        self.event_stream("".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events))
+        run.sent = time.perf_counter()
+
     def do_POST(self):
+        if self.path.endswith("/responses"):
+            return self.responses()
         received = time.perf_counter()
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         run = Handler.run
@@ -89,16 +132,14 @@ class Handler(BaseHTTPRequestHandler):
                         + event({"tool_calls": [{"index": 0, **call}]}) + event({}, "tool_calls", USAGE))
             else:
                 text = event({"role": "assistant", "content": "done"}) + event({}, "stop", USAGE)
-            data = (text + "data: [DONE]\n\n").encode()
-            head = b"Content-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n"
-            data = b"%x\r\n%s\r\n0\r\n\r\n" % (len(data), data)
+            self.event_stream(text + "data: [DONE]\n\n")
         else:
             data = json.dumps({"id": "x", "object": "chat.completion", "created": 0, "model": "mock",
                                "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
                                    "role": "assistant", "content": "next", "tool_calls": [call]}}],
                                "usage": USAGE}).encode()
-            head = b"Content-Type: application/json\r\nContent-Length: %d\r\n" % len(data)
-        self.wfile.write(b"HTTP/1.1 200 OK\r\n" + head + b"\r\n" + data)
+            self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
+                             % (len(data), data))
         run.sent = time.perf_counter()
 
 
@@ -107,6 +148,9 @@ def main():
     parser.add_argument("--miniswe", default="build/miniswe", help="Release build of miniswe")
     parser.add_argument("--python", help="interpreter that has mini-swe-agent installed")
     parser.add_argument("--pi", help="pi's dist entry, e.g. node_modules/.bin/pi")
+    parser.add_argument("--codex", help="Codex CLI's native binary (not the npx or node launcher)")
+    parser.add_argument("--codex-no-sandbox", action="store_true",
+                        help="also measure Codex with its sandbox OFF (danger-full-access)")
     parser.add_argument("--steps", type=int, default=200)
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--workdir", help="where agents write their logs (default: a temporary directory)")
@@ -146,6 +190,24 @@ def main():
              "--model", "mock", "--thinking", "off", "--session-dir", f"{work}/pi/sessions", "bench"],
             dict(env, PATH=f"{os.path.dirname(node)}:/usr/bin:/bin", PI_CODING_AGENT_DIR=f"{work}/pi",
                  PI_OFFLINE="1"))
+
+    if args.codex:
+        provider = ("{name='mock',base_url='%s',env_key='BENCH_KEY',wire_api='responses',"
+                    "request_max_retries=0,stream_max_retries=0}" % base)
+        options = ["-m", "mock", "-c", "model_provider='mock'", "-c", f"model_providers.mock={provider}",
+                   "-c", "model_context_window=10000000", "-c", "web_search='disabled'",
+                   "-c", "project_doc_max_bytes=0", "-c", "analytics.enabled=false",
+                   "-c", "check_for_update_on_startup=false", "-c", "tools.view_image=false"]
+        for feature in CODEX_OFF:
+            options += ["--disable", feature]
+        sandboxes = [("Codex, sandboxed", "read-only")]
+        if args.codex_no_sandbox:
+            sandboxes.append(("Codex, sandbox off", "danger-full-access"))
+        for name, sandbox in sandboxes:
+            home = f"{work}/codex-{sandbox}"  # never the caller's own Codex directory
+            os.makedirs(home, exist_ok=True)
+            agents[name] = ([os.path.abspath(args.codex), "exec", "--skip-git-repo-check", "--sandbox", sandbox,
+                             *options, "bench"], dict(env, HOME=home, CODEX_HOME=home, BENCH_KEY="dummy"))
 
     def measure(name, steps):
         command, command_env = agents[name]
