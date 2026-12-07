@@ -7,7 +7,25 @@
 #include <string>
 #include <vector>
 
+#include "base/containers/span.h"
+#include "base/functional/bind.h"
+#include "base/test/bind.h"
 #include "base/json/json_reader.h"
+#include "base/time/time.h"
+#include "net/base/io_buffer.h"
+#include "net/base/ip_address.h"
+#include "net/base/ip_endpoint.h"
+#include "net/base/net_errors.h"
+#include "net/cert/x509_certificate.h"
+#include "net/cert/x509_util.h"
+#include "net/log/net_log_source.h"
+#include "net/socket/ssl_server_socket.h"
+#include "net/socket/stream_socket.h"
+#include "net/socket/tcp_server_socket.h"
+#include "net/ssl/ssl_server_config.h"
+#include "third_party/boringssl/src/include/openssl/bn.h"
+#include "third_party/boringssl/src/include/openssl/evp.h"
+#include "third_party/boringssl/src/include/openssl/rsa.h"
 #include "tests/fixtures/stream_fixtures.h"
 #include "tests/integration/integration_util.h"
 
@@ -707,6 +725,52 @@ MINISWE_TEST(Integration_RejectedRequestsCompleteOnceAsynchronously) {
     ASSERT_TRUE(WaitDone(rec));
     EXPECT_TRUE(rec.result->error->category == ErrorCategory::kInvalidRequest);
   }
+}
+
+// An untrusted certificate is a TLS error (not a retryable network error), and the
+// request is never sent. Key and certificate are made here; none is stored in the tree.
+MINISWE_TEST(Integration_UntrustedCertificateIsATlsError) {
+  bssl::UniquePtr<EVP_PKEY> key(EVP_PKEY_new());
+  bssl::UniquePtr<RSA> rsa(RSA_new());
+  bssl::UniquePtr<BIGNUM> exponent(BN_new());
+  ASSERT_TRUE(BN_set_word(exponent.get(), RSA_F4));
+  ASSERT_TRUE(RSA_generate_key_ex(rsa.get(), 2048, exponent.get(), nullptr));
+  ASSERT_TRUE(EVP_PKEY_set1_RSA(key.get(), rsa.get()));
+  std::string der;
+  ASSERT_TRUE(net::x509_util::CreateSelfSignedCert(
+      key.get(), net::x509_util::DIGEST_SHA256, "CN=localhost", 1,
+      base::Time::Now() - base::Days(1), base::Time::Now() + base::Days(1), {}, &der));
+  auto certificate = net::X509Certificate::CreateFromBytes(base::as_byte_span(der));
+  ASSERT_TRUE(certificate);
+  auto tls = net::CreateSSLServerContext(certificate.get(), key.get(), net::SSLServerConfig());
+
+  net::TCPServerSocket listener(nullptr, net::NetLogSource());
+  ASSERT_TRUE(listener.Listen(net::IPEndPoint(net::IPAddress::IPv4Localhost(), 0), 4,
+                              std::nullopt) == net::OK);
+  net::IPEndPoint endpoint;
+  ASSERT_TRUE(listener.GetLocalAddress(&endpoint) == net::OK);
+
+  std::unique_ptr<net::StreamSocket> accepted;
+  std::unique_ptr<net::SSLServerSocket> server;
+  auto handshake = [&] {
+    server = tls->CreateSSLServerSocket(std::move(accepted));
+    server->Handshake(base::BindOnce([](int) {}));
+  };
+  const int accepting = listener.Accept(
+      &accepted, base::BindLambdaForTesting([&](int result) {
+        if (result == net::OK) handshake();
+      }));
+  if (accepting == net::OK) handshake();
+
+  ClientConfig config;
+  config.base_url = "https://127.0.0.1:" + std::to_string(endpoint.port()) + "/v1";
+  config.api_key = "test-key";
+  ChatCompletionClient client(config);
+  Recorder rec;
+  rec.handle = client.CreateCompletion(SimpleRequest(), rec.Completion());
+  ASSERT_TRUE(WaitDone(rec));
+  ASSERT_TRUE(rec.result->error.has_value());
+  EXPECT_TRUE(rec.result->error->category == ErrorCategory::kTls);
 }
 
 // Redirects are never followed and credentials never leave the origin.
