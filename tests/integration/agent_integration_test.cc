@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
@@ -244,6 +245,12 @@ MINISWE_TEST(FixesABugInARepositoryAndRunsItsTests) {
   int mode = 0;
   ASSERT_TRUE(base::GetPosixFilePermissions(f.config.output_path, &mode));
   EXPECT_EQ(mode & 077, 0);
+  // Saving after every step leaves no temporary files behind.
+  base::FileEnumerator saved(f.config.output_path.DirName(), false,
+                             base::FileEnumerator::FILES);
+  int files = 0;
+  while (!saved.Next().empty()) ++files;
+  EXPECT_EQ(files, 1);
   EXPECT_EQ(f.done_count, 1);
 }
 

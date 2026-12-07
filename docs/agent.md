@@ -27,7 +27,7 @@ The run ends when a command exits 0 and its first output line is `COMPLETE_TASK_
 
 ## Trajectory
 
-Written after every step (atomically, mode 0600) in upstream's `mini-swe-agent-1.1` layout: `info` (`model_stats`, `config`, `mini_version`, `exit_status`, `submission`), `messages`, `trajectory_format`. **It contains the task, all command output and model replies, so it may contain secrets.** The API key is not written.
+Written after every step (temporary file and rename, mode 0600; not `fsync`ed, so a power cut can lose it) in upstream's `mini-swe-agent-1.1` layout: `info` (`model_stats`, `config`, `mini_version`, `exit_status`, `submission`), `messages`, `trajectory_format`. **It contains the task, all command output and model replies, so it may contain secrets.** The API key is not written.
 
 Differences from upstream's file: `config` holds only the settings listed above (model name; cwd, env overrides and timeout); `model_stats` adds `cost_reported`, `prompt_tokens`, `completion_tokens`; `extra.response` keeps id, model, choices and usage; type names are `miniswe.*`. Compatibility with upstream's trajectory viewer was not tested.
 

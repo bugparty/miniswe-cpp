@@ -9,7 +9,6 @@
 #include <utility>
 
 #include "base/files/file_util.h"
-#include "base/files/important_file_writer.h"
 #include "base/functional/bind.h"
 #include "base/json/json_writer.h"
 #include "base/task/single_thread_task_runner.h"
@@ -134,6 +133,19 @@ bool IsRetryable(const openai::ChatError& error) {
     default:
       return false;  // configuration, authentication, bad request, cancelled...
   }
+}
+
+// A short synchronous write on the agent's sequence. The rename keeps the previous file
+// whole if the process dies; there is deliberately no fsync (milliseconds per step, and
+// a run log need not survive a power cut). The temporary file is created with mode 0600.
+bool WriteTrajectory(const base::FilePath& path, const std::string& json) {
+  base::FilePath temporary;
+  if (!base::CreateDirectory(path.DirName()) ||
+      !base::CreateTemporaryFileInDir(path.DirName(), &temporary))
+    return false;
+  if (base::WriteFile(temporary, json) && base::ReplaceFile(temporary, path, nullptr)) return true;
+  base::DeleteFile(temporary);
+  return false;
 }
 
 }  // namespace
@@ -569,9 +581,7 @@ bool DefaultAgent::Save() {
   save_error_.clear();
   std::optional<std::string> json =
       base::WriteJsonWithOptions(Serialize(), base::JSONWriter::OPTIONS_PRETTY_PRINT);
-  // A short synchronous write on the agent's sequence; atomic, mode 0600.
-  if (!json || !base::CreateDirectory(config_.output_path.DirName()) ||
-      !base::ImportantFileWriter::WriteFileAtomically(config_.output_path, *json)) {
+  if (!json || !WriteTrajectory(config_.output_path, *json)) {
     save_error_ = "could not write " + config_.output_path.value();
     return false;
   }
