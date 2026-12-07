@@ -10,7 +10,9 @@
 
 #include <cstdio>
 #include <functional>
+#include <optional>
 #include <sstream>
+#include <type_traits>
 #include <string>
 #include <vector>
 
@@ -38,8 +40,16 @@ struct Registrar {
 template <typename T>
 std::string Print(const T& value) {
   std::ostringstream out;
-  out << value;
+  if constexpr (std::is_enum_v<T>) {
+    out << static_cast<long long>(value);  // enum classes have no operator<<
+  } else {
+    out << value;
+  }
   return out.str();
+}
+template <typename T>
+std::string Print(const std::optional<T>& value) {
+  return value ? Print(*value) : std::string("nullopt");
 }
 inline std::string Print(bool value) { return value ? "true" : "false"; }
 inline std::string Print(const std::nullptr_t&) { return "nullptr"; }
@@ -94,6 +104,15 @@ inline int RunAllTests(int argc, char** argv) {
                                std::string(#a " == " #b ": ") +              \
                                    ::miniswe::testing::Print(va) + " vs " +  \
                                    ::miniswe::testing::Print(vb));           \
+  } while (0)
+#define EXPECT_NE(a, b)                                                      \
+  do {                                                                       \
+    const auto va = (a);                                                     \
+    const auto vb = (b);                                                     \
+    if (!(va != vb))                                                         \
+      ::miniswe::testing::Fail(__FILE__, __LINE__,                           \
+                               std::string(#a " != " #b ": both ") +         \
+                                   ::miniswe::testing::Print(va));           \
   } while (0)
 #define ASSERT_TRUE(cond)                                                    \
   do {                                                                       \
