@@ -250,24 +250,27 @@ class LocalEnvironment::Execution {
   }
 
   // Environment destruction: stop everything now and complete synchronously.
-  void ForceShutdown() {
+  void ForceShutdown() noexcept {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
     if (lifecycle_.completed()) return;
-    lifecycle_.CommitReason(ExecutionStatus::kCancelled);
-    if (!leader_exited_) {
-      KillGroup(SIGKILL);
-      int status = 0;
-      const pid_t rv = HANDLE_EINTR(waitpid(pid_, &status, 0));
-      if (rv == pid_) {
-        RecordExitStatus(status);
-        leader_exited_ = true;
-        reaped_ = true;
+    try {
+      lifecycle_.CommitReason(ExecutionStatus::kCancelled);
+      if (!leader_exited_) {
+        KillGroup(SIGKILL);
+        int status = 0;
+        const pid_t rv = HANDLE_EINTR(waitpid(pid_, &status, 0));
+        if (rv == pid_) {
+          RecordExitStatus(status);
+          leader_exited_ = true;
+          reaped_ = true;
+        }
+      } else {
+        KillGroup(SIGKILL);
       }
-    } else {
-      KillGroup(SIGKILL);
+      for (int i = 0; i < 2; ++i) ReadAvailable(i, /*deliver=*/false);
+      Finalize();
+    } catch (...) {
     }
-    for (int i = 0; i < 2; ++i) ReadAvailable(i, /*deliver=*/false);
-    Finalize();
   }
 
  private:
@@ -637,15 +640,28 @@ LocalEnvironment::LocalEnvironment(LocalEnvironmentConfig config)
 
 LocalEnvironment::~LocalEnvironment() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  weak_factory_.InvalidateWeakPtrs();
-  // ForceShutdown() queues completions into ready_; Execution objects stay alive until
-  // the map is cleared below.
-  for (auto& [id, execution] : executions_) execution->ForceShutdown();
-  executions_.clear();
-  while (!ready_.empty()) {
-    auto [callback, result] = std::move(ready_.front());
-    ready_.pop_front();
-    if (callback) std::move(callback).Run(std::move(result));
+  try {
+    weak_factory_.InvalidateWeakPtrs();
+    // ForceShutdown() queues completions into ready_; Execution objects stay alive until
+    // the map is cleared below.
+    for (auto& [id, execution] : executions_) {
+      try {
+        execution->ForceShutdown();
+      } catch (...) {
+      }
+    }
+    executions_.clear();
+    while (!ready_.empty()) {
+      auto [callback, result] = std::move(ready_.front());
+      ready_.pop_front();
+      if (callback) {
+        try {
+          std::move(callback).Run(std::move(result));
+        } catch (...) {
+        }
+      }
+    }
+  } catch (...) {
   }
 }
 
