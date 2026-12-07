@@ -50,6 +50,16 @@ A later run on tmpfs added [pi](https://github.com/earendil-works/pi) 1.8.0 (Nod
 
 The run quoted in the README, with that cache (installed as `bench/README.md` says, 5 rounds, load 3.6): C++ / Python direct HTTP / Python LiteLLM / pi, 1-step run 14 / 148 / 1969 / 180 ms; 200 steps 0.45 / 0.97 / 3.33 / 1.17 s; turn p50 2.0 / 3.9 / 6.6 / 4.6 ms (last 20: 2.5 / 4.4 / 7.6 / 5.9); CPU 0.39 / 0.87 / 3.30 / 1.54 s; peak RSS 22 / 46 / 281 / 209 MB. The tables above are from before the cache.
 
+With Codex CLI 0.174.0 added to the script (5 rounds, load 3.4; non-login shell, unneeded features off): sandboxed / sandbox off, 1-step run 118 / 86 ms; 200 steps 7.59 / 3.77 s; turn p50 37.2 / 17.4 ms; CPU 7.44 / 3.33 s; peak RSS 153 / 155 MB. C++ in the same run: 15 ms, 0.44 s, 1.9 ms, 0.39 s, 23 MB. The sandbox was turned off only with the owner's permission. Where Codex's remaining time per step goes was not analyzed. These are the README's current numbers.
+
+## Portability and releases, 2026-12-07
+
+The Release `miniswe` needs only glibc (>= 2.17), libm, libdl, libpthread and libgcc_s; libc++ is linked statically. In containers on a 7.2 kernel it ran a command and made an HTTPS request on CentOS 7, Ubuntu 18.04 and Debian 12; it does not start on Alpine (musl). Without a system CA store, public HTTPS still verified (an error line is logged) and a self-signed certificate was rejected. Old kernels were not tested.
+
+Fixed: an invalid certificate was reported as a network error (`ERR_ABORTED`) and therefore retried; it is now a TLS error, with a test.
+
+`.github/workflows/release.yml` publishes a binary when a `v*` tag is pushed. `tools/package-release.sh` was run locally and its output started on CentOS 7; the workflow itself has not run. The repository is under the MIT License (`LICENSE`).
+
 ## Milestone 2, 2026-12-06
 
 Host: Intel Core Ultra 7 270K Plus (24 threads), 125 GiB RAM, Fedora 44, kernel 7.2.11. Foundation release v0.1.1, CMake + Ninja.

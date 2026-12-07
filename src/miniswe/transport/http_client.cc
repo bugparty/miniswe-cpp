@@ -99,6 +99,15 @@ class HttpClient::Request final : public net::URLRequest::Delegate {
     Finish(HttpFailure::kRedirectBlocked, net::ERR_ABORTED);
   }
 
+  // The default implementation only cancels, which would be reported as ERR_ABORTED (and
+  // retried as a network error). Keep the certificate error; never continue past it.
+  void OnSSLCertificateError(net::URLRequest* request,
+                             int net_error,
+                             const net::SSLInfo& ssl_info,
+                             bool fatal) override {
+    Finish(HttpFailure::kNetError, net_error);
+  }
+
   void OnResponseStarted(net::URLRequest* request, int net_error) override {
     if (terminal_) return;
     if (net_error != net::OK) {
