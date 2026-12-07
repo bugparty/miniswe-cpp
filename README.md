@@ -1,5 +1,19 @@
 # MiniSWE++
 
+## 14 ms to start. 22 MB of memory.
+
+**On the same scripted job, MiniSWE++ starts over 100× sooner and finishes 200 steps 5× faster than mini-SWE-agent's default Python setup.**
+
+| 200 agent steps | **MiniSWE++** | [pi](https://github.com/earendil-works/pi) (Node) | mini-SWE-agent (`requests`) | mini-SWE-agent (LiteLLM, default) |
+| --- | --- | --- | --- | --- |
+| Start and finish one step | **14 ms** | 178 ms | 149 ms | 1967 ms |
+| Total time | **0.60 s** | 1.17 s | 0.99 s | 3.35 s |
+| Overhead per step (median) | **2.7 ms** | 4.6 ms | 3.9 ms | 6.8 ms |
+| CPU time | **0.55 s** | 1.55 s | 0.87 s | 3.29 s |
+| Peak memory | **22 MB** | 206 MB | 46 MB | 281 MB |
+
+The fine print: this measures the agent, not the model. All four talked to the same scripted model on localhost and ran `echo hello`; with a real model, each step waits seconds for the reply and these milliseconds disappear. The per-step lead over the `requests` setup shrinks as the history grows. pi is a different, fuller agent (run here with only its bash tool), not a port. One machine, not idle. [Run it yourself](bench/README.md).
+
 A C++ rewrite of [mini-SWE-agent](https://github.com/SWE-agent/mini-swe-agent) (Python) .
 
 The original does one thing: it lets a model run Bash on your machine. Reading code, editing files, building, running tests — all through that one command, no other tools. This rewrites the same behaviour in C++, against 2.4.6 (commit `04d809ceab9df28f9adaed044884180159172930`). Running the agent itself does not need Python.

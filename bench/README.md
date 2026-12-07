@@ -1,0 +1,22 @@
+# Benchmarks
+
+- `environment_bench.cc`: command execution; built as `build/environment_bench`.
+- `agent_loop_bench.py`: the whole agent loop against other agents.
+
+## Agent loop
+
+One scripted model on localhost serves every agent. No API key, real model or internet access is used while measuring. Use a Release build.
+
+```sh
+# Optional: the agents to compare with, in a directory outside the repository.
+python3 -m venv /tmp/bench/py
+/tmp/bench/py/bin/pip install "git+https://github.com/SWE-agent/mini-swe-agent@04d809ceab9df28f9adaed044884180159172930" litellm==1.112.2
+npm install --prefix /tmp/bench/pi --ignore-scripts @earendil-works/pi-coding-agent@1.8.0
+
+python3 bench/agent_loop_bench.py --miniswe=build/miniswe \
+  --python=/tmp/bench/py/bin/python --pi=/tmp/bench/pi/node_modules/.bin/pi
+```
+
+Each option is optional except that `build/miniswe` must exist. `--steps` (200), `--rounds` (5) and `--workdir` change the run; the work directory matters because every agent writes a log there, so name one on a real disk to include disk cost. The script fails if an agent did not send back the result of every command.
+
+What the numbers mean: a *turn* is timed by the server, from sending a reply to receiving the next request, so it is the agent's own work (parse, run `echo hello`, record, send). With a real model a step takes seconds and these differences are not noticeable. `miniswe` runs as the program (printing to `/dev/null`); mini-SWE-agent is called as `DefaultAgent`, without printing, with its LiteLLM class or its `requests` class. pi is a different and fuller agent, run in print mode with only the bash tool; it streams and appends to its log instead of rewriting it.

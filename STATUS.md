@@ -32,6 +32,24 @@ Live: the owner ran `miniswe` interactively with `stealth/tinsel-alpha` on OpenR
 
 Not verified: whether models solve realistic tasks with these prompts, a non-zero `usage.cost` in the agent, the limit prompts on a real terminal, upstream's trajectory viewer, other distributions.
 
+### Agent loop compared with the Python original (Release, mock model on localhost)
+
+200 steps of `echo hello`, machine not idle. These numbers can be reproduced with `bench/agent_loop_bench.py` ([bench/README.md](bench/README.md)). "Turn" is measured by the server from sending a reply to receiving the next request. C++ is the `miniswe` program (printing to /dev/null); Python calls `DefaultAgent` without printing.
+
+| | C++ | Python, `OpenRouterModel` | Python, `LitellmModel` |
+| --- | --- | --- | --- |
+| process start to end of a 1-step run | 19 ms | 153 ms | 2007 ms |
+| turn p50, tmpfs | 2.6-2.7 ms | 3.6-3.8 ms | 6.7 ms |
+| turn p50, last 20 of 200 steps | 3.9-4.0 ms | 3.9-4.0 ms | 7.9 ms |
+| turn p50, btrfs | 2.7 ms | 3.6 ms | not measured |
+| peak RSS | 21 MB | 46 MB | 281 MB |
+
+Before the trajectory write dropped `fsync`, the C++ turn on btrfs was 5.9 ms (201 syncs, 0.53 s in total); upstream does not sync. C++ turn time grows with the history; the cause was not profiled.
+
+A later run on tmpfs added [pi](https://github.com/earendil-works/pi) 1.8.0 (Node 24), a different agent rather than a port: it streams, appends to a session log and sends its own prompt. Print mode, bash tool only, extensions and context files off: 1-step run 183 ms, turn p50 4.6 ms (4.3 first 20, 5.4 last 20), 200 steps 1.15 s, peak RSS 206 MB. C++ in the same run: 15 ms, 2.9 ms, 0.61 s, 21 MB.
+
+The run of the committed script quoted in the README (installed as `bench/README.md` says, 5 rounds, load 2.3): C++ / pi / Python requests / Python LiteLLM, 1-step run 14 / 178 / 149 / 1967 ms; 200 steps 0.60 / 1.17 / 0.99 / 3.35 s; turn p50 2.7 / 4.6 / 3.9 / 6.8 ms; peak RSS 22 / 206 / 46 / 281 MB.
+
 ## Milestone 2, 2026-12-06
 
 Host: Intel Core Ultra 7 270K Plus (24 threads), 125 GiB RAM, Fedora 44, kernel 7.2.11. Foundation release v0.1.1, CMake + Ninja.
