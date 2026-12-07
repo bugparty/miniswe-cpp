@@ -47,3 +47,6 @@ They need `/bin/bash` and util-linux `setsid`; no root, network or Docker. The t
 | --- | --- |
 | `agent_unittests` | observation and format-error texts against Jinja's output, tool-call validation, submission detection, output decoding, templates, terminal sanitizing |
 | `agent_integration_tests` | real client and `LocalEnvironment` against a scripted mock model: fixing a bug in a temporary repository and running its test, history sent to the model, trajectory, format errors, step and cost limits, command timeout, model retries, cancellation, destruction, and the interactive modes with scripted answers. Needs `MINISWE_INTEGRATION_TESTS` |
+
+## Coverage
+`tools/coverage.sh <build-dir> <report-file>` builds with Clang source-based coverage, runs all tests, prints line coverage per file of `src/` and writes the `llvm-cov` report that the SonarQube workflow uploads. It downloads `llvm-cov` and `llvm-profdata` of the pinned Clang's revision, checked by SHA-256. The `miniswe` program itself is not started by any test.
