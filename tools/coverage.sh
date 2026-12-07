@@ -14,7 +14,7 @@ sha256=27d0a8293d58ae2fb74f8f9cad32bb52f9a6f4aa67bfc5d4c659a58a9ac7d3c1
 tools=${FOUNDATION_TOOLCHAIN_DIR:-$HOME/.cache/foundation-toolchain}/llvm-code-coverage-$revision
 if [ ! -x "$tools/bin/llvm-cov" ]; then
   mkdir -p "$tools"
-  curl -sSfL -o "$tools/archive.tar.xz" \
+  curl --proto '=https' --tlsv1.2 -sSfL -o "$tools/archive.tar.xz" \
     "https://commondatastorage.googleapis.com/chromium-browser-clang/Linux_x64/llvm-code-coverage-$revision.tar.xz"
   echo "$sha256  $tools/archive.tar.xz" | sha256sum -c - >/dev/null
   tar -C "$tools" -xJf "$tools/archive.tar.xz"
