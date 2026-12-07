@@ -1,5 +1,11 @@
 # Status
 
+| Milestone | Reported | Confirmed here |
+| --- | --- | --- |
+| M0 | complete | The v0.1.1 release package downloads, links and runs on this host. Its own acceptance gate was not re-run for this repository |
+| M1 | complete | Tests re-run (38 unit, 30 integration). Live runs: OpenRouter only |
+| M2 | - | Gate covered by the tests and measurements below |
+
 ## Milestone 2, 2026-12-06
 
 Host: Intel Core Ultra 7 270K Plus (24 threads), 125 GiB RAM, Fedora 44, kernel 7.2.11. Foundation release v0.1.1, CMake + Ninja.
@@ -41,4 +47,4 @@ Python 3.13 `subprocess.run` of the same Bash command line (own process group, s
 Kernels without `pidfd` (the fallback is exercised only by forcing it), a process stuck in uninterruptible sleep (`kill_wait` path), pipe or fork failure under resource exhaustion, non-UTF-8 locales, other distributions, a fresh-machine build, CI.
 
 ## Milestone 1
-38 unit and 30 integration tests; live runs against OpenRouter. Not verified: OpenAI, vLLM, llama.cpp, Ollama endpoints, TLS failure cases.
+38 unit and 30 integration tests; also passed under ASan and UBSan in a GN build made before this repository moved to CMake. Live runs against OpenRouter (completion, streaming, tool call round trip, cancellation). Not verified: OpenAI, vLLM, llama.cpp, Ollama endpoints, TLS failure cases.

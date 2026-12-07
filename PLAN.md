@@ -1,20 +1,21 @@
 # Plan
 
-## Milestone 0: Chromium Foundation
-Done; lives in https://github.com/bugparty/chromium-foundation (this repository uses its release package).
+The product roadmap is [ROADMAP.md](ROADMAP.md) (M0-M10). Its section 23 (project management) has a heading only: the rest was not in the text received.
 
-## Milestone 1: Chat Completions client
-Done. See docs/api.md.
+| Milestone | State |
+| --- | --- |
+| M0 Chromium Foundation | Done, in https://github.com/bugparty/chromium-foundation |
+| M1 Chat Completions client | Done |
+| M2 Execution environment | Done, in review (pull request #1) |
+| M3 Core agent runtime | Next; not started |
+| M4-M10 | Not started |
 
-## Milestone 2: asynchronous Bash execution environment
-- [x] A. Inspect Foundation process APIs and runtime conventions.
-- [x] B. Request/result types, interface, launch, working directory, exit status, `bash_cli`.
-- [x] C. Separate nonblocking stdout/stderr, incremental delivery, capture limits.
-- [x] D. Process groups, timeout, cancellation, escalation, bounded drain, reaping.
-- [x] E. Concurrency limit, environment allowlist, descriptor inheritance, destruction races.
-- [x] F. Unit and integration tests, sanitizers, measurements, docs.
+## Where this repository differs from the roadmap
 
-The spec asks for GN targets; this repository builds with CMake against the release package, so the targets are CMake targets of the same names.
+- Build: CMake + Ninja against the Foundation **release package**, not a GN tree (roadmap sections 17 and 18). The Foundation is not vendored under `third_party/`.
+- Layout: sources are under `src/miniswe/`.
+- No `LICENSE` or `AGENTS.md` yet; no CI; no release tags.
 
-## Milestone 3: agent runtime
-Not started.
+## M3 preparation
+
+Reference implementation for prompts and completion semantics: SWE-agent/mini-swe-agent, local copy in `references/` at commit `04d809ceab9df28f9adaed044884180159172930` (2026-09-03). It has not been studied yet.

@@ -12,6 +12,6 @@ build/chat_cli --base-url=https://openrouter.ai/api/v1 --api-key-env=OPENROUTER_
 
 Useful options: `-DFOUNDATION_VERSION=...`, `-DFOUNDATION_PACKAGE_DIR=<unpacked package>`, `-DMINISWE_INTEGRATION_TESTS=OFF` (the mock-server tests need Chromium's `net/server` sources, which the CMake file extracts from the release's source snapshot).
 
-Docs: [client API](docs/api.md), [environment](docs/environment.md), [process management](docs/process-management.md), [testing](docs/testing.md), [architecture](docs/architecture.md), [status](STATUS.md).
+Docs: [client API](docs/api.md), [environment](docs/environment.md), [process management](docs/process-management.md), [testing](docs/testing.md), [architecture](docs/architecture.md), [status](STATUS.md), [roadmap](ROADMAP.md).
 
 Test results, measurements and what has not been verified are in [STATUS.md](STATUS.md).
