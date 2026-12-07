@@ -22,7 +22,7 @@ Linux x86-64 only; the first configure downloads the Foundation package. Sanitiz
 - Tests use `tests/test_util.h` (`ASSERT_TRUE` returns from the test body).
 
 ## Dependencies
-Use the Foundation. No Boost, libcurl, nlohmann/json, other async runtimes or agent frameworks. An exception needs a demonstrated limitation, evaluated alternatives and the owner's approval.
+Use the Foundation. No Boost, libcurl, nlohmann/json, other async runtimes or agent frameworks. An exception needs a demonstrated limitation, evaluated alternatives and the owner's approval. Approved: minja with nlohmann/json, only inside `agent/template_renderer.cc` (ADR 0003).
 
 ## Architecture boundaries
 Model clients do not depend on the agent runtime; environments do not depend on model clients; the runtime does not depend on a CLI; persistence does not control execution; approval policy is separate from execution. CLIs and benchmarks are not linked into libraries.

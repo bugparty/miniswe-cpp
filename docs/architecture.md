@@ -20,7 +20,7 @@ Reused from the Foundation: `net::URLRequest`/`URLRequestContextBuilder` (long-l
 ## Execution environment
 
 ```text
-(future) Agent runtime
+miniswe CLI -> InteractiveAgent -> DefaultAgent   agent (also uses ChatCompletionClient)
         |
 Environment            environment
         |

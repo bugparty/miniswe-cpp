@@ -40,3 +40,10 @@ build/chat_completion_integration_tests Live_
 | `environment_integration_tests` | real Bash processes: exit statuses, incremental and large output, truncation, stdin EOF, credential exclusion, timeout, cancellation at each stage, concurrency, process groups, descendants that ignore SIGTERM / hold pipes / escape the group, destruction (also from callbacks), zombies, descriptor leaks, stress |
 
 They need `/bin/bash` and util-linux `setsid`; no root, network or Docker. The test that creates an escaped process kills it itself. Synchronization uses FIFOs and pid files. `build/environment_bench` prints the measurements recorded in STATUS.md.
+
+## Agent
+
+| Program | Coverage |
+| --- | --- |
+| `agent_unittests` | observation and format-error texts against Jinja's output, tool-call validation, submission detection, output decoding, templates, terminal sanitizing |
+| `agent_integration_tests` | real client and `LocalEnvironment` against a scripted mock model: fixing a bug in a temporary repository and running its test, history sent to the model, trajectory, format errors, step and cost limits, command timeout, model retries, cancellation, destruction, and the interactive modes with scripted answers. Needs `MINISWE_INTEGRATION_TESTS` |

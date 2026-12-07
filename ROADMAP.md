@@ -160,7 +160,7 @@ The project owner has reported completion of:
 - M0: Chromium Foundation
 - M1: Native Chat Completions Client
 
-M2 is the current planned implementation milestone.
+M2 and M3 are implemented and awaiting review; see STATUS.md and PLAN.md.
 
 These status statements are provisional until verified against the actual repository and test results.
 
@@ -280,147 +280,42 @@ LocalEnvironment is not a security sandbox.
 
 Docker and stronger isolation mechanisms are deferred to M6.
 
-## 8. Milestone 3 — Core Agent Runtime
+## 8. Milestone 3 — Port mini-SWE-agent
+
+*Revised by the owner on 2026-12-06; replaces the earlier "Core Agent Runtime" design, which was overengineered.*
 
 ### Objective
 
-Connect the existing Chat Completions Client and Execution Environment into a functional autonomous coding agent.
-
-This is the first milestone that produces an actual coding agent.
-
-### Core Execution Loop
-
-```text
-Receive Task
-     |
-Construct Initial Messages
-     |
-Request Model
-     |
-Receive Assistant Response
-     |
-Validate Response
-     |
-Tool Calls Present?
-     |
-     +-- No --> Evaluate Completion Condition
-     |
-     +-- Yes
-           |
-      Validate Tool Calls
-           |
-      Apply Approval Policy
-           |
-      Execute Approved Commands
-           |
-      Construct Tool Responses
-           |
-      Append to Message History
-           |
-      Request Model Again
-```
+A faithful, minimal C++ port of mini-SWE-agent on top of the existing client and execution environment, not a new agent framework. The original Python (`default.py`, `interactive.py`, `exceptions.py`, `prompt_user.py`) is the behavioral reference.
 
 ### Deliverables
 
-- Agent interface
-- AgentConfig
-- AgentSession
-- Agent state machine
-- Message history
-- Bash tool definition
-- Tool call validation
-- Tool dispatch
-- Tool result serialization
-- Completion detection
-- Cancellation propagation
-- Step limits
-- Tool execution limits
-- Request limits
-- Token usage tracking
-- Explicit command approval policy
-- Structured terminal result
-- Agent event observer interface
-- Minimal noninteractive agent runner
-
-### Suggested State Machine
-
-```text
-IDLE
-STARTING
-REQUESTING_MODEL
-PROCESSING_RESPONSE
-WAITING_APPROVAL
-EXECUTING_TOOL
-RECORDING_OBSERVATION
-COMPLETED
-FAILED
-CANCELLED
-LIMIT_REACHED
-```
+- `DefaultAgent`: run, step, query, execute actions, add messages, serialize, save
+- One small `AgentConfig` (templates, step, cost and wall-time limits, format-error limit, output path)
+- Native tool calling with preserved call IDs; only complete, validated calls run
+- Upstream's submission and observation semantics
+- `InteractiveAgent`: `confirm` (default), `yolo`, `human`; rejection and interruption
+- JSON trajectory in upstream's format where practical, differences documented
+- A minimal CLI
 
 ### Requirements
 
-- Preserve complete assistant tool call messages.
-- Match tool responses to their original tool call IDs.
-- Do not execute incomplete streaming tool calls.
-- Validate tool arguments before execution.
-- Use a single active command per agent by default.
-- Handle multiple tool calls deterministically.
-- Treat nonzero shell exit codes as observations.
-- Distinguish model errors from environment errors.
-- Do not silently retry commands with possible side effects.
-- Propagate cancellation to active model requests and commands.
-- Enforce configured resource limits.
-- Preserve the original task and system instructions.
-- Do not block the event loop.
-- Require explicit approval or explicit trusted execution configuration for local commands.
+- Callbacks and continuation methods; never block the IO loop; explicit results instead of exceptions.
+- Model commands never run without confirmation unless the user enables yolo. Local execution is not a sandbox.
+- Cost is never invented when the provider does not report it.
+- Every new abstraction must solve an actual problem.
 
-Inspect the selected mini-SWE-agent reference version before defining completion semantics and prompt compatibility.
+### Non-goals
 
-Do not invent completion markers that conflict with the selected reference behavior.
-
-### Agent Events
-
-Provide events equivalent to:
-
-```text
-AgentStarted
-ModelRequestStarted
-ModelDeltaReceived
-ModelResponseReceived
-ToolCallReceived
-ApprovalRequested
-ToolExecutionStarted
-ToolOutputReceived
-ToolExecutionFinished
-ObservationRecorded
-UsageUpdated
-AgentCompleted
-AgentFailed
-AgentCancelled
-LimitReached
-```
-
-Consumers must be able to observe the agent without controlling its internal state.
+Generic tool registry, event bus, state machine framework, workflow orchestration, multi-agent execution, context compression, MCP, plugins, SDK, new networking, process or persistence abstractions.
 
 ### Acceptance Gate
 
-Using a deterministic mock model, the agent must:
-
-1. Receive a coding task.
-2. Request a Bash command.
-3. Execute the approved command.
-4. Return the command result to the model.
-5. Receive another tool call.
-6. Modify a controlled test repository.
-7. Run tests.
-8. Complete the task.
-
-Verify cancellation, malformed tool calls, rejected commands, model failures, execution failures, and resource limits.
-
-After deterministic tests pass, optionally verify a real coding task using an explicitly authorized live model endpoint.
+With a deterministic mock model: complete a model-tool-model loop through the Environment, keep the message history valid, handle malformed tool calls, limits and cancellation, save a trajectory, and fix a bug in a controlled test repository and run its tests. Earlier tests pass. Live model tests need explicit authorization.
 
 ## 9. Milestone 4 — Interactive CLI
+
+*Milestone 3 already provides a minimal interactive CLI (confirm, yolo, human). This milestone is reviewed against it before it starts.*
 
 ### Objective
 
@@ -510,6 +405,8 @@ Local autonomous mode must clearly communicate that commands run with the curren
 Do not implement a full-screen terminal UI during this milestone.
 
 ## 10. Milestone 5 — Session Persistence and Trajectories
+
+*Milestone 3 already writes a JSON trajectory. Sessions, recovery and replay remain here and are reviewed before it starts.*
 
 ### Objective
 

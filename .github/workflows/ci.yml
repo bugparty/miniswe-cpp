@@ -1,0 +1,59 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FOUNDATION_PACKAGE_SHA256: 349ef55cf8c3d911b7d73504e292a14f327d867f7ebb83bf35a84ad91c0a5aaa
+  MINISWE_SNAPSHOT_SHA256: b301bc781c9c3ac5f277faefee1517b74a19ed34490bfc2202d87caeb65917d1
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    # A branch in this repository is already built by its push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Release, type: Release, sanitizer: "" }
+          - { name: Debug, type: Debug, sanitizer: "" }
+          - { name: ASan, type: Release, sanitizer: address }
+          - { name: UBSan, type: Release, sanitizer: undefined }
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Cache the pinned Clang and sysroot
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/foundation-toolchain
+          key: foundation-toolchain-v0.1.1
+      - name: Configure
+        env:
+          SANITIZER: ${{ matrix.sanitizer }}
+        run: |
+          args=(-S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type }}
+                -DFOUNDATION_PACKAGE_SHA256="$FOUNDATION_PACKAGE_SHA256"
+                -DMINISWE_SNAPSHOT_SHA256="$MINISWE_SNAPSHOT_SHA256")
+          if [ -n "$SANITIZER" ]; then
+            # Instruments this repository only, not the prebuilt Foundation.
+            args+=(-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
+                   -DCMAKE_CXX_FLAGS="-fsanitize=$SANITIZER -fno-sanitize-recover=all"
+                   -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=$SANITIZER -fuse-ld=lld")
+          fi
+          cmake "${args[@]}"
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --timeout 300

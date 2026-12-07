@@ -1,18 +1,54 @@
 # Status
 
-Current milestone: M2 in review; M3 not authorized. Build: Release and Debug build and pass on the host below; no CI.
+Current milestone: M3 implemented, in review; M2 in review. Build: Release and Debug build and pass on the host below. CI (`.github/workflows/ci.yml`) builds and tests Release, Debug, ASan and UBSan on Ubuntu 24.04.
 
 **Known blockers:** none.
 
-**Technical debt:** no `LICENSE`; no CI; own minimal test harness instead of GoogleTest; sanitizer builds need extra configure flags and do not instrument the Foundation; mock-server tests compile `net/server` out of the source snapshot; per-command latency about 0.15 ms above Python, cause unknown.
+**Technical debt:** no `LICENSE`; own minimal test harness instead of GoogleTest; sanitizer builds need extra configure flags and do not instrument the Foundation; mock-server tests compile `net/server` out of the source snapshot; per-command latency about 0.15 ms above Python, cause unknown.
 
-**Remaining work:** merge M2; M3-M10 (see ROADMAP.md); verify model providers other than OpenRouter.
+**Remaining work:** merge M2 and M3; live runs on realistic tasks; M4-M10 (see ROADMAP.md); verify model providers other than OpenRouter.
 
 | Milestone | Reported | Confirmed here |
 | --- | --- | --- |
 | M0 | complete | The v0.1.1 release package downloads, links and runs on this host. Its own acceptance gate was not re-run for this repository |
 | M1 | complete | Tests re-run (38 unit, 30 integration). Live runs: OpenRouter only |
 | M2 | - | Gate covered by the tests and measurements below |
+| M3 | - | Gate covered with a mock model; one small live run |
+
+## Milestone 3, 2026-12-06
+
+Same host as below.
+
+| Build | agent_unittests | agent_integration_tests | M1 and M2 tests |
+| --- | --- | --- | --- |
+| Release | 14/14 | 19/19 | pass |
+| Debug (DCHECKs) | 14/14 | 19/19 | pass |
+| ASan with leak detection | 14/14 | 19/19 | pass |
+| UBSan | 14/14 | 19/19 | pass |
+
+Sanitizers do not instrument the prebuilt Foundation. The agent integration program also passed 24 runs executed in parallel. The `miniswe` binary was driven by a script through a pseudo-terminal and pipes against a local scripted model: confirm, reject, Ctrl+C at a prompt and during a command, end of input, control characters, a non-ASCII task, step limit, usage error. That script is not part of the repository. The line editor was also checked by hand in tmux: cursor movement, insertion and erasing in CJK text, also across wrapped lines, and terminal settings after Ctrl+C. Resizing the window while typing can garble the display (the text entered is unaffected).
+
+Live: the owner ran `miniswe` interactively with `stealth/tinsel-alpha` on OpenRouter on a one-line bug; the shown output has the fixed file, the passing test, the submission and a follow-up task. One free model and one trivial task only.
+
+Not verified: whether models solve realistic tasks with these prompts, a non-zero `usage.cost` in the agent, the limit prompts on a real terminal, upstream's trajectory viewer, other distributions.
+
+### Agent loop compared with the Python original (Release, mock model on localhost)
+
+200 steps of `echo hello`, machine not idle. These numbers can be reproduced with `bench/agent_loop_bench.py` ([bench/README.md](bench/README.md)). "Turn" is measured by the server from sending a reply to receiving the next request. C++ is the `miniswe` program (printing to /dev/null); Python calls `DefaultAgent` without printing.
+
+| | C++ | Python, `OpenRouterModel` | Python, `LitellmModel` |
+| --- | --- | --- | --- |
+| process start to end of a 1-step run | 19 ms | 153 ms | 2007 ms |
+| turn p50, tmpfs | 2.6-2.7 ms | 3.6-3.8 ms | 6.7 ms |
+| turn p50, last 20 of 200 steps | 3.9-4.0 ms | 3.9-4.0 ms | 7.9 ms |
+| turn p50, btrfs | 2.7 ms | 3.6 ms | not measured |
+| peak RSS | 21 MB | 46 MB | 281 MB |
+
+Before the trajectory write dropped `fsync`, the C++ turn on btrfs was 5.9 ms (201 syncs, 0.53 s in total); upstream does not sync. C++ turn time grows with the history; the cause was not profiled.
+
+A later run on tmpfs added [pi](https://github.com/earendil-works/pi) 1.8.0 (Node 24), a different agent rather than a port: it streams, appends to a session log and sends its own prompt. Print mode, bash tool only, extensions and context files off: 1-step run 183 ms, turn p50 4.6 ms (4.3 first 20, 5.4 last 20), 200 steps 1.15 s, peak RSS 206 MB. C++ in the same run: 15 ms, 2.9 ms, 0.61 s, 21 MB.
+
+The run of the committed script quoted in the README (installed as `bench/README.md` says, 5 rounds, load 2.3): C++ / pi / Python requests / Python LiteLLM, 1-step run 14 / 178 / 149 / 1967 ms; 200 steps 0.60 / 1.17 / 0.99 / 3.35 s; turn p50 2.7 / 4.6 / 3.9 / 6.8 ms; peak RSS 22 / 206 / 46 / 281 MB.
 
 ## Milestone 2, 2026-12-06
 
