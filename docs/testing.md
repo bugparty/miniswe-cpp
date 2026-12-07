@@ -26,7 +26,7 @@ The live cases are skipped unless `MINISWE_LIVE_TESTS=1`. They may spend money d
 export OPENROUTER_API_KEY=...            # never commit it
 MINISWE_LIVE_TESTS=1 \
 MINISWE_LIVE_BASE_URL=https://openrouter.ai/api/v1 \
-MINISWE_LIVE_MODEL=baidu/ernie-5.5-flash-preview:free \
+MINISWE_LIVE_MODEL=<model that supports tool calls> \
 build/chat_completion_integration_tests Live_
 ```
 

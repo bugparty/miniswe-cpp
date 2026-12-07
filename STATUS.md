@@ -1,5 +1,13 @@
 # Status
 
+Current milestone: M2 in review; M3 not authorized. Build: Release and Debug build and pass on the host below; no CI.
+
+**Known blockers:** none.
+
+**Technical debt:** no `LICENSE`; no CI; own minimal test harness instead of GoogleTest; sanitizer builds need extra configure flags and do not instrument the Foundation; mock-server tests compile `net/server` out of the source snapshot; per-command latency about 0.15 ms above Python, cause unknown.
+
+**Remaining work:** merge M2; M3-M10 (see ROADMAP.md); verify model providers other than OpenRouter.
+
 | Milestone | Reported | Confirmed here |
 | --- | --- | --- |
 | M0 | complete | The v0.1.1 release package downloads, links and runs on this host. Its own acceptance gate was not re-run for this repository |

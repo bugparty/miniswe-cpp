@@ -1107,4 +1107,126 @@ This roadmap defines the intended dependency order, not a prohibition against sm
 
 Version numbers are provisional.
 
-## 23. Project Management
+## 23. Project Management Documents
+
+Maintain the following documents:
+
+### ROADMAP.md
+
+Master product vision, architecture, and milestone definitions.
+
+Change major objectives only when approved by the project owner.
+
+### PLAN.md
+
+Detailed implementation plan for the currently authorized milestone.
+
+Include:
+
+- Tasks
+- Dependencies
+- Implementation decisions
+- Tests
+- Acceptance criteria
+
+### STATUS.md
+
+Actual verified project status.
+
+Include:
+
+- Completed milestones
+- Current milestone
+- Build status
+- Test results
+- Known blockers
+- Technical debt
+- Remaining work
+
+### AGENTS.md
+
+Persistent engineering instructions for coding agents working on the repository.
+
+Include:
+
+- Build commands
+- Coding conventions
+- Dependency restrictions
+- Testing requirements
+- Architecture boundaries
+- Security requirements
+- Documentation expectations
+- Milestone authorization rules
+
+### Architecture Decision Records
+
+Record significant engineering decisions under docs/adr/ where appropriate.
+
+Include:
+
+- Context
+- Decision
+- Alternatives
+- Consequences
+
+Do not introduce extensive project management overhead for minor changes.
+
+## 24. Coding Agent Operating Instructions
+
+The coding agent must follow this roadmap as the overall project direction.
+
+For every authorized milestone:
+
+- Inspect the current repository.
+- Read ROADMAP.md, AGENTS.md, PLAN.md, and STATUS.md.
+- Verify the actual status of previous milestones.
+- Create a focused implementation plan.
+- Reuse existing working implementations.
+- Implement the milestone in small, testable steps.
+- Run relevant tests.
+- Run regression tests for previous milestones.
+- Update documentation.
+- Update STATUS.md.
+- Report actual results and remaining limitations.
+
+Do not automatically implement every milestone in this roadmap.
+
+Only implement the milestone explicitly authorized by the project owner.
+
+When a milestone is complete, stop and report results.
+
+Do not expand the scope into later milestones without approval.
+
+If a future requirement affects a current architectural decision, preserve a reasonable extension point without implementing the future functionality prematurely.
+
+Never invent:
+
+- Successful builds
+- Passing tests
+- Benchmark results
+- Provider compatibility
+- Security guarantees
+- Completed implementation status
+
+Report uncertainty and blockers explicitly.
+
+## 25. Definition of Project Success
+
+MiniSWE++ succeeds when it provides a small, reliable, native C++ coding agent that:
+
+- Can solve real software engineering tasks.
+- Supports multiple model providers.
+- Uses a simple Bash-based tool interface.
+- Runs on Chromium's native asynchronous infrastructure.
+- Supports safe cancellation and resource management.
+- Produces inspectable execution trajectories.
+- Supports isolated execution environments.
+- Can be evaluated against the original mini-SWE-agent.
+- Can be embedded in other C++ applications.
+- Remains maintainable as Chromium and LLM APIs evolve.
+
+The project must prioritize simplicity, reliability, maintainability, and empirical validation over feature count.
+
+Build a useful coding agent first.
+
+Generalize the runtime only after its architecture has been validated through real workloads.

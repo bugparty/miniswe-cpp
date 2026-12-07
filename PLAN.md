@@ -1,12 +1,14 @@
 # Plan
 
-The product roadmap is [ROADMAP.md](ROADMAP.md) (M0-M10). Its section 23 (project management) has a heading only: the rest was not in the text received.
+The product roadmap is [ROADMAP.md](ROADMAP.md) (M0-M10).
+
+**Authorized milestone: none at the moment.** M2 is implemented and in review (pull request #1). M3 starts only when the owner authorizes it; its tasks, decisions, tests and acceptance criteria will be written here then.
 
 | Milestone | State |
 | --- | --- |
 | M0 Chromium Foundation | Done, in https://github.com/bugparty/chromium-foundation |
 | M1 Chat Completions client | Done |
-| M2 Execution environment | Done, in review (pull request #1) |
+| M2 Execution environment | Done, in review |
 | M3 Core agent runtime | Next; not started |
 | M4-M10 | Not started |
 
@@ -14,7 +16,7 @@ The product roadmap is [ROADMAP.md](ROADMAP.md) (M0-M10). Its section 23 (projec
 
 - Build: CMake + Ninja against the Foundation **release package**, not a GN tree (roadmap sections 17 and 18). The Foundation is not vendored under `third_party/`.
 - Layout: sources are under `src/miniswe/`.
-- No `LICENSE` or `AGENTS.md` yet; no CI; no release tags.
+- See [ADR 0001](docs/adr/0001-cmake-against-release-package.md). No `LICENSE` yet; no CI; no release tags.
 
 ## M3 preparation
 
