@@ -20,6 +20,7 @@
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
+#include "base/memory/weak_ptr.h"
 #include "base/timer/timer.h"
 #include "miniswe/environment/local/local_environment.h"
 #include "tests/loop_util.h"
@@ -38,28 +39,31 @@ struct Run {
   std::unique_ptr<ExecutionHandle> handle;
   std::function<void(Run&, const OutputChunk&)> on_chunk;  // optional hook
   bool done() const { return result.has_value(); }
+
+  base::WeakPtrFactory<Run> weak_factory_{this};
 };
 
 inline std::unique_ptr<Run> Start(Environment& env, CommandRequest request) {
   auto run = std::make_unique<Run>();
-  Run* r = run.get();
   run->handle = env.Execute(
       std::move(request),
       base::BindRepeating(
-          [](Run* r, const OutputChunk& chunk) {
+          [](base::WeakPtr<Run> r, const OutputChunk& chunk) {
+            if (!r) return;
             r->chunks.push_back(chunk);
             (chunk.stream == OutputStream::kStdout ? r->live_stdout : r->live_stderr) += chunk.data;
             if (r->on_chunk) r->on_chunk(*r, chunk);
             Poke();
           },
-          r),
+          run->weak_factory_.GetWeakPtr()),
       base::BindOnce(
-          [](Run* r, CommandResult result) {
+          [](base::WeakPtr<Run> r, CommandResult result) {
+            if (!r) return;
             ++r->completions;
             r->result = std::move(result);
             Poke();
           },
-          r));
+          run->weak_factory_.GetWeakPtr()));
   return run;
 }
 

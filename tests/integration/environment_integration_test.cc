@@ -601,6 +601,16 @@ MINISWE_TEST(Env_EnvironmentMayBeDestroyedFromAnOutputCallback) {
   ExpectReapedAndOnce(*run);
 }
 
+MINISWE_TEST(Env_RunDestroyedWhileExecutionRunsDoesNotCrash) {
+  LocalEnvironment env(FastConfig());
+  {
+    auto run = Start(env, Req("echo data1; sleep 0.05; echo data2"));
+    (void)run;
+  }
+  Settle(base::Milliseconds(200));
+  EXPECT_EQ(env.active_executions(), size_t{0});
+}
+
 // 28
 MINISWE_TEST(Env_ExactlyOnceUnderTimeoutCancelAndExitRaces) {
   LocalEnvironment env(FastConfig());
