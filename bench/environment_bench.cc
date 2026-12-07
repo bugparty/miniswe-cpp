@@ -175,23 +175,28 @@ int main(int argc, char** argv) {
         base::TimeTicks cancelled_at;
         CommandRequest request = Req(command);
         request.termination_grace = base::Milliseconds(200);
-        auto handle = env.Execute(
+        std::unique_ptr<ExecutionHandle> handle;
+        base::OneShotTimer cancel_timer;
+        handle = env.Execute(
             request, OutputCallback(),
             base::BindOnce(
-                [](Stats* s, base::TimeTicks* at, base::OnceClosure quit, CommandResult r) {
-                  s->Add((base::TimeTicks::Now() - *at).InMillisecondsF());
+                [](Stats* s, base::TimeTicks* at, base::OneShotTimer* timer,
+                   base::OnceClosure quit, CommandResult r) {
+                  timer->Stop();
+                  if (!at->is_null()) {
+                    s->Add((base::TimeTicks::Now() - *at).InMillisecondsF());
+                  }
                   std::move(quit).Run();
                 },
-                &latency, &cancelled_at, loop.QuitClosure()));
-        base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
-            FROM_HERE,
+                &latency, &cancelled_at, &cancel_timer, loop.QuitClosure()));
+        cancel_timer.Start(
+            FROM_HERE, base::Milliseconds(20),
             base::BindOnce(
                 [](ExecutionHandle* h, base::TimeTicks* at) {
                   *at = base::TimeTicks::Now();
                   h->Cancel();
                 },
-                handle.get(), &cancelled_at),
-            base::Milliseconds(20));
+                handle.get(), &cancelled_at));
         loop.Run();
       }
       std::printf("cancel -> completion, %-24s p50 %.2f ms  max %.2f ms (grace 200 ms)\n", command,
