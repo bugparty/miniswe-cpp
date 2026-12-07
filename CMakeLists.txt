@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-# MiniSWE++ Chat Completions client, built against a published Chromium Foundation release
+# MiniSWE++ (Chat Completions client and Bash execution environment), built against a published Chromium Foundation release
 # package (downloaded on first configure; this repository contains no Chromium source).
 #
 #   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -80,6 +80,22 @@ add_library(chat_completion_client STATIC
 target_include_directories(chat_completion_client PUBLIC "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}")
 target_link_libraries(chat_completion_client PUBLIC foundation::foundation)
 
+# Command execution environment: independent of the Chat Completions client.
+add_library(environment STATIC src/miniswe/environment/environment_types.cc)
+target_include_directories(environment PUBLIC "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}")
+target_link_libraries(environment PUBLIC foundation::foundation)
+add_library(local_environment STATIC
+  src/miniswe/environment/local/local_environment.cc
+  src/miniswe/environment/local/output_collector.cc
+  src/miniswe/environment/local/process_lifecycle.cc)
+target_link_libraries(local_environment PUBLIC environment)
+
+add_executable(bash_cli examples/bash_cli.cc)
+target_link_libraries(bash_cli PRIVATE local_environment)
+
+add_executable(environment_bench bench/environment_bench.cc)
+target_link_libraries(environment_bench PRIVATE local_environment)
+
 add_executable(chat_cli examples/chat_cli.cc)
 target_link_libraries(chat_cli PRIVATE chat_completion_client)
 
@@ -90,6 +106,18 @@ add_executable(chat_completion_unittests
   tests/unit/unittest_main.cc)
 target_link_libraries(chat_completion_unittests PRIVATE chat_completion_client)
 add_test(NAME chat_completion_unittests COMMAND chat_completion_unittests)
+
+add_executable(environment_unittests
+  tests/unit/environment_unittest.cc
+  tests/unit/unittest_main.cc)
+target_link_libraries(environment_unittests PRIVATE local_environment)
+add_test(NAME environment_unittests COMMAND environment_unittests)
+
+add_executable(environment_integration_tests
+  tests/integration/environment_integration_test.cc
+  tests/integration/environment_integration_main.cc)
+target_link_libraries(environment_integration_tests PRIVATE local_environment)
+add_test(NAME environment_integration_tests COMMAND environment_integration_tests)
 
 if(MINISWE_INTEGRATION_TESTS)
   # Chromium's net/server (an in-process HTTP server) is the mock provider.

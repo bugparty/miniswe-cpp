@@ -26,8 +26,17 @@ The live cases are skipped unless `MINISWE_LIVE_TESTS=1`. They may spend money d
 export OPENROUTER_API_KEY=...            # never commit it
 MINISWE_LIVE_TESTS=1 \
 MINISWE_LIVE_BASE_URL=https://openrouter.ai/api/v1 \
-MINISWE_LIVE_MODEL=baidu/ernie-5.5-flash-preview:free \
+MINISWE_LIVE_MODEL=<model that supports tool calls> \
 build/chat_completion_integration_tests Live_
 ```
 
 `MINISWE_LIVE_API_KEY_ENV` names the variable holding the key (default `OPENROUTER_API_KEY`; with no key the endpoint is treated as unauthenticated, e.g. a local llama.cpp server). `Live_Completion` sends a non-streaming and a streaming request; `Live_ToolCallRoundTrip` offers a `bash` tool, checks the streamed tool call, sends a mock tool result and checks the final answer (a model that answers without calling the tool is allowed).
+
+## Execution environment
+
+| Program | Coverage |
+| --- | --- |
+| `environment_unittests` | request and configuration validation, output capture limits, lifecycle transitions and first-reason-wins, child environment policy |
+| `environment_integration_tests` | real Bash processes: exit statuses, incremental and large output, truncation, stdin EOF, credential exclusion, timeout, cancellation at each stage, concurrency, process groups, descendants that ignore SIGTERM / hold pipes / escape the group, destruction (also from callbacks), zombies, descriptor leaks, stress |
+
+They need `/bin/bash` and util-linux `setsid`; no root, network or Docker. The test that creates an escaped process kills it itself. Synchronization uses FIFOs and pid files. `build/environment_bench` prints the measurements recorded in STATUS.md.

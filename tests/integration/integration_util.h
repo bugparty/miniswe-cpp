@@ -16,46 +16,12 @@
 #include "base/time/time.h"
 #include "miniswe/model/openai/chat_completion_client.h"
 #include "tests/integration/mock_server.h"
+#include "tests/loop_util.h"
 #include "tests/test_util.h"
 
 namespace miniswe::testing {
 
 using namespace miniswe::openai;
-
-// Wakes whichever RunUntil() is waiting; call from any callback.
-inline base::RunLoop*& CurrentLoop() {
-  static base::RunLoop* loop = nullptr;
-  return loop;
-}
-inline void Poke() {
-  if (CurrentLoop()) CurrentLoop()->Quit();
-}
-
-// Runs the message loop until |condition| holds. Returns false on a 20 s timeout so
-// that a broken test fails instead of hanging.
-inline bool RunUntil(const std::function<bool()>& condition,
-                     base::TimeDelta limit = base::Seconds(20)) {
-  const base::TimeTicks deadline = base::TimeTicks::Now() + limit;
-  while (!condition()) {
-    if (base::TimeTicks::Now() >= deadline) return false;
-    base::RunLoop loop;
-    CurrentLoop() = &loop;
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
-        FROM_HERE, loop.QuitClosure(), base::Milliseconds(200));
-    loop.Run();
-    CurrentLoop() = nullptr;
-  }
-  return true;
-}
-
-// Lets already-posted work and a little time pass; used to assert that nothing
-// further happens (no extra callbacks).
-inline void Settle(base::TimeDelta duration = base::Milliseconds(150)) {
-  base::RunLoop loop;
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
-      FROM_HERE, loop.QuitClosure(), duration);
-  loop.Run();
-}
 
 // Records everything a request reports.
 struct Recorder {
