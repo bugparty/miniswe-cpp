@@ -96,6 +96,37 @@ target_link_libraries(bash_cli PRIVATE local_environment)
 add_executable(environment_bench bench/environment_bench.cc)
 target_link_libraries(environment_bench PRIVATE local_environment)
 
+# Jinja templates: minja (the maintained fork) and the nlohmann/json it needs, both
+# header-only, pinned by hash. Only template_renderer.cc sees them (ADR 0003).
+set(_third "${CMAKE_BINARY_DIR}/third_party")
+if(NOT EXISTS "${_third}/minja/minja.hpp")
+  _miniswe_fetch(
+    "https://raw.githubusercontent.com/ochafik/minja/143465ab2f924f7729a8ca5313a12fb83a106d6d/include/minja/minja.hpp"
+    "${_third}/minja/minja.hpp" ac3bb2d3faee7b4b41467feef70a0b7ed6010bf4a32996db836016bcabe94c1b)
+endif()
+if(NOT EXISTS "${_third}/nlohmann/json.hpp")
+  _miniswe_fetch("https://github.com/nlohmann/json/releases/download/v3.12.0/json.hpp"
+    "${_third}/nlohmann/json.hpp" aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63)
+endif()
+add_library(template_renderer STATIC src/miniswe/agent/template_renderer.cc)
+target_include_directories(template_renderer SYSTEM PRIVATE "${_third}")
+target_include_directories(template_renderer PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_include_directories(template_renderer PRIVATE "${CMAKE_SOURCE_DIR}/src")
+set_source_files_properties(src/miniswe/agent/template_renderer.cc
+  PROPERTIES COMPILE_OPTIONS "-fexceptions;-frtti")
+target_link_libraries(template_renderer PRIVATE foundation::foundation)
+
+# The agent: a port of mini-swe-agent on top of the client and the environment.
+add_library(agent STATIC
+  src/miniswe/agent/default_agent.cc
+  src/miniswe/agent/interactive_agent.cc
+  src/miniswe/agent/toolcall.cc)
+target_link_libraries(agent PUBLIC chat_completion_client environment
+                      PRIVATE template_renderer)
+
+add_executable(miniswe src/miniswe/cli/miniswe_main.cc)
+target_link_libraries(miniswe PRIVATE agent local_environment)
+
 add_executable(chat_cli examples/chat_cli.cc)
 target_link_libraries(chat_cli PRIVATE chat_completion_client)
 
@@ -112,6 +143,12 @@ add_executable(environment_unittests
   tests/unit/unittest_main.cc)
 target_link_libraries(environment_unittests PRIVATE local_environment)
 add_test(NAME environment_unittests COMMAND environment_unittests)
+
+add_executable(agent_unittests
+  tests/unit/agent_unittest.cc
+  tests/unit/unittest_main.cc)
+target_link_libraries(agent_unittests PRIVATE agent)
+add_test(NAME agent_unittests COMMAND agent_unittests)
 
 add_executable(environment_integration_tests
   tests/integration/environment_integration_test.cc
@@ -165,4 +202,12 @@ if(MINISWE_INTEGRATION_TESTS)
     PRIVATE chat_completion_client test_http_server)
   add_test(NAME chat_completion_integration_tests
            COMMAND chat_completion_integration_tests)
+
+  # The scripted model of the agent tests is the same mock server.
+  add_executable(agent_integration_tests
+    tests/integration/agent_integration_test.cc
+    tests/integration/environment_integration_main.cc)
+  target_link_libraries(agent_integration_tests
+    PRIVATE agent local_environment test_http_server)
+  add_test(NAME agent_integration_tests COMMAND agent_integration_tests)
 endif()
