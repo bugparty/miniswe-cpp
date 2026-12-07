@@ -710,7 +710,9 @@ std::unique_ptr<ExecutionHandle> LocalEnvironment::Reject(ExecutionStatus status
   Enqueue(std::move(on_complete), std::move(result));
   class NullHandle : public ExecutionHandle {
    public:
-    void Cancel() override {}
+    void Cancel() override {
+      // Intentionally empty: rejected requests have no active execution to cancel.
+    }
   };
   return std::make_unique<NullHandle>();
 }
