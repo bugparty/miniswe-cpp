@@ -2,22 +2,28 @@
 
 The product roadmap is [ROADMAP.md](ROADMAP.md) (M0-M10).
 
-**Authorized milestone: none at the moment.** M2 is implemented and in review (pull request #1). M3 starts only when the owner authorizes it; its tasks, decisions, tests and acceptance criteria will be written here then.
+**Authorized milestone: M3, port mini-SWE-agent** (owner's specification of 2026-12-06, summarized in roadmap section 8). Implemented; awaiting review. Do not start M4.
 
 | Milestone | State |
 | --- | --- |
 | M0 Chromium Foundation | Done, in https://github.com/bugparty/chromium-foundation |
 | M1 Chat Completions client | Done |
-| M2 Execution environment | Done, in review |
-| M3 Core agent runtime | Next; not started |
-| M4-M10 | Not started |
+| M2 Execution environment | Done, in review (pull request #1) |
+| M3 mini-SWE-agent port | Implemented with mock-model tests; one small live run; in review |
+| M4-M10 | Not started; M4 and M5 overlap with M3 and need re-scoping first |
+
+## M3
+
+Direction: translate the Python directly; no agent framework ([ADR 0002](docs/adr/0002-direct-port-of-mini-swe-agent.md)). Reference: mini-swe-agent commit `04d809ceab9df28f9adaed044884180159172930`.
+
+- [x] `DefaultAgent`, upstream tool-call, observation and submission semantics
+- [x] `InteractiveAgent` and the `miniswe` CLI
+- [x] Trajectory file
+- [x] Mock-model tests, including fixing a bug in a test repository
+- [x] A run with a live model (by the owner, one trivial bug)
 
 ## Where this repository differs from the roadmap
 
 - Build: CMake + Ninja against the Foundation **release package**, not a GN tree (roadmap sections 17 and 18). The Foundation is not vendored under `third_party/`.
 - Layout: sources are under `src/miniswe/`.
-- See [ADR 0001](docs/adr/0001-cmake-against-release-package.md). No `LICENSE` yet; no CI; no release tags.
-
-## M3 preparation
-
-Reference implementation for prompts and completion semantics: SWE-agent/mini-swe-agent, local copy in `references/` at commit `04d809ceab9df28f9adaed044884180159172930` (2026-09-03). It has not been studied yet.
+- See [ADR 0001](docs/adr/0001-cmake-against-release-package.md). No `LICENSE` yet; no release tags.

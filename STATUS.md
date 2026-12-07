@@ -1,18 +1,36 @@
 # Status
 
-Current milestone: M2 in review; M3 not authorized. Build: Release and Debug build and pass on the host below; no CI.
+Current milestone: M3 implemented, in review; M2 in review. Build: Release and Debug build and pass on the host below. CI (`.github/workflows/ci.yml`) builds and tests Release, Debug, ASan and UBSan on Ubuntu 24.04.
 
 **Known blockers:** none.
 
-**Technical debt:** no `LICENSE`; no CI; own minimal test harness instead of GoogleTest; sanitizer builds need extra configure flags and do not instrument the Foundation; mock-server tests compile `net/server` out of the source snapshot; per-command latency about 0.15 ms above Python, cause unknown.
+**Technical debt:** no `LICENSE`; own minimal test harness instead of GoogleTest; sanitizer builds need extra configure flags and do not instrument the Foundation; mock-server tests compile `net/server` out of the source snapshot; per-command latency about 0.15 ms above Python, cause unknown.
 
-**Remaining work:** merge M2; M3-M10 (see ROADMAP.md); verify model providers other than OpenRouter.
+**Remaining work:** merge M2 and M3; live runs on realistic tasks; M4-M10 (see ROADMAP.md); verify model providers other than OpenRouter.
 
 | Milestone | Reported | Confirmed here |
 | --- | --- | --- |
 | M0 | complete | The v0.1.1 release package downloads, links and runs on this host. Its own acceptance gate was not re-run for this repository |
 | M1 | complete | Tests re-run (38 unit, 30 integration). Live runs: OpenRouter only |
 | M2 | - | Gate covered by the tests and measurements below |
+| M3 | - | Gate covered with a mock model; one small live run |
+
+## Milestone 3, 2026-12-06
+
+Same host as below.
+
+| Build | agent_unittests | agent_integration_tests | M1 and M2 tests |
+| --- | --- | --- | --- |
+| Release | 14/14 | 19/19 | pass |
+| Debug (DCHECKs) | 14/14 | 19/19 | pass |
+| ASan with leak detection | 14/14 | 19/19 | pass |
+| UBSan | 14/14 | 19/19 | pass |
+
+Sanitizers do not instrument the prebuilt Foundation. The agent integration program also passed 24 runs executed in parallel. The `miniswe` binary was driven by a script through a pseudo-terminal and pipes against a local scripted model: confirm, reject, Ctrl+C at a prompt and during a command, end of input, control characters, a non-ASCII task, step limit, usage error. That script is not part of the repository. The line editor was also checked by hand in tmux: cursor movement, insertion and erasing in CJK text, also across wrapped lines, and terminal settings after Ctrl+C. Resizing the window while typing can garble the display (the text entered is unaffected).
+
+Live: the owner ran `miniswe` interactively with `stealth/tinsel-alpha` on OpenRouter on a one-line bug; the shown output has the fixed file, the passing test, the submission and a follow-up task. One free model and one trivial task only.
+
+Not verified: whether models solve realistic tasks with these prompts, a non-zero `usage.cost` in the agent, the limit prompts on a real terminal, upstream's trajectory viewer, other distributions.
 
 ## Milestone 2, 2026-12-06
 
