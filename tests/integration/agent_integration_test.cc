@@ -241,6 +241,8 @@ MINISWE_TEST(FixesABugInARepositoryAndRunsItsTests) {
   EXPECT_EQ(*trajectory->FindStringByDottedPath("info.exit_status"), std::string("Submitted"));
   EXPECT_EQ(trajectory->FindIntByDottedPath("info.model_stats.api_calls"), std::optional<int>(4));
   EXPECT_EQ(trajectory->FindList("messages")->size(), f.agent->messages().size());
+  // The file is assembled from cached pieces; it must equal a full serialization.
+  EXPECT_TRUE(*trajectory == f.agent->Serialize());
   EXPECT_TRUE(json.find("test-key") == std::string::npos);
   int mode = 0;
   ASSERT_TRUE(base::GetPosixFilePermissions(f.config.output_path, &mode));
@@ -252,6 +254,21 @@ MINISWE_TEST(FixesABugInARepositoryAndRunsItsTests) {
   while (!saved.Next().empty()) ++files;
   EXPECT_EQ(files, 1);
   EXPECT_EQ(f.done_count, 1);
+}
+
+MINISWE_TEST(ASecondRunStartsAFreshTrajectory) {
+  Fixture f;
+  f.script = {Commands({"echo first-run"}), Commands({kSubmit}), Commands({kSubmit})};
+  f.Start("one");
+  ASSERT_TRUE(f.Wait());
+  f.Run("two");
+  ASSERT_TRUE(f.Wait());
+  std::string json;
+  ASSERT_TRUE(base::ReadFileToString(f.config.output_path, &json));
+  auto trajectory = base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
+  ASSERT_TRUE(trajectory.has_value());
+  EXPECT_TRUE(*trajectory == f.agent->Serialize());
+  EXPECT_TRUE(json.find("first-run") == std::string::npos);
 }
 
 MINISWE_TEST(ResponseWithoutToolCallIsNotSuccess) {

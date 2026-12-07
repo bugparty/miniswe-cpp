@@ -123,6 +123,7 @@ class DefaultAgent {
   SEQUENCE_CHECKER(sequence_checker_);
 
  private:
+  base::DictValue Info() const;  // the "info" object of the trajectory
   void DoStep();
   void OnStepDone(std::optional<Flow> flow);
   void Finish();
@@ -136,7 +137,10 @@ class DefaultAgent {
   const openai::ChatCompletionRequest model_;
   const environment::CommandRequest command_;
 
-  base::ListValue messages_;
+  base::ListValue messages_;  // append-only during a run
+  // The JSON of messages_[i] as it appears in the file, so that saving after every step
+  // does not serialize the whole history again.
+  std::vector<std::string> message_json_;
   std::map<std::string, std::string> template_vars_;
   RunCallback on_done_;
   bool running_ = false;

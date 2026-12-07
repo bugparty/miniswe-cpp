@@ -38,7 +38,7 @@ if kind == "litellm":
     from minisweagent.models.litellm_model import LitellmModel
     model = LitellmModel(model_name="openai/mock", model_kwargs={"api_base": base, "api_key": "dummy"},
                          cost_tracking="ignore_errors", **templates)
-else:  # the requests-based class, pointed at the local server
+else:  # sends HTTP itself, no adapter library; pointed at the local server
     from minisweagent.models.openrouter_model import OpenRouterModel
     model = OpenRouterModel(model_name="mock", cost_tracking="ignore_errors", **templates)
     model._api_url = base + "/chat/completions"
@@ -131,7 +131,8 @@ def main():
         python_env = dict(env, MSWEA_SILENT_STARTUP="1", MSWEA_GLOBAL_CONFIG_DIR=f"{work}/mswea",
                           LITELLM_LOCAL_MODEL_COST_MAP="True", OPENROUTER_API_KEY="dummy",
                           PYTHONDONTWRITEBYTECODE="1")
-        for name, kind in (("mini-SWE-agent (requests)", "openrouter"), ("mini-SWE-agent (LiteLLM)", "litellm")):
+        for name, kind in (("mini-SWE-agent, direct HTTP", "openrouter"),
+                           ("mini-SWE-agent, default (LiteLLM)", "litellm")):
             # abspath keeps a virtualenv's interpreter symlink as it is.
             agents[name] = ([os.path.abspath(args.python), script, kind, base, f"{work}/{kind}.traj.json"], python_env)
     if args.pi:
