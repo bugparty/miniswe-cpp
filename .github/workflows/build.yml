@@ -8,11 +8,29 @@ on:
 jobs:
   build:
     name: Analyze
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      FOUNDATION_PACKAGE_SHA256: 349ef55cf8c3d911b7d73504e292a14f327d867f7ebb83bf35a84ad91c0a5aaa
+      MINISWE_SNAPSHOT_SHA256: b301bc781c9c3ac5f277faefee1517b74a19ed34490bfc2202d87caeb65917d1
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           fetch-depth: 0  # Shallow clones should be disabled for a better relevancy of analysis
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Cache the pinned Clang and sysroot
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/foundation-toolchain
+          key: foundation-toolchain-v0.1.1-coverage
+          restore-keys: foundation-toolchain-v0.1.1
+      - name: Test with coverage
+        # Built outside the checkout, so that the scan sees only the repository.
+        run: |
+          tools/coverage.sh "$RUNNER_TEMP/coverage-build" coverage.txt \
+            -DFOUNDATION_PACKAGE_SHA256="$FOUNDATION_PACKAGE_SHA256" \
+            -DMINISWE_SNAPSHOT_SHA256="$MINISWE_SNAPSHOT_SHA256"
       - name: Cache SonarQube packages
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
