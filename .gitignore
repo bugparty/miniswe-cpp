@@ -1,0 +1,6 @@
+build*/
+cmake-build-*/
+.env
+.idea/
+.claude/
+/references/

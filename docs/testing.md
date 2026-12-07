@@ -1,0 +1,33 @@
+# Testing the Chat Completions client
+
+Both test programs use the small harness in `tests/test_util.h` (the Foundation has no GoogleTest wiring). `./program [substring]` runs only matching cases; the exit status is non-zero if a case failed or none ran.
+
+| Target | Contents |
+|---|---|
+| `chat_completion_unittests` | SSE decoder (every split position, byte-by-byte, LF/CRLF/CR incl. CRLF split across chunks, BOM incl. split, split UTF-8, comments, `id`/`retry`, size limits, incomplete event at EOF), request encoder (roles, optional fields, tools, tool messages, `extra_body` merge and conflicts, invalid requests), response decoder (multiple choices, null content, tool calls, usage details, unknown fields kept, `reasoning`/`reasoning_content`, malformed JSON, provider errors), stream accumulator (text, reasoning, fragmented and interleaved tool calls, providers without `index`, multiple choices, usage-only chunks, unknown finish reasons, limits, in-band errors; identical results for every chunking of the fixtures), base-URL resolution and credential rules |
+| `chat_completion_integration_tests` | `ChatCompletionClient` against an in-process mock server (Chromium `net/server`, compiled from the Foundation release's source snapshot into a test-only library, which gives byte-level control over when the server sends data, so tests wait on events instead of sleeping), plus opt-in live tests |
+
+Integration cases: non-streaming success and the exact request the server saw; connection reuse; streaming success with usage and timing; deltas delivered before the server finished the response; `[DONE]` without the server ending the response; clean end without `[DONE]`; a JSON answer to a `stream` request; four concurrent requests answered out of order; independent cancellation; cancel after completion and twice; header, idle and total timeouts; 401/429/500 with and without provider error bodies (provider code, request id, `Retry-After`); provider error inside a 200 response and inside a stream; malformed JSON; malformed SSE payloads and oversized events; connection closed during a stream (three variants, never reported as success); oversized response; streaming tool calls; a multi-turn tool conversation (user, assistant tool calls, tool results, final answer) with a mock tool result; client destruction with active requests; cancellation from inside the delta callback; rejected requests completing exactly once and asynchronously; blocked redirects (the second origin sees no connection); connection refused and DNS failure; unauthenticated mode and extra headers; twelve concurrent streams. Exactly-once delivery is checked by counting completions and letting the loop run afterwards. The program shuts the thread pool down at the end.
+
+Not covered by automated tests: TLS against the client (the Foundation's TLS fixture needs a generated certificate chain and a trust environment; the client uses Chromium's verifier unchanged), credential handling across TLS redirects, HTTP/2 behavior of the client, behavior under packet loss.
+
+## Running
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release   # Debug selects DCHECK-enabled libraries
+cmake --build build && ctest --test-dir build --output-on-failure
+```
+
+## Live provider smoke tests (opt-in)
+
+The live cases are skipped unless `MINISWE_LIVE_TESTS=1`. They may spend money depending on the model:
+
+```sh
+export OPENROUTER_API_KEY=...            # never commit it
+MINISWE_LIVE_TESTS=1 \
+MINISWE_LIVE_BASE_URL=https://openrouter.ai/api/v1 \
+MINISWE_LIVE_MODEL=baidu/ernie-5.5-flash-preview:free \
+build/chat_completion_integration_tests Live_
+```
+
+`MINISWE_LIVE_API_KEY_ENV` names the variable holding the key (default `OPENROUTER_API_KEY`; with no key the endpoint is treated as unauthenticated, e.g. a local llama.cpp server). `Live_Completion` sends a non-streaming and a streaming request; `Live_ToolCallRoundTrip` offers a `bash` tool, checks the streamed tool call, sends a mock tool result and checks the final answer (a model that answers without calling the tool is allowed).

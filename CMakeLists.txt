@@ -1,0 +1,140 @@
+cmake_minimum_required(VERSION 3.20)
+# MiniSWE++ Chat Completions client, built against a published Chromium Foundation release
+# package (downloaded on first configure; this repository contains no Chromium source).
+#
+#   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+#   cmake --build build
+#   ctest --test-dir build --output-on-failure
+#
+# Options (all cache variables):
+#   FOUNDATION_VERSION          release tag to download            (default v0.1.1)
+#   FOUNDATION_PACKAGE_DIR      an already unpacked package (skips the download)
+#   FOUNDATION_PACKAGE_SHA256   optional SHA-256 of the package archive
+#   MINISWE_INTEGRATION_TESTS   build the mock-server integration tests (default ON). They
+#                               need Chromium's net/server sources, which are not in the
+#                               prebuilt library; they are extracted from the release's
+#                               source snapshot (MINISWE_SNAPSHOT_ARCHIVE selects a local
+#                               copy, MINISWE_SNAPSHOT_SHA256 checks a download).
+#
+# CMAKE_BUILD_TYPE=Debug selects the package's Debug libraries (DCHECKs enabled); anything
+# else selects Release. Only single-configuration generators are supported.
+set(FOUNDATION_VERSION "v0.1.1" CACHE STRING "Foundation release tag")
+set(FOUNDATION_PACKAGE_DIR "" CACHE PATH "Unpacked Foundation package; empty downloads one")
+set(FOUNDATION_PACKAGE_SHA256 "" CACHE STRING "Optional SHA-256 of the package archive")
+option(MINISWE_INTEGRATION_TESTS "Build the mock-server integration tests" ON)
+set(MINISWE_SNAPSHOT_ARCHIVE "" CACHE FILEPATH "Local foundation-snapshot-*-source.tar.zst")
+set(MINISWE_SNAPSHOT_SHA256 "" CACHE STRING "Optional SHA-256 of the snapshot download")
+
+set(_base_url "https://github.com/bugparty/chromium-foundation/releases/download/${FOUNDATION_VERSION}")
+
+# Download-and-verify helper; must run before project() for the package.
+function(_miniswe_fetch url out sha256)
+  if(sha256)
+    set(_hash EXPECTED_HASH SHA256=${sha256})
+  else()
+    set(_hash "")
+  endif()
+  message(STATUS "Downloading ${url}")
+  file(DOWNLOAD "${url}" "${out}" ${_hash} STATUS _status SHOW_PROGRESS)
+  list(GET _status 0 _code)
+  if(NOT _code EQUAL 0)
+    file(REMOVE "${out}")
+    message(FATAL_ERROR "Could not download ${url}: ${_status}")
+  endif()
+endfunction()
+
+if(FOUNDATION_PACKAGE_DIR)
+  set(_pkg "${FOUNDATION_PACKAGE_DIR}")
+else()
+  set(_root "${CMAKE_BINARY_DIR}/foundation-package")
+  set(_pkg "${_root}/foundation-prebuilt")
+  if(NOT EXISTS "${_pkg}/cmake/FoundationToolchain.cmake")
+    set(_archive "${CMAKE_BINARY_DIR}/foundation-prebuilt.tar.zst")
+    _miniswe_fetch("${_base_url}/foundation-prebuilt-${FOUNDATION_VERSION}-linux-x86_64.tar.zst"
+                   "${_archive}" "${FOUNDATION_PACKAGE_SHA256}")
+    file(ARCHIVE_EXTRACT INPUT "${_archive}" DESTINATION "${_root}")
+    file(REMOVE "${_archive}")
+  endif()
+endif()
+if(NOT EXISTS "${_pkg}/cmake/FoundationToolchain.cmake")
+  message(FATAL_ERROR "${_pkg} is not a Foundation package (no cmake/FoundationToolchain.cmake)")
+endif()
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Release or Debug" FORCE)
+endif()
+# Before project(): the toolchain file selects the compiler.
+set(CMAKE_TOOLCHAIN_FILE "${_pkg}/cmake/FoundationToolchain.cmake")
+list(APPEND CMAKE_PREFIX_PATH "${_pkg}")
+
+project(miniswe_cpp CXX)
+find_package(Foundation REQUIRED CONFIG)
+
+add_library(chat_completion_client STATIC
+  src/miniswe/model/openai/chat_completion_client.cc
+  src/miniswe/model/openai/chat_completion_decoder.cc
+  src/miniswe/model/openai/chat_completion_encoder.cc
+  src/miniswe/model/openai/chat_completion_types.cc
+  src/miniswe/model/openai/stream_accumulator.cc
+  src/miniswe/transport/http_client.cc
+  src/miniswe/transport/sse_decoder.cc)
+target_include_directories(chat_completion_client PUBLIC "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}")
+target_link_libraries(chat_completion_client PUBLIC foundation::foundation)
+
+add_executable(chat_cli examples/chat_cli.cc)
+target_link_libraries(chat_cli PRIVATE chat_completion_client)
+
+enable_testing()
+add_executable(chat_completion_unittests
+  tests/unit/protocol_unittest.cc
+  tests/unit/sse_decoder_unittest.cc
+  tests/unit/unittest_main.cc)
+target_link_libraries(chat_completion_unittests PRIVATE chat_completion_client)
+add_test(NAME chat_completion_unittests COMMAND chat_completion_unittests)
+
+if(MINISWE_INTEGRATION_TESTS)
+  # Chromium's net/server (an in-process HTTP server) is the mock provider.
+  set(_snap_root "${CMAKE_BINARY_DIR}/snapshot-files")
+  if(NOT EXISTS "${_snap_root}/snapshot/src/net/server/http_server.cc")
+    set(_snap "${MINISWE_SNAPSHOT_ARCHIVE}")
+    if(NOT _snap)
+      set(_snap "${CMAKE_BINARY_DIR}/foundation-snapshot.tar.zst")
+      if(NOT EXISTS "${_snap}")
+        _miniswe_fetch("${_base_url}/foundation-snapshot-${FOUNDATION_VERSION}-source.tar.zst"
+                       "${_snap}" "${MINISWE_SNAPSHOT_SHA256}")
+      endif()
+    endif()
+    file(ARCHIVE_EXTRACT INPUT "${_snap}" DESTINATION "${_snap_root}"
+         PATTERNS
+           "snapshot/src/net/server/*"
+           "snapshot/src/net/websockets/websocket_deflater.*"
+           "snapshot/src/net/websockets/websocket_inflater.*"
+           "snapshot/src/net/websockets/websocket_deflate_parameters.*"
+           "snapshot/src/net/websockets/websocket_extension.*"
+           "snapshot/src/net/websockets/websocket_extension_parser.*"
+           "snapshot/src/net/websockets/websocket_handshake_challenge.*")
+  endif()
+  set(_net "${_snap_root}/snapshot/src/net")
+  add_library(test_http_server STATIC
+    "${_net}/server/http_connection.cc"
+    "${_net}/server/http_server.cc"
+    "${_net}/server/http_server_request_info.cc"
+    "${_net}/server/http_server_response_info.cc"
+    "${_net}/server/web_socket.cc"
+    "${_net}/server/web_socket_encoder.cc"
+    "${_net}/websockets/websocket_deflate_parameters.cc"
+    "${_net}/websockets/websocket_deflater.cc"
+    "${_net}/websockets/websocket_extension.cc"
+    "${_net}/websockets/websocket_extension_parser.cc"
+    "${_net}/websockets/websocket_handshake_challenge.cc"
+    "${_net}/websockets/websocket_inflater.cc")
+  target_link_libraries(test_http_server PUBLIC foundation::foundation)
+
+  add_executable(chat_completion_integration_tests
+    tests/integration/client_integration_test.cc
+    tests/integration/integration_main.cc
+    tests/integration/live_smoke_test.cc)
+  target_link_libraries(chat_completion_integration_tests
+    PRIVATE chat_completion_client test_http_server)
+  add_test(NAME chat_completion_integration_tests
+           COMMAND chat_completion_integration_tests)
+endif()
