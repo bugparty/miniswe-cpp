@@ -52,3 +52,7 @@ Occasionally useful at configure time: `-DFOUNDATION_VERSION=...`, `-DFOUNDATION
 Docs: [how the agent works](docs/agent.md), [client API](docs/api.md), [environment](docs/environment.md), [process management](docs/process-management.md), [testing](docs/testing.md), [architecture](docs/architecture.md), [where things stand](STATUS.md), [what's left](ROADMAP.md).
 
 What was tested, and what was not, is in [STATUS.md](STATUS.md). The prompts come from mini-SWE-agent (MIT); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## License
+
+MIT, see [LICENSE](LICENSE). The binary also contains Chromium and other components under their own licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

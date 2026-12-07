@@ -1,0 +1,59 @@
+name: Release
+# Pushing a tag such as v0.1.0 builds, tests and publishes the miniswe binary.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  FOUNDATION_PACKAGE_SHA256: 349ef55cf8c3d911b7d73504e292a14f327d867f7ebb83bf35a84ad91c0a5aaa
+  MINISWE_SNAPSHOT_SHA256: b301bc781c9c3ac5f277faefee1517b74a19ed34490bfc2202d87caeb65917d1
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DFOUNDATION_PACKAGE_SHA256="$FOUNDATION_PACKAGE_SHA256" \
+            -DMINISWE_SNAPSHOT_SHA256="$MINISWE_SNAPSHOT_SHA256"
+          cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --timeout 300
+      - name: Package
+        run: tools/package-release.sh build "$GITHUB_REF_NAME" dist
+      - name: Check that the packaged binary starts on CentOS 7
+        run: |
+          mkdir smoke && tar -C smoke --strip-components=1 -xzf dist/*.tar.gz
+          docker run --rm -v "$PWD/smoke:/m:ro" quay.io/centos/centos:7 /m/miniswe --help
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    # Only this job, which runs no downloaded code, may write to the repository.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: dist
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes "Linux x86-64 binary; needs glibc 2.17 or newer and /bin/bash. Commands it runs have your permissions: this is not a sandbox. License notices of bundled components are in licenses/."

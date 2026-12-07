@@ -58,7 +58,7 @@ The Release `miniswe` needs only glibc (>= 2.17), libm, libdl, libpthread and li
 
 Fixed: an invalid certificate was reported as a network error (`ERR_ABORTED`) and therefore retried; it is now a TLS error, with a test.
 
-`.github/workflows/release.yml` publishes a binary when a `v*` tag is pushed. `tools/package-release.sh` was run locally and its output started on CentOS 7; the workflow itself has not run. The repository has no `LICENSE`.
+`.github/workflows/release.yml` publishes a binary when a `v*` tag is pushed. `tools/package-release.sh` was run locally and its output started on CentOS 7; the workflow itself has not run. The repository is under the MIT License (`LICENSE`).
 
 ## Milestone 2, 2026-12-06
 

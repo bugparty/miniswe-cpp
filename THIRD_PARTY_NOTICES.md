@@ -48,3 +48,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Chromium and its dependencies
+
+The binary links the [Chromium Foundation](https://github.com/bugparty/chromium-foundation) package v0.1.1, built from Chromium 154.0.8037.49. Its license files, shipped with the package and in the release archive, apply to those components. Where a component offers a choice of licenses (zstd: BSD or GPLv2), the permissive one is used.
+
+Some of the linked files are under the Mozilla Public License, among them the time parser in `base/third_party/nspr/` and the URL parser in `url/third_party/mozilla/`. They are not modified. Their source is available at <https://chromium.googlesource.com/chromium/src/+/refs/tags/154.0.8037.49/>.
