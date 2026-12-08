@@ -1,8 +1,9 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// Jinja rendering with minja. The implementation is the only file built with exceptions
-// and RTTI, so this header uses standard types only and nothing throws across it.
+
+/// @file
+/// Jinja rendering with minja. The implementation is the only file built with exceptions
+/// and RTTI, so this header uses standard types only and nothing throws across it.
 
 #ifndef MINISWE_AGENT_TEMPLATE_RENDERER_H_
 #define MINISWE_AGENT_TEMPLATE_RENDERER_H_
@@ -14,11 +15,11 @@ namespace miniswe::agent {
 
 struct TemplateResult {
   bool ok = false;
-  std::string text;  // the rendered template, or the error
+  std::string text;  ///< the rendered template, or the error
 };
 
-// Unknown variables are errors, as with upstream's StrictUndefined. Templates are
-// trusted configuration; never pass model output as |source|.
+/// Unknown variables are errors, as with upstream's StrictUndefined. Templates are
+/// trusted configuration; never pass model output as |source|.
 TemplateResult RenderJinja(const std::string& source,
                            const std::map<std::string, std::string>& variables);
 

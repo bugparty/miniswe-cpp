@@ -23,7 +23,7 @@ namespace miniswe::testing {
 
 using namespace miniswe::openai;
 
-// Records everything a request reports.
+/// Records everything a request reports.
 struct Recorder {
   int completions = 0;
   std::optional<CompletionResult> result;

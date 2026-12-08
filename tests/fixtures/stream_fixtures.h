@@ -1,8 +1,9 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// Canned provider responses used by unit and integration tests. They contain no
-// credentials.
+
+/// @file
+/// Canned provider responses used by unit and integration tests. They contain no
+/// credentials.
 
 #ifndef MINISWE_TESTS_FIXTURES_STREAM_FIXTURES_H_
 #define MINISWE_TESTS_FIXTURES_STREAM_FIXTURES_H_
@@ -12,7 +13,7 @@
 
 namespace miniswe::fixtures {
 
-// Individual SSE events (each "data: ...\n\n"), so tests can send them one by one.
+/// Individual SSE events (each `data: ...\n\n`), so tests can send them one by one.
 inline std::vector<std::string> TextStreamEvents() {
   return {
       "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\","
@@ -35,7 +36,7 @@ inline std::vector<std::string> TextStreamEvents() {
   };
 }
 
-// Raw UTF-8 content (not \u escapes) so byte-level splits cut multi-byte characters.
+/// Raw UTF-8 content (not `\u` escapes) so byte-level splits cut multi-byte characters.
 inline std::vector<std::string> Utf8StreamEvents() {
   return {
       "data: {\"id\":\"u\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":"
@@ -47,8 +48,8 @@ inline std::vector<std::string> Utf8StreamEvents() {
   };
 }
 
-// A bash tool call whose name/arguments are fragmented, a second interleaved call,
-// and a second choice.
+/// A bash tool call whose name/arguments are fragmented, a second interleaved call,
+/// and a second choice.
 inline std::vector<std::string> ToolStreamEvents() {
   return {
       "data: {\"id\":\"t1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":"

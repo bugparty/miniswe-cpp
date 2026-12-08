@@ -1,7 +1,8 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// End-to-end tests of ChatCompletionClient against an in-process mock server.
+
+/// @file
+/// End-to-end tests of ChatCompletionClient against an in-process mock server.
 
 #include <memory>
 #include <string>
@@ -39,7 +40,7 @@ base::DictValue ParseBody(const std::string& body) {
   return std::move(value->GetDict());
 }
 
-// Sends every event of |events| as its own chunk and ends the response.
+/// Sends every event of |events| as its own chunk and ends the response.
 void SendSse(MockServer& server, int conn, const std::vector<std::string>& events,
              bool end = true) {
   server.StartSse(conn);
@@ -53,7 +54,7 @@ constexpr const char* kOkJson =
 
 }  // namespace
 
-// 1. Successful non-streaming completion (and what the client sent).
+/// 1. Successful non-streaming completion (and what the client sent).
 MINISWE_TEST(Integration_NonStreamingSuccess) {
   MockServer server;
   server.set_handler([&](const MockServer::Request& r) {
@@ -90,7 +91,7 @@ MINISWE_TEST(Integration_NonStreamingSuccess) {
   EXPECT_EQ(rec.completions, 1);
 }
 
-// Connection reuse: two sequential requests share one TCP connection.
+/// Connection reuse: two sequential requests share one TCP connection.
 MINISWE_TEST(Integration_ConnectionIsReused) {
   MockServer server;
   server.set_handler([&](const MockServer::Request& r) {
@@ -107,7 +108,7 @@ MINISWE_TEST(Integration_ConnectionIsReused) {
   EXPECT_EQ(server.connections_accepted(), 1);
 }
 
-// 2 + 20. Streaming success, usage, first-content timing.
+/// 2 + 20. Streaming success, usage, first-content timing.
 MINISWE_TEST(Integration_StreamingSuccess) {
   MockServer server;
   server.set_handler([&](const MockServer::Request& r) {
@@ -137,7 +138,7 @@ MINISWE_TEST(Integration_StreamingSuccess) {
   EXPECT_EQ(rec.completions, 1);
 }
 
-// 3. Deltas reach the application before the server has finished the response.
+/// 3. Deltas reach the application before the server has finished the response.
 MINISWE_TEST(Integration_StreamingDeliversBeforeServerFinishes) {
   MockServer server;
   auto events = fixtures::TextStreamEvents();
@@ -169,7 +170,7 @@ MINISWE_TEST(Integration_StreamingDeliversBeforeServerFinishes) {
             std::string("Hello "));
 }
 
-// [DONE] without the server ending the response: completes after the grace period.
+/// [DONE] without the server ending the response: completes after the grace period.
 MINISWE_TEST(Integration_DoneWithoutEndOfResponseCompletes) {
   MockServer server;
   server.set_handler([&](const MockServer::Request& r) {
@@ -182,7 +183,7 @@ MINISWE_TEST(Integration_DoneWithoutEndOfResponseCompletes) {
   EXPECT_TRUE(rec.result->ok());
 }
 
-// A provider that omits [DONE] but finishes the choices and closes cleanly.
+/// A provider that omits [DONE] but finishes the choices and closes cleanly.
 MINISWE_TEST(Integration_CleanEndWithoutDoneIsSuccessIfFinished) {
   MockServer server;
   auto events = fixtures::TextStreamEvents();
@@ -197,7 +198,7 @@ MINISWE_TEST(Integration_CleanEndWithoutDoneIsSuccessIfFinished) {
   EXPECT_TRUE(rec.result->ok());
 }
 
-// A server that ignores "stream": a JSON body is still delivered as deltas.
+/// A server that ignores "stream": a JSON body is still delivered as deltas.
 MINISWE_TEST(Integration_StreamRequestAnsweredWithJson) {
   MockServer server;
   server.set_handler([&](const MockServer::Request& r) {
@@ -211,7 +212,7 @@ MINISWE_TEST(Integration_StreamRequestAnsweredWithJson) {
   EXPECT_EQ(rec.Text(), std::string("Hello!"));
 }
 
-// 4. Concurrent requests through one client; each gets its own answer.
+/// 4. Concurrent requests through one client; each gets its own answer.
 MINISWE_TEST(Integration_ConcurrentRequests) {
   MockServer server;
   std::vector<int> waiting;
@@ -248,7 +249,7 @@ MINISWE_TEST(Integration_ConcurrentRequests) {
   EXPECT_EQ(server.connections_accepted(), 4);  // four requests were in flight at once
 }
 
-// 5. Cancelling one request leaves the others alone.
+/// 5. Cancelling one request leaves the others alone.
 MINISWE_TEST(Integration_IndependentCancellation) {
   MockServer server;
   auto events = fixtures::TextStreamEvents();
@@ -280,7 +281,7 @@ MINISWE_TEST(Integration_IndependentCancellation) {
   EXPECT_EQ(b.completions, 1);
 }
 
-// Cancel() is a no-op after completion and when repeated.
+/// Cancel() is a no-op after completion and when repeated.
 MINISWE_TEST(Integration_CancelAfterCompletionAndTwice) {
   MockServer server;
   server.set_handler([&](const MockServer::Request& r) {
@@ -314,7 +315,7 @@ MINISWE_TEST(Integration_CancelAfterCompletionAndTwice) {
   EXPECT_EQ(cancelled.completions, 1);
 }
 
-// 6. Timeout waiting for response headers.
+/// 6. Timeout waiting for response headers.
 MINISWE_TEST(Integration_HeaderTimeout) {
   MockServer server;  // never answers
   ClientConfig config = ConfigFor(server);
@@ -328,7 +329,7 @@ MINISWE_TEST(Integration_HeaderTimeout) {
   EXPECT_FALSE(rec.result->error->incomplete);
 }
 
-// 7. Timeout during streaming (idle) keeps the partial output.
+/// 7. Timeout during streaming (idle) keeps the partial output.
 MINISWE_TEST(Integration_StreamIdleTimeout) {
   MockServer server;
   auto events = fixtures::TextStreamEvents();
@@ -350,7 +351,7 @@ MINISWE_TEST(Integration_StreamIdleTimeout) {
   EXPECT_EQ(rec.result->completion->choices[0].message.Text(), std::string("Hel"));
 }
 
-// Whole-request deadline.
+/// Whole-request deadline.
 MINISWE_TEST(Integration_TotalTimeout) {
   MockServer server;
   server.set_handler([&](const MockServer::Request& r) {
@@ -367,7 +368,7 @@ MINISWE_TEST(Integration_TotalTimeout) {
   EXPECT_EQ(rec.result->error->timeout_kind, std::string("request"));
 }
 
-// 8-10. HTTP error statuses with provider error bodies.
+/// 8-10. HTTP error statuses with provider error bodies.
 MINISWE_TEST(Integration_HttpErrors) {
   struct Case {
     int status;
@@ -416,7 +417,7 @@ MINISWE_TEST(Integration_HttpErrors) {
   }
 }
 
-// A 200 response whose body is a provider error object.
+/// A 200 response whose body is a provider error object.
 MINISWE_TEST(Integration_ProviderErrorInOkResponse) {
   MockServer server;
   server.set_handler([&](const MockServer::Request& r) {
@@ -431,7 +432,7 @@ MINISWE_TEST(Integration_ProviderErrorInOkResponse) {
   EXPECT_EQ(rec.result->error->provider_code, std::string("503"));
 }
 
-// 11. Malformed JSON.
+/// 11. Malformed JSON.
 MINISWE_TEST(Integration_MalformedJson) {
   MockServer server;
   server.set_handler([&](const MockServer::Request& r) {
@@ -444,7 +445,7 @@ MINISWE_TEST(Integration_MalformedJson) {
   EXPECT_TRUE(rec.result->error->category == ErrorCategory::kJsonParse);
 }
 
-// 12. Malformed streaming payloads.
+/// 12. Malformed streaming payloads.
 MINISWE_TEST(Integration_MalformedStreamEvents) {
   {  // invalid JSON in an event, after some good output
     MockServer server;
@@ -497,7 +498,7 @@ MINISWE_TEST(Integration_MalformedStreamEvents) {
   }
 }
 
-// 13. Connection closed during streaming is never reported as success.
+/// 13. Connection closed during streaming is never reported as success.
 MINISWE_TEST(Integration_ConnectionClosedDuringStream) {
   for (int variant = 0; variant < 3; ++variant) {
     MockServer server;
@@ -522,7 +523,7 @@ MINISWE_TEST(Integration_ConnectionClosedDuringStream) {
   }
 }
 
-// 14. Oversized response.
+/// 14. Oversized response.
 MINISWE_TEST(Integration_OversizedResponse) {
   MockServer server;
   server.set_handler([&](const MockServer::Request& r) {
@@ -537,7 +538,7 @@ MINISWE_TEST(Integration_OversizedResponse) {
   EXPECT_TRUE(rec.result->error->category == ErrorCategory::kResponseTooLarge);
 }
 
-// 15. Streaming tool calls.
+/// 15. Streaming tool calls.
 MINISWE_TEST(Integration_StreamingToolCalls) {
   MockServer server;
   server.set_handler([&](const MockServer::Request& r) {
@@ -571,8 +572,8 @@ MINISWE_TEST(Integration_StreamingToolCalls) {
                rec.deltas.front().content.empty() && fragments == 0);
 }
 
-// 16. A full tool-calling conversation: user -> assistant tool call -> tool result
-// -> final answer. The client never runs the tool; this test supplies a mock result.
+/// 16. A full tool-calling conversation: user -> assistant tool call -> tool result
+/// -> final answer. The client never runs the tool; this test supplies a mock result.
 MINISWE_TEST(Integration_MultiTurnToolConversation) {
   MockServer server;
   server.set_handler([&](const MockServer::Request& r) {
@@ -619,7 +620,7 @@ MINISWE_TEST(Integration_MultiTurnToolConversation) {
   EXPECT_EQ(*messages[3].GetDict().FindString("content"), std::string("file.txt"));
 }
 
-// 17. Destroying the client with requests in flight completes each exactly once.
+/// 17. Destroying the client with requests in flight completes each exactly once.
 MINISWE_TEST(Integration_ClientDestructionWithActiveRequests) {
   MockServer server;
   server.set_handler([&](const MockServer::Request& r) {
@@ -647,7 +648,7 @@ MINISWE_TEST(Integration_ClientDestructionWithActiveRequests) {
   EXPECT_EQ(c.completions, 1);
 }
 
-// 18. Cancel from inside the delta callback.
+/// 18. Cancel from inside the delta callback.
 MINISWE_TEST(Integration_CancelFromWithinDeltaCallback) {
   MockServer server;
   server.set_handler([&](const MockServer::Request& r) {
@@ -671,7 +672,7 @@ MINISWE_TEST(Integration_CancelFromWithinDeltaCallback) {
   EXPECT_EQ(rec.completions, 1);
 }
 
-// 19. Rejected requests still complete exactly once, asynchronously.
+/// 19. Rejected requests still complete exactly once, asynchronously.
 MINISWE_TEST(Integration_RejectedRequestsCompleteOnceAsynchronously) {
   MockServer server;
   server.set_handler([&](const MockServer::Request& r) {
@@ -727,8 +728,8 @@ MINISWE_TEST(Integration_RejectedRequestsCompleteOnceAsynchronously) {
   }
 }
 
-// An untrusted certificate is a TLS error (not a retryable network error), and the
-// request is never sent. Key and certificate are made here; none is stored in the tree.
+/// An untrusted certificate is a TLS error (not a retryable network error), and the
+/// request is never sent. Key and certificate are made here; none is stored in the tree.
 MINISWE_TEST(Integration_UntrustedCertificateIsATlsError) {
   bssl::UniquePtr<EVP_PKEY> key(EVP_PKEY_new());
   bssl::UniquePtr<RSA> rsa(RSA_new());
@@ -773,7 +774,7 @@ MINISWE_TEST(Integration_UntrustedCertificateIsATlsError) {
   EXPECT_TRUE(rec.result->error->category == ErrorCategory::kTls);
 }
 
-// Redirects are never followed and credentials never leave the origin.
+/// Redirects are never followed and credentials never leave the origin.
 MINISWE_TEST(Integration_RedirectIsBlockedAndKeyNotForwarded) {
   MockServer target;
   MockServer origin;
@@ -790,7 +791,7 @@ MINISWE_TEST(Integration_RedirectIsBlockedAndKeyNotForwarded) {
   EXPECT_EQ(target.connections_accepted(), 0);
 }
 
-// Transport failures: connection refused and DNS.
+/// Transport failures: connection refused and DNS.
 MINISWE_TEST(Integration_ConnectionRefusedAndDns) {
   std::string dead_url;
   {
@@ -818,8 +819,8 @@ MINISWE_TEST(Integration_ConnectionRefusedAndDns) {
   EXPECT_TRUE(name.result->error->category == ErrorCategory::kDns);
 }
 
-// Credentials: no Authorization header for unauthenticated local endpoints, and
-// configured extra headers are sent.
+/// Credentials: no Authorization header for unauthenticated local endpoints, and
+/// configured extra headers are sent.
 MINISWE_TEST(Integration_HeadersUnauthenticatedAndExtra) {
   MockServer server;
   server.set_handler([&](const MockServer::Request& r) {
@@ -842,7 +843,7 @@ MINISWE_TEST(Integration_HeadersUnauthenticatedAndExtra) {
   EXPECT_EQ(h.at("user-agent"), std::string("agent-test/1"));
 }
 
-// Sustained concurrent streaming: many requests, all complete once.
+/// Sustained concurrent streaming: many requests, all complete once.
 MINISWE_TEST(Integration_ManyConcurrentStreams) {
   MockServer server;
   server.set_handler([&](const MockServer::Request& r) {

@@ -1,11 +1,12 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// chat_cli: a minimal command-line front end for ChatCompletionClient. It runs no
-// tools and no shell commands; it only sends prompts and prints replies.
-//
-// Exit codes: 0 success, 1 request failed, 2 usage or configuration error,
-// 130 interrupted by Ctrl+C.
+
+/// @file
+/// chat_cli: a minimal command-line front end for ChatCompletionClient. It runs no
+/// tools and no shell commands; it only sends prompts and prints replies.
+///
+/// Exit codes: 0 success, 1 request failed, 2 usage or configuration error,
+/// 130 interrupted by Ctrl+C.
 
 #include <fcntl.h>
 #include <signal.h>
@@ -107,7 +108,7 @@ class Cli {
     Prompt();
   }
 
-  // Ctrl+C.
+  /// Ctrl+C.
   void Interrupt() {
     if (handle_) {
       handle_->Cancel();

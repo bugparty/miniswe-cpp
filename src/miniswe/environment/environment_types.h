@@ -16,70 +16,70 @@
 
 namespace miniswe::environment {
 
-// One command to run in a fresh Bash process. Every optional field falls back to the
-// Environment's configured default; there is no other fallback (an invalid working
-// directory is an error, never replaced by some other directory).
+/// One command to run in a fresh Bash process. Every optional field falls back to the
+/// Environment's configured default; there is no other fallback (an invalid working
+/// directory is an error, never replaced by some other directory).
 struct CommandRequest {
-  // Bash command text, passed as the single argument of `bash -c`.
+  /// Bash command text, passed as the single argument of `bash -c`.
   std::string command;
-  // Absolute path of an existing directory.
+  /// Absolute path of an existing directory.
   std::optional<base::FilePath> working_directory;
-  // Explicit overrides, applied on top of the filtered inherited environment.
+  /// Explicit overrides, applied on top of the filtered inherited environment.
   std::map<std::string, std::string> environment;
-  // Deadline measured from the moment the process was launched. Must be positive
-  // when set. Unset = the environment default (which may be "no deadline").
+  /// Deadline measured from the moment the process was launched. Must be positive
+  /// when set. Unset = the environment default (which may be "no deadline").
   std::optional<base::TimeDelta> timeout;
-  // Capture limits. 0 captures nothing (output is still drained and counted).
+  /// Capture limits. 0 captures nothing (output is still drained and counted).
   std::optional<size_t> max_stdout_bytes;
   std::optional<size_t> max_stderr_bytes;
-  // Time between SIGTERM and SIGKILL when terminating (timeout or cancellation).
+  /// Time between SIGTERM and SIGKILL when terminating (timeout or cancellation).
   std::optional<base::TimeDelta> termination_grace;
 };
 
 enum class OutputStream { kStdout, kStderr };
 
-// A piece of output as read from the pipe. Not line aligned, not necessarily valid
-// UTF-8. Order is preserved within one stream only.
+/// A piece of output as read from the pipe. Not line aligned, not necessarily valid
+/// UTF-8. Order is preserved within one stream only.
 struct OutputChunk {
   OutputStream stream = OutputStream::kStdout;
   std::string data;
 };
 
 enum class ExecutionStatus {
-  kExited,         // exit_code is set (it may be non-zero: that is not a failure here)
-  kSignaled,       // termination_signal is set; the command died by itself
-  kLaunchFailed,   // fork/exec or setup failed; os_error may be set; no exit code
-  kTimedOut,       // the deadline fired first; exit_code/termination_signal if known
-  kCancelled,      // Cancel() (or environment destruction) came first
-  kInternalError,  // infrastructure failure
-  kInvalidRequest, // rejected by validation; nothing was started
-  kRejected,       // rejected by the concurrency limit; nothing was started
+  kExited,         ///< exit_code is set (it may be non-zero: that is not a failure here)
+  kSignaled,       ///< termination_signal is set; the command died by itself
+  kLaunchFailed,   ///< fork/exec or setup failed; os_error may be set; no exit code
+  kTimedOut,       ///< the deadline fired first; exit_code/termination_signal if known
+  kCancelled,      ///< Cancel() (or environment destruction) came first
+  kInternalError,  ///< infrastructure failure
+  kInvalidRequest, ///< rejected by validation; nothing was started
+  kRejected,       ///< rejected by the concurrency limit; nothing was started
 };
 const char* ExecutionStatusToString(ExecutionStatus status);
 
 struct ExecutionMetrics {
   base::ProcessId pid = 0;
-  // From Execute() to the moment the process exists.
+  /// From Execute() to the moment the process exists.
   base::TimeDelta launch_duration;
-  std::optional<base::TimeDelta> time_to_first_stdout;  // since launch
+  std::optional<base::TimeDelta> time_to_first_stdout;  ///< since launch
   std::optional<base::TimeDelta> time_to_first_stderr;
-  // Launch to the observation of the main process' exit (unset if never observed).
+  /// Launch to the observation of the main process' exit (unset if never observed).
   std::optional<base::TimeDelta> process_runtime;
-  // Exit (or termination request) to completion: draining and cleanup.
+  /// Exit (or termination request) to completion: draining and cleanup.
   base::TimeDelta cleanup_duration;
-  // Execute() to completion callback.
+  /// Execute() to completion callback.
   base::TimeDelta total_duration;
 };
 
 struct CommandResult {
   ExecutionStatus status = ExecutionStatus::kInternalError;
 
-  // Real wait status of the direct Bash process, when it was observed. For kTimedOut
-  // and kCancelled they describe how the process ended (normally SIGTERM/SIGKILL).
+  /// Real wait status of the direct Bash process, when it was observed. For kTimedOut
+  /// and kCancelled they describe how the process ended (normally SIGTERM/SIGKILL).
   std::optional<int> exit_code;
   std::optional<int> termination_signal;
 
-  // Bounded captures (prefix of each stream).
+  /// Bounded captures (prefix of each stream).
   std::string stdout_data;
   std::string stderr_data;
   uint64_t stdout_bytes_received = 0;
@@ -87,15 +87,15 @@ struct CommandResult {
   bool stdout_truncated = false;
   bool stderr_truncated = false;
 
-  // True if output descriptors were still open (held by descendants) when the bounded
-  // drain period ended; later output of those descendants was not captured.
+  /// True if output descriptors were still open (held by descendants) when the bounded
+  /// drain period ended; later output of those descendants was not captured.
   bool output_drain_incomplete = false;
 
-  base::TimeDelta duration;  // same as metrics.total_duration
+  base::TimeDelta duration;  ///< same as metrics.total_duration
   ExecutionMetrics metrics;
 
-  std::string error_message;  // human readable; never contains the environment
-  int os_error = 0;           // errno, when one applies
+  std::string error_message;  ///< human readable; never contains the environment
+  int os_error = 0;           ///< errno, when one applies
 
   bool ok() const { return status == ExecutionStatus::kExited && exit_code == 0; }
 };

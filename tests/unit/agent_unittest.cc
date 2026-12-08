@@ -1,8 +1,9 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// The expected observation and format-error texts were rendered with Python Jinja from
-// mini-swe-agent's config/mini.yaml.
+
+/// @file
+/// The expected observation and format-error texts were rendered with Python Jinja from
+/// mini-swe-agent's config/mini.yaml.
 
 #include <map>
 #include <string>
@@ -10,6 +11,8 @@
 #include "miniswe/agent/interactive_agent.h"
 #include "miniswe/cli/dotenv.h"
 #include "miniswe/cli/line_editor.h"
+#include "miniswe/cli/view.h"
+#include "miniswe/terminal/style.h"
 #include "tests/test_util.h"
 
 using namespace miniswe;
@@ -132,7 +135,7 @@ MINISWE_TEST(DotenvLines) {
 }
 
 namespace {
-// Feeds |keys| and returns what was written to the terminal.
+/// Feeds |keys| and returns what was written to the terminal.
 std::string Type(cli::LineEditor& editor, const std::string& keys) {
   std::string echo;
   for (unsigned char c : keys) editor.Feed(c, echo);
@@ -186,4 +189,40 @@ MINISWE_TEST(LineEditorAcrossWrappedRows) {
   EXPECT_EQ(Type(editor, "\x1b[D\x1b[D"), std::string("\r\x1b[1A\r\x1b[4C"));
   Type(editor, "\x05\x7f");
   EXPECT_EQ(editor.line(), std::string("中文"));
+}
+
+MINISWE_TEST(Terminal_ColorOnlyWhereItCanShow) {
+  EXPECT_TRUE(terminal::UseColor(true, nullptr, "xterm"));
+  EXPECT_TRUE(terminal::UseColor(true, "", nullptr));
+  EXPECT_FALSE(terminal::UseColor(false, nullptr, "xterm"));
+  EXPECT_FALSE(terminal::UseColor(true, "1", "xterm"));
+  EXPECT_FALSE(terminal::UseColor(true, nullptr, "dumb"));
+}
+
+MINISWE_TEST(Terminal_StylesAndRule) {
+  const terminal::Style on(true);
+  const terminal::Style off(false);
+  EXPECT_EQ(on.Paint("a", terminal::Color::kGreen), std::string("\x1b[32ma\x1b[0m"));
+  EXPECT_EQ(on.Bold("a", terminal::Color::kRed), std::string("\x1b[1;31ma\x1b[0m"));
+  EXPECT_EQ(on.Rule(2), std::string("\x1b[2m\u2500\u2500\x1b[0m\n"));
+  EXPECT_EQ(off.Bold("a", terminal::Color::kRed), std::string("a"));
+  EXPECT_EQ(off.Rule(80), std::string());
+}
+
+/// Without color the screen is exactly what it was before there were styles.
+MINISWE_TEST(View_PlainAndColored) {
+  const terminal::Style off(false);
+  const terminal::Style on(true);
+  Display step{Display::Kind::kStep, "step:", "body"};
+  EXPECT_EQ(cli::View(step, off, 80), std::string("\nstep:\nbody\n"));
+  EXPECT_EQ(cli::View(step, on, 1),
+            std::string("\n\x1b[2m\u2500\x1b[0m\n\x1b[1;31mstep:\x1b[0m\nbody\n"));
+  Display message{Display::Kind::kMessage, "Tool:", "out"};
+  EXPECT_EQ(cli::View(message, on, 80), std::string("\n\x1b[1;32mTool:\x1b[0m\nout\n"));
+  Display notice{Display::Kind::kNotice, "", "Switched.\n"};
+  EXPECT_EQ(cli::View(notice, on, 80), std::string("Switched.\n"));
+  for (const char* prompt : {"> ", "Run it?\n> ", "\n\nInterrupted.\n> ", "New step limit: "})
+    EXPECT_EQ(cli::ViewPrompt(prompt, off), std::string(prompt));
+  EXPECT_EQ(cli::ViewPrompt("Run?\n> ", on),
+            std::string("\x1b[33mRun?\x1b[0m\n\x1b[1;33m> \x1b[0m"));
 }

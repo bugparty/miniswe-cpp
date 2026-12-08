@@ -11,6 +11,16 @@ A C++ port of [mini-SWE-agent](https://github.com/SWE-agent/mini-swe-agent) 2.4.
 
 The `miniswe` program is in `src/miniswe/cli/` (from `run/mini.py`); it is not part of any library.
 
+Output is split in three, so that the loop knows nothing about colors:
+
+| Part | Role |
+| --- | --- |
+| `agent::Display` | what is shown: a model step, another message, or a notice; untrusted text already sanitized |
+| `terminal/style.h` | colors and horizontal rules; knows nothing about the agent |
+| `cli/view.h` | maps the first onto the second |
+
+Color is used only when standard output is a terminal, `NO_COLOR` is empty or unset and `TERM` is not `dumb`. Otherwise the output is plain text without rules. The rule before each model step is an addition to upstream.
+
 ## Use
 
 ```sh

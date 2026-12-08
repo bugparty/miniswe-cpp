@@ -1,5 +1,11 @@
 # MiniSWE++
 
+**A coding agent for your terminal, written in C++.** Tell it what you want ("fix the failing test"), and a language model reads your code, edits files and runs the tests by proposing shell commands. By default, each command waits for your approval.
+
+It works with **any OpenAI-compatible Chat Completions API** that supports tool calls: OpenAI, OpenRouter, a local server such as Ollama, and others. It is one self-contained binary; no Python or Node needed. It is a port of [mini-SWE-agent](https://github.com/SWE-agent/mini-swe-agent) 2.4.6 (commit `04d809ceab9df28f9adaed044884180159172930`), which does everything through Bash and has no other tools.
+
+[Quick start](#quick-start) · [How the agent works](docs/agent.md) · [Releases](https://github.com/bugparty/miniswe-cpp/releases)
+
 ## 15 ms to start. 23 MB of memory.
 
 How much time and memory does the **agent itself** cost, leaving the model out? Each program did the same job: a fake model on localhost asks for `echo hello` 200 times, then ends the run.
@@ -21,27 +27,55 @@ Who is who:
 
 **What this does not show:** nothing about how well tasks get solved, and little about real-world speed. A real model takes seconds per step, so a few milliseconds of agent time will not be noticed; the start-up time and memory are what you would feel. One machine, not idle. [Run it yourself](bench/README.md).
 
-A C++ rewrite of [mini-SWE-agent](https://github.com/SWE-agent/mini-swe-agent) (Python) .
+## Quick start
 
-The original does one thing: it lets a model run Bash on your machine. Reading code, editing files, building, running tests — all through that one command, no other tools. This rewrites the same behaviour in C++, against 2.4.6 (commit `04d809ceab9df28f9adaed044884180159172930`). Running the agent itself does not need Python.
+Download a [release](https://github.com/bugparty/miniswe-cpp/releases) (Linux x86-64, glibc 2.17 or newer, not musl, with `/bin/bash`):
+
+```sh
+curl -LO https://github.com/bugparty/miniswe-cpp/releases/download/v0.1.0/miniswe-v0.1.0-linux-x86_64.tar.gz
+tar xzf miniswe-v0.1.0-linux-x86_64.tar.gz
+cd miniswe-v0.1.0-linux-x86_64
+```
+
+Then point it at your model provider. `--api-key-env` names the environment variable that holds the key.
+
+```sh
+# OpenAI
+export OPENAI_API_KEY=...
+./miniswe --base-url=https://api.openai.com/v1 --api-key-env=OPENAI_API_KEY --model=<model>
+
+# A local Ollama server, no key
+./miniswe --base-url=http://localhost:11434/v1 --no-auth --model=<model>
+
+# OpenRouter (OPENROUTER_API_KEY is the variable read when --api-key-env is not given)
+export OPENROUTER_API_KEY=...
+./miniswe --base-url=https://openrouter.ai/api/v1 --model=<model>
+```
+
+It asks you for the task unless you give `--task="fix the failing test"`; `--cwd=<repository>` chooses where it works. The model must support tool calls. So far only OpenRouter has been tried with a real model; the other lines follow those services' OpenAI-compatible addresses.
+
+**This is not a sandbox**: approved commands run with your permissions, so they can do whatever you can. See [environment](docs/environment.md). The cost limit (`--cost-limit`, default $3) works only if the provider reports the cost of each reply, as OpenRouter does; elsewhere use `--step-limit`.
+
+### Settings in a file
+
+Instead of exporting variables, put them in `~/.config/miniswe/.env`, which is always read:
+
+```sh
+MINISWE_BASE_URL=https://openrouter.ai/api/v1
+MINISWE_MODEL=<model>
+OPENROUTER_API_KEY=...
+```
+
+A `.env` file in the current directory is **not** picked up automatically; pass `--env-file=.env` if you want it. (Otherwise a repository you did not write could send your key to a server of its choosing.) Variables already set in your shell win over the files, even if empty, and `--env-file` wins over the one in your home directory. Commands the model runs do not receive these values, but they can read the files.
+
+## Build from source
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
-
-export OPENROUTER_API_KEY=...
-build/miniswe --base-url=https://openrouter.ai/api/v1 --model=<a model that supports tool calls> \
-  --task="fix the failing test" --cwd=<repository>
+build/miniswe --help
 ```
-
-A `.env` file in the current directory is **not** picked up automatically. Pass `--env-file=.env`, or put the file at `~/.config/miniswe/.env`, which is always read. (Otherwise a repository you did not write could send your key to a server of its choosing.) A line is `OPENROUTER_API_KEY=...`; `MINISWE_MODEL` and `MINISWE_BASE_URL` can go in the same file.
-
-Variables already set in your shell win over the files, even if empty, and `--env-file` wins over the one in your home directory. Commands the model runs do not receive these values, but they can read the files.
-
-Prebuilt binaries are attached to tagged [releases](https://github.com/bugparty/miniswe-cpp/releases), once there is one: Linux x86-64 with glibc 2.17 or newer (not musl) and `/bin/bash`.
-
-By default every command waits for you to say yes. **This is not a sandbox**: commands run with your permissions, so they can do whatever you can. See [environment](docs/environment.md).
 
 Networking, JSON and the event loop come from [Chromium Foundation](https://github.com/bugparty/chromium-foundation). The first configure downloads its prebuilt package (v0.1.1, Linux x86-64 only). This repository holds only the agent, plus the chat client and Bash environment it needs; the Foundation is not kept here.
 

@@ -132,19 +132,28 @@ void InteractiveAgent::AddMessages(base::ListValue messages) {
   for (const base::Value& v : messages) {
     const base::DictValue& m = v.GetDict();
     const std::string* role = m.FindString("role");
-    std::string header;
+    Display display;
     if (role && *role == "assistant") {
       char buffer[96];
-      std::snprintf(buffer, sizeof(buffer), "\nmini-swe-agent (step %d, $%.2f):\n", n_calls(), cost());
-      header = buffer;
+      std::snprintf(buffer, sizeof(buffer), "mini-swe-agent (step %d, $%.2f):", n_calls(), cost());
+      display.kind = Display::Kind::kStep;
+      display.title = buffer;
     } else {
       std::string name = role ? *role : "unknown";
       if (!name.empty()) name[0] = base::ToUpperASCII(name[0]);
-      header = "\n" + name + ":\n";
+      display.kind = Display::Kind::kMessage;
+      display.title = SanitizeForTerminal(name) + ":";
     }
-    io_.print.Run(header + SanitizeForTerminal(ContentString(m)) + "\n");
+    display.text = SanitizeForTerminal(ContentString(m));
+    io_.print.Run(display);
   }
   DefaultAgent::AddMessages(std::move(messages));
+}
+
+void InteractiveAgent::Notice(std::string text) {
+  Display display;
+  display.text = std::move(text);
+  io_.print.Run(display);
 }
 
 void InteractiveAgent::Ask(std::string prompt, Input then) {
@@ -166,7 +175,7 @@ void InteractiveAgent::OnAnswer(std::string prompt, Input then, std::optional<st
   }
   line = DecodeOutput(*line);
   if (*line == "/h") {
-    io_.print.Run(std::string("Current mode: ") + ModeName(options_.mode) +
+    Notice(std::string("Current mode: ") + ModeName(options_.mode) +
                   "\n/y to switch to yolo mode (execute LM commands without confirmation)"
                   "\n/c to switch to confirmation mode (ask for confirmation before executing LM commands)"
                   "\n/u to switch to human mode (execute commands issued by the user)\n");
@@ -179,7 +188,7 @@ void InteractiveAgent::OnAnswer(std::string prompt, Input then, std::optional<st
       return;
     }
     options_.mode = *mode;
-    io_.print.Run(std::string("Switched to ") + ModeName(options_.mode) + " mode.\n");
+    Notice(std::string("Switched to ") + ModeName(options_.mode) + " mode.\n");
   }
   std::move(then).Run(std::move(*line));
 }
@@ -241,7 +250,7 @@ void InteractiveAgent::QueryModel(QueryCallback done) {
                       "Limits exceeded. Limits: %d steps, $%g.\nCurrent spend: %d steps, $%.2f.\n",
                       self->config_.step_limit, self->config_.cost_limit, self->n_calls(),
                       self->cost());
-        self->io_.print.Run(text);
+        self->Notice(text);
         self->Ask("New step limit: ", base::BindOnce(
             [](InteractiveAgent* self, QueryCallback done, Flow stop, std::string steps) {
               int step_limit = 0;

@@ -30,14 +30,14 @@ namespace miniswe::testing {
 
 using namespace miniswe::environment;
 
-// Everything one execution reported.
+/// Everything one execution reported.
 struct Run {
   std::vector<OutputChunk> chunks;
   std::string live_stdout, live_stderr;
   std::optional<CommandResult> result;
   int completions = 0;
   std::unique_ptr<ExecutionHandle> handle;
-  std::function<void(Run&, const OutputChunk&)> on_chunk;  // optional hook
+  std::function<void(Run&, const OutputChunk&)> on_chunk;  ///< optional hook
   bool done() const { return result.has_value(); }
 
   base::WeakPtrFactory<Run> weak_factory_{this};
@@ -78,7 +78,7 @@ inline CommandRequest Req(const std::string& command) {
   return r;
 }
 
-// Runs one command to completion.
+/// Runs one command to completion.
 inline CommandResult RunOne(Environment& env, CommandRequest request) {
   auto run = Start(env, std::move(request));
   if (!Wait(*run)) {
@@ -97,7 +97,7 @@ inline int CountOpenFds() {
   return count - 3;  // ".", ".." and the descriptor of this scan
 }
 
-// A FIFO opened read-write so that neither side blocks on open().
+/// A FIFO opened read-write so that neither side blocks on open().
 struct Fifo {
   std::string path;
   base::ScopedFD fd;
@@ -130,7 +130,7 @@ inline std::optional<pid_t> ReadPidFile(const std::string& path, base::TimeDelta
   return pid;
 }
 
-// Gone, or only a zombie waiting for its (non-test) parent to reap it.
+/// Gone, or only a zombie waiting for its (non-test) parent to reap it.
 inline bool ProcessGone(pid_t pid) {
   std::string stat;
   if (!base::ReadFileToString(base::FilePath("/proc/" + std::to_string(pid) + "/stat"), &stat))
@@ -143,7 +143,7 @@ inline bool WaitProcessGone(pid_t pid, base::TimeDelta limit = base::Seconds(5))
   return RunUntil([&] { return ProcessGone(pid); }, limit);
 }
 
-// True if the direct child was reaped (waitpid says there is no such child).
+/// True if the direct child was reaped (waitpid says there is no such child).
 inline bool DirectChildReaped(pid_t pid) {
   int status = 0;
   return waitpid(pid, &status, WNOHANG) == -1 && errno == ECHILD;

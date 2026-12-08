@@ -1,11 +1,12 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// A minimal line editor for a terminal in non-canonical, no-echo mode. The kernel's own
-// editing erases one column per character, which leaves half of a CJK character on
-// screen. Keys: Left/Right (Ctrl+B/F), Home/End (Ctrl+A/E), Backspace, Delete, Ctrl+W
-// (word before the cursor), Ctrl+U / Ctrl+K (to the start / end), Ctrl+D (delete, or end
-// of input on an empty line). Up/Down and other escape sequences are ignored.
+
+/// @file
+/// A minimal line editor for a terminal in non-canonical, no-echo mode. The kernel's own
+/// editing erases one column per character, which leaves half of a CJK character on
+/// screen. Keys: Left/Right (Ctrl+B/F), Home/End (Ctrl+A/E), Backspace, Delete, Ctrl+W
+/// (word before the cursor), Ctrl+U / Ctrl+K (to the start / end), Ctrl+D (delete, or end
+/// of input on an empty line). Up/Down and other escape sequences are ignored.
 
 #ifndef MINISWE_CLI_LINE_EDITOR_H_
 #define MINISWE_CLI_LINE_EDITOR_H_
@@ -20,7 +21,7 @@
 
 namespace miniswe::cli {
 
-// Terminal columns of a code point (0 for combining marks, -1 if not printable).
+/// Terminal columns of a code point (0 for combining marks, -1 if not printable).
 inline int ColumnsOf(char32_t c) {
   static const locale_t utf8 = newlocale(LC_CTYPE_MASK, "C.UTF-8", static_cast<locale_t>(0));
   if (!utf8) return c < 0x80 ? 1 : 2;
@@ -34,11 +35,11 @@ class LineEditor {
  public:
   enum class State { kEditing, kDone, kEndOfInput };
 
-  // |prompt_column| is where the cursor is when editing starts.
+  /// |prompt_column| is where the cursor is when editing starts.
   LineEditor(int prompt_column, int terminal_width)
       : width_(std::max(terminal_width, 2)), start_(prompt_column % width_) {}
 
-  // Takes one input byte and appends what must be written to the terminal to |echo|.
+  /// Takes one input byte and appends what must be written to the terminal to |echo|.
   State Feed(unsigned char byte, std::string& echo) {
     if (escape_ == Escape::kStarted) {
       escape_ = byte == '[' || byte == 'O' ? Escape::kSequence : Escape::kNone;
@@ -141,7 +142,7 @@ class LineEditor {
     int columns;
   };
 
-  // Wraps are written explicitly, so the cursor is always where |position| says.
+  /// Wraps are written explicitly, so the cursor is always where |position| says.
   void Place(const Char& c, Position& position, std::string* echo) const {
     auto wrap = [&] {
       ++position.row;
@@ -154,7 +155,7 @@ class LineEditor {
     if (position.column >= width_) wrap();
   }
 
-  // Where the cursor is on screen when it is before character |index|.
+  /// Where the cursor is on screen when it is before character |index|.
   Position PositionOf(size_t index) const {
     Position position{0, start_};
     for (size_t i = 0; i < index; ++i) Place(chars_[i], position, nullptr);
@@ -176,7 +177,7 @@ class LineEditor {
     cursor_ = index;
   }
 
-  // Combining marks move together with the character they belong to.
+  /// Combining marks move together with the character they belong to.
   void Left(std::string& echo) {
     size_t index = cursor_;
     while (index > 0 && chars_[--index].columns == 0) {}
@@ -192,7 +193,7 @@ class LineEditor {
     if (cursor_ < chars_.size()) Erase(cursor_, cursor_ + 1, echo);
   }
 
-  // The final byte of an escape sequence.
+  /// The final byte of an escape sequence.
   void Key(char final_byte, std::string& echo) {
     const std::string first = parameters_.substr(0, parameters_.find(';'));
     if (final_byte == 'D') Left(echo);
@@ -205,7 +206,7 @@ class LineEditor {
     else if (first == "4" || first == "8") MoveCursor(chars_.size(), echo);
   }
 
-  // Redraws the whole line; the screen cursor starts at |from| and ends at |cursor_|.
+  /// Redraws the whole line; the screen cursor starts at |from| and ends at |cursor_|.
   void Redraw(Position from, std::string& echo) const {
     Move(from, {0, start_}, echo);
     echo += "\x1b[J";
@@ -230,7 +231,7 @@ class LineEditor {
     Place(chars_.back(), position, &echo);
   }
 
-  // Removes the characters [from, to) and leaves the cursor at |from|.
+  /// Removes the characters [from, to) and leaves the cursor at |from|.
   void Erase(size_t from, size_t to, std::string& echo) {
     if (from >= to) return;
     const Position at = PositionOf(cursor_);

@@ -13,31 +13,31 @@ namespace miniswe::environment {
 enum class LifecycleState {
   kCreated,
   kStarting,
-  kRunning,      // process exists, no terminal reason yet
-  kTerminating,  // a timeout or cancellation is being carried out
-  kDraining,     // the main process is gone; reading what is left, then cleaning up
+  kRunning,      ///< process exists, no terminal reason yet
+  kTerminating,  ///< a timeout or cancellation is being carried out
+  kDraining,     ///< the main process is gone; reading what is left, then cleaning up
   kCompleted,
 };
 const char* LifecycleStateToString(LifecycleState state);
 
-// The state machine of one execution, and the commit point of its terminal reason.
-// The reason is decided exactly once, by whichever of exit, timeout and cancellation
-// is observed first, and is never overwritten afterwards.
+/// The state machine of one execution, and the commit point of its terminal reason.
+/// The reason is decided exactly once, by whichever of exit, timeout and cancellation
+/// is observed first, and is never overwritten afterwards.
 class ExecutionLifecycle {
  public:
   LifecycleState state() const { return state_; }
   bool completed() const { return state_ == LifecycleState::kCompleted; }
 
-  // Allowed: Created->Starting->{Running,Completed}; Running->{Terminating,Draining,
-  // Completed}; Terminating->{Draining,Completed}; Draining->Completed. Returns false
-  // (and changes nothing) for anything else, including leaving Completed.
+  /// Allowed: Created->Starting->{Running,Completed}; Running->{Terminating,Draining,
+  /// Completed}; Terminating->{Draining,Completed}; Draining->Completed. Returns false
+  /// (and changes nothing) for anything else, including leaving Completed.
   bool Transition(LifecycleState next);
 
-  // Commits |reason| if none is committed yet. Returns true if this call decided it.
+  /// Commits |reason| if none is committed yet. Returns true if this call decided it.
   bool CommitReason(ExecutionStatus reason);
   const std::optional<ExecutionStatus>& reason() const { return reason_; }
 
-  // Exactly-once completion: true only for the first call.
+  /// Exactly-once completion: true only for the first call.
   bool TryClaimCompletion();
 
  private:

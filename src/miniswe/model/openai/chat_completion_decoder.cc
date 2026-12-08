@@ -33,13 +33,13 @@ std::optional<int64_t> AsInt64(const base::Value* value) {
   return std::nullopt;
 }
 
-// string or null -> optional<string>.
+/// `string` or null -> `optional<string>`.
 std::optional<std::string> AsString(const base::Value* value) {
   if (value && value->is_string()) return value->GetString();
   return std::nullopt;
 }
 
-// Content as text. Accepts a string, null, or an array of {type:"text", text}.
+/// Content as text. Accepts a string, null, or an array of {type:"text", text}.
 std::optional<std::vector<ContentPart>> ParseContent(const base::Value* value) {
   if (!value || value->is_none()) return std::nullopt;
   std::vector<ContentPart> parts;
@@ -61,7 +61,7 @@ std::optional<std::vector<ContentPart>> ParseContent(const base::Value* value) {
   return parts;
 }
 
-// Arguments are a string in the API; some servers send a JSON object instead.
+/// Arguments are a string in the API; some servers send a JSON object instead.
 std::string ArgumentsToString(const base::Value* value) {
   if (!value) return std::string();
   if (value->is_string()) return value->GetString();
@@ -128,7 +128,7 @@ void FillProviderErrorFromBody(std::string_view body, ChatError& error) {
 
 namespace {
 
-// Removes recognized keys and keeps the rest as extra.
+/// Removes recognized keys and keeps the rest as extra.
 void MoveUnknown(base::DictValue& dict, std::initializer_list<const char*> known,
                  base::DictValue& extra) {
   for (const char* key : known) dict.Remove(key);

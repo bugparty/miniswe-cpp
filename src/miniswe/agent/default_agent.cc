@@ -19,8 +19,8 @@ namespace {
 constexpr char kVersion[] = "miniswe-cpp (port of mini-swe-agent 2.4.6)";
 constexpr char kTrajectoryFormat[] = "mini-swe-agent-1.1";
 
-// |value| pretty-printed, continuation lines starting with |indent|. Newlines inside JSON
-// strings are escaped, so every newline in the text is layout.
+/// |value| pretty-printed, continuation lines starting with |indent|. Newlines inside JSON
+/// strings are escaped, so every newline in the text is layout.
 std::optional<std::string> PrettyJson(base::ValueView value, std::string_view indent) {
   std::optional<std::string> json =
       base::WriteJsonWithOptions(value, base::JSONWriter::OPTIONS_PRETTY_PRINT);
@@ -152,9 +152,9 @@ bool IsRetryable(const openai::ChatError& error) {
   }
 }
 
-// A short synchronous write on the agent's sequence. The rename keeps the previous file
-// whole if the process dies; there is deliberately no fsync (milliseconds per step, and
-// a run log need not survive a power cut). The temporary file is created with mode 0600.
+/// A short synchronous write on the agent's sequence. The rename keeps the previous file
+/// whole if the process dies; there is deliberately no fsync (milliseconds per step, and
+/// a run log need not survive a power cut). The temporary file is created with mode 0600.
 bool WriteTrajectory(const base::FilePath& path, const std::string& json) {
   base::FilePath temporary;
   if (!base::CreateDirectory(path.DirName()) ||

@@ -16,6 +16,7 @@ Linux x86-64 only; the first configure downloads the Foundation package. Sanitiz
 ## Coding conventions
 - Chromium style and the C++ standard the package's flags select. No exceptions, no RTTI.
 - Sources in `src/miniswe/`, included as `"miniswe/..."`.
+- Doxygen comments: `/// @file` after the license lines, `///` above declarations, `///<` after members. Comments inside function bodies stay `//`. Put code, backslashes and `<...>` in backticks.
 - Asynchronous, sequence-confined objects with `SEQUENCE_CHECKER`; `base::OnceCallback`/`RepeatingCallback`; `WeakPtr` for handles. Never block the event loop; no thread per request or command.
 - Completion callbacks run exactly once and never synchronously from the call that started the work (except from a destructor).
 - Structured results, not error strings alone.

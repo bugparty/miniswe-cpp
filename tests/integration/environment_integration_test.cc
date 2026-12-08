@@ -1,8 +1,9 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// LocalEnvironment against real Bash processes. Synchronization uses FIFOs and pid
-// files, not sleeps; the only sleeping commands are ones the test intends to kill.
+
+/// @file
+/// LocalEnvironment against real Bash processes. Synchronization uses FIFOs and pid
+/// files, not sleeps; the only sleeping commands are ones the test intends to kill.
 
 #include <stdlib.h>
 
@@ -26,7 +27,7 @@ void ExpectReapedAndOnce(const Run& run) {
 
 }  // namespace
 
-// 1
+/// 1
 MINISWE_TEST(Env_SuccessfulCommand) {
   LocalEnvironment env;
   auto run = Start(env, Req("echo hello"));
@@ -44,7 +45,7 @@ MINISWE_TEST(Env_SuccessfulCommand) {
   ExpectReapedAndOnce(*run);
 }
 
-// 2
+/// 2
 MINISWE_TEST(Env_NonzeroExitIsNotAnInfrastructureFailure) {
   LocalEnvironment env;
   auto r = RunOne(env, Req("echo partial; exit 7"));
@@ -61,7 +62,7 @@ MINISWE_TEST(Env_NonzeroExitIsNotAnInfrastructureFailure) {
   EXPECT_FALSE(r.exit_code.has_value());  // no invented exit code
 }
 
-// 3
+/// 3
 MINISWE_TEST(Env_MissingBashIsALaunchFailure) {
   LocalEnvironmentConfig c;
   c.bash_path = "/nonexistent/bash";
@@ -79,7 +80,7 @@ MINISWE_TEST(Env_MissingBashIsALaunchFailure) {
   EXPECT_EQ(run->completions, 1);
 }
 
-// 4
+/// 4
 MINISWE_TEST(Env_InvalidWorkingDirectoryIsRejectedWithoutFallback) {
   LocalEnvironment env;
   CommandRequest request = Req("echo should-not-run");
@@ -95,7 +96,7 @@ MINISWE_TEST(Env_InvalidWorkingDirectoryIsRejectedWithoutFallback) {
   EXPECT_EQ(RunOne(env, request).status, ExecutionStatus::kInvalidRequest);
 }
 
-// 5
+/// 5
 MINISWE_TEST(Env_StdoutAndStderrAreSeparate) {
   LocalEnvironment env;
   auto r = RunOne(env, Req("echo out1; echo err1 >&2; echo out2; echo err2 >&2"));
@@ -105,7 +106,7 @@ MINISWE_TEST(Env_StdoutAndStderrAreSeparate) {
   EXPECT_EQ(r.stderr_bytes_received, uint64_t{10});
 }
 
-// 6 and 7
+/// 6 and 7
 MINISWE_TEST(Env_StdoutIsDeliveredBeforeTheProcessExits) {
   base::ScopedTempDir dir;
   ASSERT_TRUE(dir.CreateUniqueTempDir());
@@ -142,7 +143,7 @@ MINISWE_TEST(Env_StderrIsDeliveredBeforeTheProcessExits) {
   EXPECT_EQ(run->result->stderr_data, std::string("first\nsecond\n"));
 }
 
-// 8, 9, 10
+/// 8, 9, 10
 MINISWE_TEST(Env_LargeStdout) {
   LocalEnvironment env;
   CommandRequest request = Req("head -c 20000000 /dev/zero | tr '\\0' 'a'");
@@ -178,7 +179,7 @@ MINISWE_TEST(Env_SimultaneousLargeOutputDoesNotDeadlock) {
   EXPECT_EQ(r.stderr_data.find_first_not_of('e'), std::string::npos);
 }
 
-// 11
+/// 11
 MINISWE_TEST(Env_TruncationKeepsDrainingAndNeverBlocksTheChild) {
   LocalEnvironment env;
   CommandRequest request = Req("head -c 50000000 /dev/zero | tr '\\0' 'x'; head -c 5000000 /dev/zero >&2");
@@ -199,7 +200,7 @@ MINISWE_TEST(Env_TruncationKeepsDrainingAndNeverBlocksTheChild) {
   EXPECT_TRUE(run->live_stderr.empty());
 }
 
-// 12
+/// 12
 MINISWE_TEST(Env_BinaryOutputIsByteExact) {
   LocalEnvironment env;
   auto r = RunOne(env, Req("printf '\\000\\377\\376\\200\\n\\000'; printf '\\001\\377' >&2"));
@@ -207,7 +208,7 @@ MINISWE_TEST(Env_BinaryOutputIsByteExact) {
   EXPECT_EQ(r.stderr_data, std::string("\x01\xff", 2));
 }
 
-// 13
+/// 13
 MINISWE_TEST(Env_WorkingDirectoryWithSpaces) {
   base::ScopedTempDir temp;
   ASSERT_TRUE(temp.CreateUniqueTempDir());
@@ -227,7 +228,7 @@ MINISWE_TEST(Env_WorkingDirectoryWithSpaces) {
   EXPECT_EQ(RunOne(env2, request).stdout_data, base::MakeAbsoluteFilePath(dir).value() + "\n");
 }
 
-// 14
+/// 14
 MINISWE_TEST(Env_EnvironmentOverrides) {
   LocalEnvironment env;
   CommandRequest request = Req("printf '%s|%s|%s' \"$FOO\" \"$HOME\" \"${UNSET_BY_DEFAULT-unset}\"");
@@ -237,7 +238,7 @@ MINISWE_TEST(Env_EnvironmentOverrides) {
   EXPECT_EQ(r.stdout_data, std::string("a value with spaces and $dollar|/custom/home|unset"));
 }
 
-// 15
+/// 15
 MINISWE_TEST(Env_ParentCredentialsAreNotInherited) {
   setenv("OPENROUTER_API_KEY", "sk-test-credential-12345", 1);
   setenv("OPENAI_API_KEY", "sk-test-credential-67890", 1);
@@ -258,7 +259,7 @@ MINISWE_TEST(Env_ParentCredentialsAreNotInherited) {
   unsetenv("MINISWE_TEST_MARKER");
 }
 
-// 16
+/// 16
 MINISWE_TEST(Env_StandardInputIsEof) {
   LocalEnvironment env;
   CommandRequest request = Req("cat; echo cat-done; read x; echo read-rc=$?; readlink /proc/self/fd/0");
@@ -268,7 +269,7 @@ MINISWE_TEST(Env_StandardInputIsEof) {
   EXPECT_EQ(r.stdout_data, std::string("cat-done\nread-rc=1\n/dev/null\n"));
 }
 
-// 17
+/// 17
 MINISWE_TEST(Env_Timeout) {
   LocalEnvironment env(FastConfig());
   CommandRequest request = Req("echo started; sleep 30");
@@ -284,7 +285,7 @@ MINISWE_TEST(Env_Timeout) {
   ExpectReapedAndOnce(*run);
 }
 
-// 18
+/// 18
 MINISWE_TEST(Env_ExplicitCancellationIsIdempotent) {
   LocalEnvironment env(FastConfig());
   auto run = Start(env, Req("echo ready; sleep 30"));
@@ -300,7 +301,7 @@ MINISWE_TEST(Env_ExplicitCancellationIsIdempotent) {
   EXPECT_EQ(env.active_executions(), size_t{0});
 }
 
-// 19
+/// 19
 MINISWE_TEST(Env_CancellationImmediatelyAfterExecute) {
   LocalEnvironment env(FastConfig());
   for (const char* command : {"sleep 30", "true", "echo hi"}) {
@@ -313,7 +314,7 @@ MINISWE_TEST(Env_CancellationImmediatelyAfterExecute) {
   }
 }
 
-// 20
+/// 20
 MINISWE_TEST(Env_CancellationFromInsideOutputCallbacks) {
   LocalEnvironment env(FastConfig());
   for (OutputStream stream : {OutputStream::kStdout, OutputStream::kStderr}) {
@@ -334,7 +335,7 @@ MINISWE_TEST(Env_CancellationFromInsideOutputCallbacks) {
   }
 }
 
-// Cancellation while terminating and while draining.
+/// Cancellation while terminating and while draining.
 MINISWE_TEST(Env_CancelDuringTerminationKeepsTheTimeout) {
   LocalEnvironmentConfig c = FastConfig();
   c.termination_grace = base::Seconds(1);
@@ -369,7 +370,7 @@ MINISWE_TEST(Env_CancelWhileDrainingCutsTheWaitShortButKeepsTheExit) {
   ExpectReapedAndOnce(*run);
 }
 
-// 21
+/// 21
 MINISWE_TEST(Env_ConcurrentCommands) {
   for (int n : {8, 32}) {
     LocalEnvironmentConfig c;
@@ -412,7 +413,7 @@ MINISWE_TEST(Env_ConcurrencyLimitRejectsAndRecovers) {
   EXPECT_EQ(RunOne(env, Req("echo again")).status, ExecutionStatus::kExited);
 }
 
-// 22
+/// 22
 MINISWE_TEST(Env_ConcurrentCancellationIsIndependent) {
   base::ScopedTempDir dir;
   ASSERT_TRUE(dir.CreateUniqueTempDir());
@@ -437,7 +438,7 @@ MINISWE_TEST(Env_ConcurrentCancellationIsIndependent) {
   }
 }
 
-// 23
+/// 23
 MINISWE_TEST(Env_TimeoutKillsTheWholeProcessGroup) {
   base::ScopedTempDir dir;
   ASSERT_TRUE(dir.CreateUniqueTempDir());
@@ -462,7 +463,7 @@ MINISWE_TEST(Env_TimeoutKillsTheWholeProcessGroup) {
   ExpectReapedAndOnce(*run);
 }
 
-// 24
+/// 24
 MINISWE_TEST(Env_DescendantIgnoringSigtermIsKilled) {
   base::ScopedTempDir dir;
   ASSERT_TRUE(dir.CreateUniqueTempDir());
@@ -482,7 +483,7 @@ MINISWE_TEST(Env_DescendantIgnoringSigtermIsKilled) {
   ExpectReapedAndOnce(*run);
 }
 
-// 25
+/// 25
 MINISWE_TEST(Env_DescendantHoldingTheOutputPipeDoesNotHangCompletion) {
   base::ScopedTempDir dir;
   ASSERT_TRUE(dir.CreateUniqueTempDir());
@@ -504,7 +505,7 @@ MINISWE_TEST(Env_DescendantHoldingTheOutputPipeDoesNotHangCompletion) {
   ExpectReapedAndOnce(*run);
 }
 
-// 26
+/// 26
 MINISWE_TEST(Env_DescendantThatEscapedTheGroupIsBoundedAndReported) {
   base::ScopedTempDir dir;
   ASSERT_TRUE(dir.CreateUniqueTempDir());
@@ -532,7 +533,7 @@ MINISWE_TEST(Env_DescendantThatEscapedTheGroupIsBoundedAndReported) {
   ExpectReapedAndOnce(*run);
 }
 
-// 27
+/// 27
 MINISWE_TEST(Env_DestroyingTheEnvironmentCancelsActiveCommands) {
   base::ScopedTempDir dir;
   ASSERT_TRUE(dir.CreateUniqueTempDir());
@@ -611,7 +612,7 @@ MINISWE_TEST(Env_RunDestroyedWhileExecutionRunsDoesNotCrash) {
   EXPECT_EQ(env.active_executions(), size_t{0});
 }
 
-// 28
+/// 28
 MINISWE_TEST(Env_ExactlyOnceUnderTimeoutCancelAndExitRaces) {
   LocalEnvironment env(FastConfig());
   std::vector<std::unique_ptr<Run>> runs;
@@ -634,7 +635,7 @@ MINISWE_TEST(Env_ExactlyOnceUnderTimeoutCancelAndExitRaces) {
   EXPECT_EQ(env.active_executions(), size_t{0});
 }
 
-// 29 is checked by ExpectReapedAndOnce throughout; this one covers the odd paths.
+/// 29 is checked by ExpectReapedAndOnce throughout; this one covers the odd paths.
 MINISWE_TEST(Env_NoZombiesAfterAnyTerminalPath) {
   LocalEnvironment env(FastConfig());
   std::vector<std::unique_ptr<Run>> runs;
@@ -654,7 +655,7 @@ MINISWE_TEST(Env_NoZombiesAfterAnyTerminalPath) {
   for (auto& r : runs) ExpectReapedAndOnce(*r);
 }
 
-// 30
+/// 30
 MINISWE_TEST(Env_ChildrenDoNotInheritDescriptors) {
   const int leaked = open("/dev/null", O_RDONLY);  // deliberately without O_CLOEXEC
   ASSERT_TRUE(leaked >= 0);
@@ -696,7 +697,7 @@ MINISWE_TEST(Env_NoDescriptorLeaksAcrossAllPaths) {
   EXPECT_EQ(CountOpenFds(), before);
 }
 
-// Fresh process semantics.
+/// Fresh process semantics.
 MINISWE_TEST(Env_NoStateSurvivesBetweenInvocations) {
   base::ScopedTempDir dir;
   ASSERT_TRUE(dir.CreateUniqueTempDir());
@@ -750,7 +751,7 @@ MINISWE_TEST(Env_WithoutPidfdUsesTheThreadPoolFallback) {
   ExpectReapedAndOnce(*run);
 }
 
-// 32
+/// 32
 MINISWE_TEST(Env_RepeatedExecutionStress) {
   LocalEnvironmentConfig c;
   c.max_concurrent_executions = 32;

@@ -1,17 +1,18 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// Opt-in smoke tests against a real provider. They do nothing unless
-// MINISWE_LIVE_TESTS=1, and they may consume paid API credits depending on the model.
-//
-//   MINISWE_LIVE_TESTS=1
-//   MINISWE_LIVE_BASE_URL   e.g. https://openrouter.ai/api/v1
-//   MINISWE_LIVE_MODEL      e.g. baidu/ernie-5.5-flash-preview:free
-//   MINISWE_LIVE_API_KEY_ENV  name of the variable holding the key (default
-//                             OPENROUTER_API_KEY); empty/unset key = unauthenticated
-//
-// A passing run only shows that this one endpoint and model worked once; it is not a
-// compatibility claim for the provider in general.
+
+/// @file
+/// Opt-in smoke tests against a real provider. They do nothing unless
+/// MINISWE_LIVE_TESTS=1, and they may consume paid API credits depending on the model.
+///
+///   MINISWE_LIVE_TESTS=1
+///   MINISWE_LIVE_BASE_URL   e.g. https://openrouter.ai/api/v1
+///   MINISWE_LIVE_MODEL      e.g. baidu/ernie-5.5-flash-preview:free
+///   MINISWE_LIVE_API_KEY_ENV  name of the variable holding the key (default
+///                             OPENROUTER_API_KEY); empty/unset key = unauthenticated
+///
+/// A passing run only shows that this one endpoint and model worked once; it is not a
+/// compatibility claim for the provider in general.
 
 #include <string>
 
