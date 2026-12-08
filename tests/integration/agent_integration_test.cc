@@ -136,7 +136,8 @@ struct Fixture {
               FROM_HERE, base::BindOnce(std::move(answer), line));
         },
         this);
-    io.print = base::BindRepeating([](Fixture* f, const std::string& t) { f->printed += t; }, this);
+    io.print = base::BindRepeating(
+        [](Fixture* f, const Display& d) { f->printed += d.title + "\n" + d.text + "\n"; }, this);
     agent = std::make_unique<InteractiveAgent>(client.get(), env.get(), Model(), command, config,
                                                options, io);
     Run("do it");

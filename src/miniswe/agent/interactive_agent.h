@@ -27,13 +27,26 @@ struct InteractiveOptions {
   bool prompt_for_new_limits = false;
 };
 
+// Something to show the user: what it is, not how it looks. Text that came from the model
+// or a command has already been through SanitizeForTerminal().
+struct Display {
+  enum class Kind {
+    kStep,     // a model reply; |title| names the step and cost
+    kMessage,  // any other history message; |title| names its role
+    kNotice,   // |text| only, ending in a newline
+  };
+  Kind kind = Kind::kNotice;
+  std::string title;
+  std::string text;
+};
+
 // How the agent talks to the user. |ask| must answer asynchronously on the agent's
 // sequence with one line, or nullopt if no input is possible (end of file). nullopt is
 // never taken as consent: it cancels the run.
 struct UserIO {
   using Answer = base::OnceCallback<void(std::optional<std::string>)>;
   base::RepeatingCallback<void(const std::string& prompt, Answer answer)> ask;
-  base::RepeatingCallback<void(const std::string& text)> print;
+  base::RepeatingCallback<void(const Display& display)> print;
 };
 
 class InteractiveAgent : public DefaultAgent {
@@ -61,6 +74,8 @@ class InteractiveAgent : public DefaultAgent {
 
  private:
   using Input = base::OnceCallback<void(std::string)>;
+
+  void Notice(std::string text);
 
   // Prompts, handling /h and the mode switches /u /c /y (which are returned).
   void Ask(std::string prompt, Input then);

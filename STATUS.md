@@ -52,6 +52,10 @@ The run quoted in the README, with that cache (installed as `bench/README.md` sa
 
 With Codex CLI 0.174.0 added to the script (5 rounds, load 3.4; non-login shell, unneeded features off): sandboxed / sandbox off, 1-step run 118 / 86 ms; 200 steps 7.59 / 3.77 s; turn p50 37.2 / 17.4 ms; CPU 7.44 / 3.33 s; peak RSS 153 / 155 MB. C++ in the same run: 15 ms, 0.44 s, 1.9 ms, 0.39 s, 23 MB. The sandbox was turned off only with the owner's permission. Where Codex's remaining time per step goes was not analyzed. These are the README's current numbers.
 
+## Terminal colors, 2026-12-07
+
+Colors and rules added (`terminal/style.h`, `cli/view.h`); `InteractiveAgent` now reports what to show (`agent::Display`) instead of formatted text. Tests passed in Release, Debug, ASan and UBSan. In a pseudo-terminal against a local mock model: colors and a rule of the terminal's width appeared, line editing worked after a colored prompt, an escape sequence in the model's reply stayed visible as text, and `NO_COLOR=1` gave no color codes.
+
 ## Coverage, 2026-12-07
 
 `tools/coverage.sh` run locally: all tests passed; line coverage of `src/` 90.0% (3778 lines, 378 missed). `cli/miniswe_main.cc` is 0%: no test starts the program. llvm-cov reported 27 functions with mismatched data. The SonarQube workflow now runs it and excludes `bench/` from analysis; the workflow has not run yet.

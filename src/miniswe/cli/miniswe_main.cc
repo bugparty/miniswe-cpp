@@ -7,7 +7,6 @@
 
 #include <fcntl.h>
 #include <signal.h>
-#include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -30,6 +29,7 @@
 #include "miniswe/agent/interactive_agent.h"
 #include "miniswe/cli/dotenv.h"
 #include "miniswe/cli/line_editor.h"
+#include "miniswe/cli/view.h"
 #include "miniswe/environment/local/local_environment.h"
 
 namespace {
@@ -79,6 +79,16 @@ void Print(const std::string& text) {
   std::fflush(stdout);
 }
 
+// Colors for standard output; plain when it is not a terminal.
+miniswe::terminal::Style OutputStyle() {
+  return miniswe::terminal::Style(miniswe::terminal::UseColor(
+      isatty(STDOUT_FILENO), std::getenv("NO_COLOR"), std::getenv("TERM")));
+}
+
+void Show(const miniswe::agent::Display& display) {
+  Print(miniswe::cli::View(display, OutputStyle(), miniswe::terminal::Width(STDOUT_FILENO)));
+}
+
 // The terminal as we found it. Restored after every line and again before exit, because
 // a run can be cancelled while the reader is still waiting.
 termios g_terminal;
@@ -106,15 +116,13 @@ Prompt ShowPrompt(const std::string& text, bool signals) {
     raw.c_cc[VTIME] = 0;
     raw.c_cc[VSUSP] = _POSIX_VDISABLE;  // a suspended raw terminal would not come back
     prompt.edit = tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) == 0;
-    winsize size = {};
-    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0 && size.ws_col > 0)
-      prompt.width = size.ws_col;
+    prompt.width = miniswe::terminal::Width(STDOUT_FILENO);
     for (size_t i = text.rfind('\n') + 1; i < text.size(); ++i)
       ++prompt.column;  // the last line of every prompt is ASCII
   } else if (g_have_terminal) {
     tcflush(STDIN_FILENO, TCIFLUSH);
   }
-  Print(text);
+  Print(miniswe::cli::ViewPrompt(text, OutputStyle()));
   return prompt;
 }
 
@@ -284,8 +292,9 @@ int main(int argc, char** argv) {
   for (int number : {SIGINT, SIGTERM, SIGHUP, SIGQUIT}) sigaction(number, &action, nullptr);
 
   if (options.mode == agent::Mode::kYolo) {
-    Print("WARNING: yolo mode runs the model's commands with your permissions, unasked. "
-          "This is not a sandbox.\n");
+    Print(OutputStyle().Bold("WARNING: yolo mode runs the model's commands with your "
+                             "permissions, unasked. This is not a sandbox.",
+                             miniswe::terminal::Color::kRed) + "\n");
   }
 
   int exit_code = 1;
@@ -295,7 +304,7 @@ int main(int argc, char** argv) {
     environment::LocalEnvironment environment;
     agent::UserIO io;
     io.ask = base::BindRepeating(&Ask);
-    io.print = base::BindRepeating(&Print);
+    io.print = base::BindRepeating(&Show);
     agent::InteractiveAgent agent(&client, &environment, std::move(model), std::move(command),
                                   config, options, io);
     base::RunLoop run_loop;
