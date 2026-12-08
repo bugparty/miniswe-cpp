@@ -1,11 +1,12 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// C++ port of mini-swe-agent's agents/interactive.py: the user in the loop.
-//   human   - the user types the commands
-//   confirm - the model's commands run only after the user agrees (default)
-//   yolo    - the model's commands run immediately
-// Not ported: whitelist_actions (regular expressions), /m multiline input, history file.
+
+/// @file
+/// C++ port of mini-swe-agent's agents/interactive.py: the user in the loop.
+///   human   - the user types the commands
+///   confirm - the model's commands run only after the user agrees (default)
+///   yolo    - the model's commands run immediately
+/// Not ported: whitelist_actions (regular expressions), /m multiline input, history file.
 
 #ifndef MINISWE_AGENT_INTERACTIVE_AGENT_H_
 #define MINISWE_AGENT_INTERACTIVE_AGENT_H_
@@ -22,27 +23,27 @@ const char* ModeName(Mode mode);
 
 struct InteractiveOptions {
   Mode mode = Mode::kConfirm;
-  bool confirm_exit = true;  // ask before ending when the agent submits
-  // Whether the user may be asked for new limits when they are exceeded.
+  bool confirm_exit = true;  ///< ask before ending when the agent submits
+  /// Whether the user may be asked for new limits when they are exceeded.
   bool prompt_for_new_limits = false;
 };
 
-// Something to show the user: what it is, not how it looks. Text that came from the model
-// or a command has already been through SanitizeForTerminal().
+/// Something to show the user: what it is, not how it looks. Text that came from the model
+/// or a command has already been through SanitizeForTerminal().
 struct Display {
   enum class Kind {
-    kStep,     // a model reply; |title| names the step and cost
-    kMessage,  // any other history message; |title| names its role
-    kNotice,   // |text| only, ending in a newline
+    kStep,     ///< a model reply; |title| names the step and cost
+    kMessage,  ///< any other history message; |title| names its role
+    kNotice,   ///< |text| only, ending in a newline
   };
   Kind kind = Kind::kNotice;
   std::string title;
   std::string text;
 };
 
-// How the agent talks to the user. |ask| must answer asynchronously on the agent's
-// sequence with one line, or nullopt if no input is possible (end of file). nullopt is
-// never taken as consent: it cancels the run.
+/// How the agent talks to the user. |ask| must answer asynchronously on the agent's
+/// sequence with one line, or nullopt if no input is possible (end of file). nullopt is
+/// never taken as consent: it cancels the run.
 struct UserIO {
   using Answer = base::OnceCallback<void(std::optional<std::string>)>;
   base::RepeatingCallback<void(const std::string& prompt, Answer answer)> ask;
@@ -60,8 +61,8 @@ class InteractiveAgent : public DefaultAgent {
                    UserIO io);
   ~InteractiveAgent() override;
 
-  // While a model request or a command is running: stop it, ask the user for a comment
-  // and continue. Otherwise (at a prompt): cancel the run.
+  /// While a model request or a command is running: stop it, ask the user for a comment
+  /// and continue. Otherwise (at a prompt): cancel the run.
   void Interrupt() override;
 
   Mode mode() const { return options_.mode; }
@@ -77,7 +78,7 @@ class InteractiveAgent : public DefaultAgent {
 
   void Notice(std::string text);
 
-  // Prompts, handling /h and the mode switches /u /c /y (which are returned).
+  /// Prompts, handling /h and the mode switches /u /c /y (which are returned).
   void Ask(std::string prompt, Input then);
   void OnAnswer(std::string prompt, Input then, std::optional<std::string> line);
   void QueryModel(QueryCallback done);
@@ -90,11 +91,11 @@ class InteractiveAgent : public DefaultAgent {
   const UserIO io_;
 };
 
-// Makes control and text-direction characters visible: model output is untrusted and
-// must not be able to disguise the command the user is asked to approve.
+/// Makes control and text-direction characters visible: model output is untrusted and
+/// must not be able to disguise the command the user is asked to approve.
 std::string SanitizeForTerminal(std::string_view text);
 
-// Display text of a history message (upstream's get_content_string).
+/// Display text of a history message (upstream's get_content_string).
 std::string ContentString(const base::DictValue& message);
 
 }  // namespace miniswe::agent

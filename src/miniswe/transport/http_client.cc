@@ -40,8 +40,8 @@ std::string HttpResponseHead::GetHeader(const std::string& name) const {
   return value ? std::string(*value) : std::string();
 }
 
-// One in-flight request. Owned by HttpClient (|requests_| until terminal, then
-// |retired_| until the next turn of the message loop).
+/// One in-flight request. Owned by HttpClient (|requests_| until terminal, then
+/// |retired_| until the next turn of the message loop).
 class HttpClient::Request final : public net::URLRequest::Delegate {
  public:
   Request(HttpClient* client, net::URLRequestContext* context, HttpRequest request,
@@ -82,7 +82,7 @@ class HttpClient::Request final : public net::URLRequest::Delegate {
 
   void Cancel() { Finish(HttpFailure::kCancelled, net::ERR_ABORTED); }
 
-  // Called from ~HttpClient: complete synchronously, never post.
+  /// Called from ~HttpClient: complete synchronously, never post.
   void Shutdown() {
     client_ = nullptr;
     Finish(HttpFailure::kCancelled, net::ERR_ABORTED, /*post=*/false);
@@ -99,8 +99,8 @@ class HttpClient::Request final : public net::URLRequest::Delegate {
     Finish(HttpFailure::kRedirectBlocked, net::ERR_ABORTED);
   }
 
-  // The default implementation only cancels, which would be reported as ERR_ABORTED (and
-  // retried as a network error). Keep the certificate error; never continue past it.
+  /// The default implementation only cancels, which would be reported as ERR_ABORTED (and
+  /// retried as a network error). Keep the certificate error; never continue past it.
   void OnSSLCertificateError(net::URLRequest* request,
                              int net_error,
                              const net::SSLInfo& ssl_info,
@@ -149,7 +149,7 @@ class HttpClient::Request final : public net::URLRequest::Delegate {
     }
   }
 
-  // Returns true if reading should continue.
+  /// Returns true if reading should continue.
   bool HandleRead(int count) {
     if (count < 0) {
       Finish(HttpFailure::kNetError, count);
@@ -174,9 +174,9 @@ class HttpClient::Request final : public net::URLRequest::Delegate {
     return !terminal_;
   }
 
-  // Marks the request terminal. The URLRequest is cancelled here but destroyed only
-  // when the completion is delivered, because this can run inside one of its own
-  // delegate callbacks.
+  /// Marks the request terminal. The URLRequest is cancelled here but destroyed only
+  /// when the completion is delivered, because this can run inside one of its own
+  /// delegate callbacks.
   void Finish(HttpFailure failure, int net_error, bool post = true) {
     if (terminal_) return;
     terminal_ = true;
@@ -241,7 +241,7 @@ HttpClient::HttpClient(net::URLRequestContext* context) : context_(context) {
   CHECK(context_);
 }
 
-// static
+/// static
 std::unique_ptr<HttpClient> HttpClient::CreateWithOwnContext() {
   net::URLRequestContextBuilder builder;
   builder.set_net_log(net::NetLog::Get());

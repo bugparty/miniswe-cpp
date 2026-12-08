@@ -1,8 +1,9 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// C++ port of mini-swe-agent's agents/default.py. The method names follow the original;
-// Python's synchronous calls become continuations and its exceptions become Flow.
+
+/// @file
+/// C++ port of mini-swe-agent's agents/default.py. The method names follow the original;
+/// Python's synchronous calls become continuations and its exceptions become Flow.
 
 #ifndef MINISWE_AGENT_DEFAULT_AGENT_H_
 #define MINISWE_AGENT_DEFAULT_AGENT_H_
@@ -32,42 +33,42 @@ namespace miniswe::agent {
 struct AgentConfig {
   std::string system_template = kDefaultSystemTemplate;
   std::string instance_template = kDefaultInstanceTemplate;
-  int step_limit = 0;                     // model calls; 0 = no limit
-  double cost_limit = 3.0;                // only provider-reported cost counts; 0 = no limit
-  int wall_time_limit_seconds = 0;        // 0 = no limit
-  int max_consecutive_format_errors = 3;  // 0 = no limit
-  base::FilePath output_path;             // trajectory file; empty = do not save
-  // Retries of a failed model query (upstream: tenacity). Commands are never retried.
+  int step_limit = 0;                     ///< model calls; 0 = no limit
+  double cost_limit = 3.0;                ///< only provider-reported cost counts; 0 = no limit
+  int wall_time_limit_seconds = 0;        ///< 0 = no limit
+  int max_consecutive_format_errors = 3;  ///< 0 = no limit
+  base::FilePath output_path;             ///< trajectory file; empty = do not save
+  /// Retries of a failed model query (upstream: tenacity). Commands are never retried.
   int model_attempts = 10;
   base::TimeDelta retry_min_delay = base::Seconds(4);
   base::TimeDelta retry_max_delay = base::Seconds(60);
 };
 
-// What upstream raises as InterruptAgentFlow: messages to add to the history.
+/// What upstream raises as InterruptAgentFlow: messages to add to the history.
 struct Flow {
   enum class Kind {
-    kExit,         // limits, model failure
+    kExit,         ///< limits, model failure
     kSubmitted,
     kFormatError,
-    kUserMessage,  // rejection, interruption, new task
-    kInterrupted,  // internal: Interrupt() stopped the current operation
+    kUserMessage,  ///< rejection, interruption, new task
+    kInterrupted,  ///< internal: Interrupt() stopped the current operation
   };
   Kind kind = Kind::kExit;
   base::ListValue messages;
-  double cost = 0;  // kFormatError: the call was billed although it could not be used
+  double cost = 0;  ///< kFormatError: the call was billed although it could not be used
 };
 
 base::DictValue ExitMessage(const std::string& status, const std::string& submission = "",
                             const std::string& content = "");
 
-// Lives on one sequence, with the client and the environment, which must outlive it.
+/// Lives on one sequence, with the client and the environment, which must outlive it.
 class DefaultAgent {
  public:
-  // Receives the `extra` of the final exit message: exit_status and submission.
+  /// Receives the `extra` of the final exit message: exit_status and submission.
   using RunCallback = base::OnceCallback<void(base::DictValue)>;
 
-  // |model| supplies the request settings (model name, temperature, extra_body...);
-  // |command| the execution settings (directory, environment, timeout, limits).
+  /// |model| supplies the request settings (model name, temperature, extra_body...);
+  /// |command| the execution settings (directory, environment, timeout, limits).
   DefaultAgent(openai::ChatCompletionClient* client,
                environment::Environment* environment,
                openai::ChatCompletionRequest model,
@@ -77,15 +78,15 @@ class DefaultAgent {
   DefaultAgent(const DefaultAgent&) = delete;
   DefaultAgent& operator=(const DefaultAgent&) = delete;
 
-  // Starts a fresh history for |task|. |on_done| is called once, asynchronously.
+  /// Starts a fresh history for |task|. |on_done| is called once, asynchronously.
   void Run(std::string task, RunCallback on_done);
-  // Stops the run with exit_status "Cancelled".
+  /// Stops the run with exit_status "Cancelled".
   void Cancel();
-  // Ctrl+C. The default agent cancels; the interactive agent asks the user.
+  /// Ctrl+C. The default agent cancels; the interactive agent asks the user.
   virtual void Interrupt();
 
   base::DictValue Serialize() const;
-  bool Save();  // writes Serialize() to output_path, if set
+  bool Save();  ///< writes Serialize() to output_path, if set
 
   const base::ListValue& messages() const { return messages_; }
   double cost() const { return cost_; }
@@ -106,16 +107,16 @@ class DefaultAgent {
   virtual std::string AgentType() const;
 
   void AddMessage(base::DictValue message);
-  // Runs the actions one after another; stops at a submission or an interruption.
+  /// Runs the actions one after another; stops at a submission or an interruption.
   void RunActions(std::vector<Action> actions, OutputsCallback done);
-  // One observation per action; actions without output are marked as not executed.
+  /// One observation per action; actions without output are marked as not executed.
   void AddObservations(const base::DictValue& message, const std::vector<CommandOutput>& outputs);
   static std::vector<Action> ActionsOf(const base::DictValue& message);
 
-  // Invalidated by Cancel(), so no continuation of a cancelled run does anything.
+  /// Invalidated by Cancel(), so no continuation of a cancelled run does anything.
   base::WeakPtr<DefaultAgent> StepWeakPtr() { return step_factory_.GetWeakPtr(); }
-  // Stops the running model request, backoff wait or command; its continuation then
-  // receives Flow::kInterrupted. Returns false if nothing is running.
+  /// Stops the running model request, backoff wait or command; its continuation then
+  /// receives Flow::kInterrupted. Returns false if nothing is running.
   bool InterruptCurrentOperation();
   void StopCurrentOperation();
 
@@ -123,7 +124,7 @@ class DefaultAgent {
   SEQUENCE_CHECKER(sequence_checker_);
 
  private:
-  base::DictValue Info() const;  // the "info" object of the trajectory
+  base::DictValue Info() const;  ///< the "info" object of the trajectory
   void DoStep();
   void OnStepDone(std::optional<Flow> flow);
   void Finish();
@@ -137,9 +138,9 @@ class DefaultAgent {
   const openai::ChatCompletionRequest model_;
   const environment::CommandRequest command_;
 
-  base::ListValue messages_;  // append-only during a run
-  // The JSON of messages_[i] as it appears in the file, so that saving after every step
-  // does not serialize the whole history again.
+  base::ListValue messages_;  ///< append-only during a run
+  /// The JSON of messages_[i] as it appears in the file, so that saving after every step
+  /// does not serialize the whole history again.
   std::vector<std::string> message_json_;
   std::map<std::string, std::string> template_vars_;
   RunCallback on_done_;

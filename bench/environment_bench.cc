@@ -1,8 +1,9 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// Measures LocalEnvironment overhead with small harmless workloads. Not part of the
-// library or the tests. Numbers describe process execution only, not agent performance.
+
+/// @file
+/// Measures LocalEnvironment overhead with small harmless workloads. Not part of the
+/// library or the tests. Numbers describe process execution only, not agent performance.
 
 #include <dirent.h>
 
@@ -45,7 +46,7 @@ struct Stats {
   }
 };
 
-// Runs |total| commands keeping |parallel| in flight; returns wall time in seconds.
+/// Runs |total| commands keeping |parallel| in flight; returns wall time in seconds.
 double RunBatch(LocalEnvironment& env, const std::string& command, int total, int parallel,
                 Stats* latency) {
   base::RunLoop loop;

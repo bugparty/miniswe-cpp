@@ -1,9 +1,10 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// A very small test harness (the Foundation has no GoogleTest wiring): TEST() cases
-// register themselves, EXPECT_* record failures and continue, ASSERT_* abort the
-// current case. RunAllTests() returns the process exit code.
+
+/// @file
+/// A very small test harness (the Foundation has no GoogleTest wiring): TEST() cases
+/// register themselves, EXPECT_* record failures and continue, ASSERT_* abort the
+/// current case. RunAllTests() returns the process exit code.
 
 #ifndef MINISWE_TESTS_TEST_UTIL_H_
 #define MINISWE_TESTS_TEST_UTIL_H_
@@ -59,7 +60,7 @@ inline void Fail(const char* file, int line, const std::string& message) {
   ++FailureCount();
 }
 
-// Runs every registered case whose name contains the optional filter argument.
+/// Runs every registered case whose name contains the optional filter argument.
 inline int RunAllTests(int argc, char** argv) {
   std::string filter = argc > 1 ? argv[1] : "";
   int run = 0;

@@ -33,15 +33,15 @@
 namespace miniswe::environment {
 namespace {
 
-constexpr size_t kMaxCommandBytes = 128 * 1024 - 1;  // one execve argument (MAX_ARG_STRLEN)
+constexpr size_t kMaxCommandBytes = 128 * 1024 - 1;  ///< one execve argument (MAX_ARG_STRLEN)
 constexpr size_t kMaxCaptureBytes = size_t{1} << 30;
 constexpr size_t kReadChunk = 64 * 1024;
-constexpr int kMaxReadsPerWakeup = 16;  // fairness between streams and executions
+constexpr int kMaxReadsPerWakeup = 16;  ///< fairness between streams and executions
 const char kDefaultPath[] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 std::string ErrnoMessage(int err) { return std::string(std::strerror(err)); }
 
-// Runs on a ThreadPool thread: returns when |pid| has terminated, without reaping it.
+/// Runs on a ThreadPool thread: returns when |pid| has terminated, without reaping it.
 bool BlockingWaitForExit(pid_t pid) {
   siginfo_t info = {};
   int rv;
@@ -182,7 +182,7 @@ class LocalEnvironment::Execution {
   base::WeakPtr<Execution> GetWeakPtr() { return weak_factory_.GetWeakPtr(); }
   bool completed() const { return lifecycle_.completed(); }
 
-  // Launches the process. On failure the execution is completed (callback queued).
+  /// Launches the process. On failure the execution is completed (callback queued).
   void Start() {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
     lifecycle_.Transition(LifecycleState::kStarting);
@@ -249,7 +249,7 @@ class LocalEnvironment::Execution {
     BeginTermination(ExecutionStatus::kCancelled);
   }
 
-  // Environment destruction: stop everything now and complete synchronously.
+  /// Environment destruction: stop everything now and complete synchronously.
   void ForceShutdown() noexcept {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
     if (lifecycle_.completed()) return;
@@ -427,8 +427,8 @@ class LocalEnvironment::Execution {
 
   bool AllStreamsClosed() const { return streams_[0].eof && streams_[1].eof; }
 
-  // The bounded drain period is over (or was cut short): take what is readable, then
-  // close the pipes and clean up descendants that still hold them.
+  /// The bounded drain period is over (or was cut short): take what is readable, then
+  /// close the pipes and clean up descendants that still hold them.
   void EndDrain() {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
     if (lifecycle_.completed()) return;
@@ -450,7 +450,7 @@ class LocalEnvironment::Execution {
     Finalize();
   }
 
-  // Reads what is available right now, up to a bounded amount.
+  /// Reads what is available right now, up to a bounded amount.
   void ReadAvailable(int index, bool deliver) {
     Stream& s = streams_[index];
     if (!s.fd.is_valid() || s.eof) return;

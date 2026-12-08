@@ -211,7 +211,7 @@ class ChatCompletionClient::Call {
                                               std::move(callbacks));
   }
 
-  // RequestHandle::Cancel().
+  /// RequestHandle::Cancel().
   void UserCancel() {
     if (finished_) return;
     cancel_requested_ = true;
@@ -330,8 +330,8 @@ class ChatCompletionClient::Call {
     if (transport_) transport_->Cancel();
   }
 
-  // Records the reason, then stops the transport; the completion arrives through
-  // OnTransportComplete.
+  /// Records the reason, then stops the transport; the completion arrives through
+  /// OnTransportComplete.
   void Fail(ChatError error) {
     if (failure_ || finished_) return;
     failure_ = std::move(error);
@@ -421,7 +421,7 @@ class ChatCompletionClient::Call {
     return MakeError(ErrorCategory::kNetwork, "unknown transport failure");
   }
 
-  // The transport finished cleanly (or [DONE] was seen): interpret the response.
+  /// The transport finished cleanly (or [DONE] was seen): interpret the response.
   void FinishNormally(const HttpResult& result, CompletionResult& out) {
     if (mode_ == Mode::kErrorBody) {
       out.error = HttpStatusError();
@@ -461,8 +461,8 @@ class ChatCompletionClient::Call {
     out.completion = std::move(*decoded);
   }
 
-  // A server that ignored "stream": true and sent one JSON document: present it as a
-  // single set of deltas so streaming consumers still see the content.
+  /// A server that ignored "stream": true and sent one JSON document: present it as a
+  /// single set of deltas so streaming consumers still see the content.
   void EmitFallbackDeltas(const ChatCompletion& completion) {
     for (const Choice& choice : completion.choices) {
       ChatCompletionDelta delta;

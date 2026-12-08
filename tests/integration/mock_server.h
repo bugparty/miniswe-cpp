@@ -1,8 +1,9 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// An in-process HTTP/1.1 server (net::HttpServer) with explicit control over when
-// response bytes are sent, so integration tests are deterministic and need no sleeps.
+
+/// @file
+/// An in-process HTTP/1.1 server (net::HttpServer) with explicit control over when
+/// response bytes are sent, so integration tests are deterministic and need no sleeps.
 
 #ifndef MINISWE_TESTS_INTEGRATION_MOCK_SERVER_H_
 #define MINISWE_TESTS_INTEGRATION_MOCK_SERVER_H_
@@ -34,7 +35,7 @@ class MockServer final : public net::HttpServer::Delegate {
     std::string method;
     std::string path;
     std::string body;
-    std::map<std::string, std::string> headers;  // lower-case names
+    std::map<std::string, std::string> headers;  ///< lower-case names
   };
   using Handler = std::function<void(const Request&)>;
 
@@ -49,7 +50,7 @@ class MockServer final : public net::HttpServer::Delegate {
     server_ = std::make_unique<net::HttpServer>(std::move(socket), this);
   }
 
-  // e.g. http://127.0.0.1:PORT
+  /// e.g. http://127.0.0.1:PORT
   std::string origin() const { return "http://127.0.0.1:" + std::to_string(port_); }
   std::string base_url() const { return origin() + "/v1"; }
   int port() const { return port_; }

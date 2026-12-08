@@ -1,8 +1,9 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// The agent end to end: the real client and the real LocalEnvironment against a scripted
-// model on a local mock server. No live provider; only the scripted commands run.
+
+/// @file
+/// The agent end to end: the real client and the real LocalEnvironment against a scripted
+/// model on a local mock server. No live provider; only the scripted commands run.
 
 #include <deque>
 #include <memory>
@@ -55,7 +56,7 @@ Reply Respond(base::DictValue message, const std::string& finish,
   return {200, *base::WriteJson(body)};
 }
 
-// A response with one bash call per command.
+/// A response with one bash call per command.
 Reply Commands(const std::vector<std::string>& commands,
                std::optional<double> cost = std::nullopt) {
   static int next_id = 0;
@@ -115,7 +116,7 @@ struct Fixture {
     Run(task);
   }
 
-  // |answers| are given to the prompts in order; nullopt (end of file) when exhausted.
+  /// |answers| are given to the prompts in order; nullopt (end of file) when exhausted.
   void StartInteractive(InteractiveOptions options, std::vector<std::string> input) {
     answers.assign(input.begin(), input.end());
     UserIO io;

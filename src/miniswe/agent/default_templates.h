@@ -1,9 +1,10 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// Generated from src/minisweagent/config/mini.yaml of mini-swe-agent
-// (commit 04d809ceab9df28f9adaed044884180159172930, MIT License, Copyright (c) 2025
-// Kilian A. Lieret and Carlos E. Jimenez), unmodified.
+
+/// @file
+/// Generated from src/minisweagent/config/mini.yaml of mini-swe-agent
+/// (commit 04d809ceab9df28f9adaed044884180159172930, MIT License, Copyright (c) 2025
+/// Kilian A. Lieret and Carlos E. Jimenez), unmodified.
 
 #ifndef MINISWE_AGENT_DEFAULT_TEMPLATES_H_
 #define MINISWE_AGENT_DEFAULT_TEMPLATES_H_

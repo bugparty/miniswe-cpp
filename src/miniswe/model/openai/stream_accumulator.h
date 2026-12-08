@@ -17,37 +17,37 @@
 
 namespace miniswe::openai {
 
-// Folds streaming chunks into a final ChatCompletion and reports each chunk as
-// deltas. Tool calls are accumulated per (choice index, tool call index); argument
-// strings are concatenated verbatim and never parsed here.
+/// Folds streaming chunks into a final ChatCompletion and reports each chunk as
+/// deltas. Tool calls are accumulated per (choice index, tool call index); argument
+/// strings are concatenated verbatim and never parsed here.
 class StreamAccumulator {
  public:
   struct Limits {
-    size_t max_content_bytes = 16 << 20;        // content + reasoning + refusal
-    size_t max_tool_arguments_bytes = 1 << 20;  // per tool call
+    size_t max_content_bytes = 16 << 20;        ///< content + reasoning + refusal
+    size_t max_tool_arguments_bytes = 1 << 20;  ///< per tool call
     size_t max_choices = 64;
-    size_t max_tool_calls = 256;                // per choice
+    size_t max_tool_calls = 256;                ///< per choice
   };
 
   StreamAccumulator();
   explicit StreamAccumulator(Limits limits);
   ~StreamAccumulator();
 
-  // One delta per choice entry in the chunk; a chunk that only has usage yields one
-  // delta with choice_index -1. Fails with kResponseTooLarge when a limit is hit and
-  // with kProviderApi when the chunk carries an error object. After a failure the
-  // accumulated state stays available through Snapshot().
+  /// One delta per choice entry in the chunk; a chunk that only has usage yields one
+  /// delta with choice_index -1. Fails with kResponseTooLarge when a limit is hit and
+  /// with kProviderApi when the chunk carries an error object. After a failure the
+  /// accumulated state stays available through Snapshot().
   base::expected<std::vector<ChatCompletionDelta>, ChatError> AddChunk(
       ChatCompletionChunk chunk);
 
-  // True once any choice reported a finish reason.
+  /// True once any choice reported a finish reason.
   bool has_finish_reason() const;
-  // True when at least one choice exists and every choice has a finish reason.
+  /// True when at least one choice exists and every choice has a finish reason.
   bool all_choices_finished() const;
-  // True once any content, reasoning, refusal or tool call fragment arrived.
+  /// True once any content, reasoning, refusal or tool call fragment arrived.
   bool has_output() const { return has_output_; }
 
-  // Builds the response from what has been accumulated so far.
+  /// Builds the response from what has been accumulated so far.
   ChatCompletion Snapshot() const;
 
  private:
@@ -59,8 +59,8 @@ class StreamAccumulator {
     std::string reasoning;
     std::string refusal;
     std::vector<ToolCall> calls;
-    std::map<int, size_t> call_by_index;  // wire index -> position in |calls|
-    std::vector<int> call_wire_index;     // position -> wire index
+    std::map<int, size_t> call_by_index;  ///< wire index -> position in |calls|
+    std::vector<int> call_wire_index;     ///< position -> wire index
     std::string finish_raw;
   };
 

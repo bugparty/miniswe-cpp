@@ -1,8 +1,9 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// How the miniswe program shows what the agent reports: the one place that knows both
-// the agent's kinds of output and the terminal styles.
+
+/// @file
+/// How the miniswe program shows what the agent reports: the one place that knows both
+/// the agent's kinds of output and the terminal styles.
 
 #ifndef MINISWE_CLI_VIEW_H_
 #define MINISWE_CLI_VIEW_H_
@@ -28,8 +29,8 @@ inline std::string View(const agent::Display& display, const terminal::Style& st
   return display.text;
 }
 
-// A question is shown in yellow; the "> " or label that the user types after, in bold.
-// The text is the same with and without color, so its width is that of |prompt|.
+/// A question is shown in yellow; the "> " or label that the user types after, in bold.
+/// The text is the same with and without color, so its width is that of |prompt|.
 inline std::string ViewPrompt(const std::string& prompt, const terminal::Style& style) {
   const size_t last = prompt.rfind('\n') + 1;  // 0 if there is only one line
   std::string question = prompt.substr(0, last);

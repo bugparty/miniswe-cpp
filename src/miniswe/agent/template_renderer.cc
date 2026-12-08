@@ -1,8 +1,9 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// Built with -fexceptions -frtti (see CMakeLists.txt). Do not include Foundation headers
-// here: the Foundation libraries have no type information to link against.
+
+/// @file
+/// Built with -fexceptions -frtti (see CMakeLists.txt). Do not include Foundation headers
+/// here: the Foundation libraries have no type information to link against.
 
 #include "miniswe/agent/template_renderer.h"
 
@@ -16,7 +17,7 @@
 namespace miniswe::agent {
 namespace {
 
-// minja renders an unknown variable as nothing; fail instead.
+/// minja renders an unknown variable as nothing; fail instead.
 class StrictContext : public minja::Context {
  public:
   using minja::Context::Context;

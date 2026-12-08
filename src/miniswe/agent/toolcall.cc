@@ -15,10 +15,10 @@ namespace miniswe::agent {
 namespace {
 
 constexpr char kSubmitMarker[] = "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT";
-constexpr size_t kObservationLimit = 10000;  // characters (code points)
+constexpr size_t kObservationLimit = 10000;  ///< characters (code points)
 constexpr size_t kHalf = 5000;
 
-// Byte offset of code point number |n| of valid UTF-8.
+/// Byte offset of code point number |n| of valid UTF-8.
 size_t OffsetOfCodePoint(std::string_view s, size_t n) {
   size_t i = 0;
   while (i < s.size() && n > 0) {

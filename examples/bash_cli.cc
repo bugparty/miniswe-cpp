@@ -1,13 +1,14 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// bash_cli: runs one command through LocalEnvironment, streaming its output.
-//
-// Exit codes: the command's own exit code when it exited (0-255); 128+N if it was
-// killed by signal N; 124 timeout; 130 cancelled (Ctrl+C, SIGTERM, SIGHUP); 126 could not be started;
-// 2 usage or invalid request; 75 rejected (limit); 70 internal error. A command that
-// itself exits with 124/126/130 is indistinguishable by exit code; the status line on
-// stderr says which case it was.
+
+/// @file
+/// bash_cli: runs one command through LocalEnvironment, streaming its output.
+///
+/// Exit codes: the command's own exit code when it exited (0-255); 128+N if it was
+/// killed by signal N; 124 timeout; 130 cancelled (Ctrl+C, SIGTERM, SIGHUP); 126 could not be started;
+/// 2 usage or invalid request; 75 rejected (limit); 70 internal error. A command that
+/// itself exits with 124/126/130 is indistinguishable by exit code; the status line on
+/// stderr says which case it was.
 
 #include <fcntl.h>
 #include <signal.h>

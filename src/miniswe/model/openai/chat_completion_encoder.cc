@@ -19,7 +19,7 @@ base::unexpected<ChatError> Invalid(std::string message) {
   return base::unexpected(std::move(error));
 }
 
-// Merges |extra| into |target|; a key already present is a conflict.
+/// Merges |extra| into |target|; a key already present is a conflict.
 std::optional<std::string> MergeExtra(const base::DictValue& extra,
                                       base::DictValue& target,
                                       const std::string& where) {

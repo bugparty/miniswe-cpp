@@ -30,7 +30,7 @@ std::optional<std::string> Resolve(const CommandRequest& r,
   return ResolveRequest(r, c, base::FilePath("/"), out ? out : &local);
 }
 
-// A fake parent environment, so no test depends on (or modifies) the real one.
+/// A fake parent environment, so no test depends on (or modifies) the real one.
 class FakeEnv : public base::Environment {
  public:
   std::optional<std::string> GetVar(base::cstring_view name) override {

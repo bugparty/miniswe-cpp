@@ -1,8 +1,9 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// A minimal .env reader for the CLI: `NAME=value` lines, optional `export `, `#`
-// comments, optional single or double quotes. No escapes, expansion or multiline values.
+
+/// @file
+/// A minimal .env reader for the CLI: `NAME=value` lines, optional `export `, `#`
+/// comments, optional single or double quotes. No escapes, expansion or multiline values.
 
 #ifndef MINISWE_CLI_DOTENV_H_
 #define MINISWE_CLI_DOTENV_H_
@@ -13,7 +14,7 @@
 
 namespace miniswe::cli {
 
-// Adds the file's variables to |variables|; names already present are kept.
+/// Adds the file's variables to |variables|; names already present are kept.
 inline void ParseDotenv(std::string_view text, std::map<std::string, std::string>& variables) {
   auto trim = [](std::string_view s) {
     const size_t a = s.find_first_not_of(" \t\r");

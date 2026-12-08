@@ -10,15 +10,15 @@
 
 namespace miniswe::environment {
 
-// Keeps a bounded prefix of one stream and counts every byte seen. Memory use is at
-// most |limit| bytes plus the caller's current chunk; bytes past the limit are counted
-// and dropped (the caller keeps draining the pipe, so the child never blocks on us).
+/// Keeps a bounded prefix of one stream and counts every byte seen. Memory use is at
+/// most |limit| bytes plus the caller's current chunk; bytes past the limit are counted
+/// and dropped (the caller keeps draining the pipe, so the child never blocks on us).
 class OutputCollector {
  public:
   explicit OutputCollector(size_t limit) : limit_(limit) {}
 
-  // Returns the leading part of |data| that was retained (empty once the limit has
-  // been reached). Live output callbacks are given exactly this part.
+  /// Returns the leading part of |data| that was retained (empty once the limit has
+  /// been reached). Live output callbacks are given exactly this part.
   std::string_view Append(std::string_view data);
 
   const std::string& data() const { return data_; }

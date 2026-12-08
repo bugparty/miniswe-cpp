@@ -1,8 +1,9 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// The expected observation and format-error texts were rendered with Python Jinja from
-// mini-swe-agent's config/mini.yaml.
+
+/// @file
+/// The expected observation and format-error texts were rendered with Python Jinja from
+/// mini-swe-agent's config/mini.yaml.
 
 #include <map>
 #include <string>
@@ -134,7 +135,7 @@ MINISWE_TEST(DotenvLines) {
 }
 
 namespace {
-// Feeds |keys| and returns what was written to the terminal.
+/// Feeds |keys| and returns what was written to the terminal.
 std::string Type(cli::LineEditor& editor, const std::string& keys) {
   std::string echo;
   for (unsigned char c : keys) editor.Feed(c, echo);
@@ -208,7 +209,7 @@ MINISWE_TEST(Terminal_StylesAndRule) {
   EXPECT_EQ(off.Rule(80), std::string());
 }
 
-// Without color the screen is exactly what it was before there were styles.
+/// Without color the screen is exactly what it was before there were styles.
 MINISWE_TEST(View_PlainAndColored) {
   const terminal::Style off(false);
   const terminal::Style on(true);

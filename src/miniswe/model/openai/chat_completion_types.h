@@ -1,9 +1,10 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// Data model for the OpenAI-compatible Chat Completions API. Plain data only: no
-// networking, no parsing. Types that hold JSON (base::DictValue) are move-only;
-// use Clone() to duplicate them.
+
+/// @file
+/// Data model for the OpenAI-compatible Chat Completions API. Plain data only: no
+/// networking, no parsing. Types that hold JSON (base::DictValue) are move-only;
+/// use Clone() to duplicate them.
 
 #ifndef MINISWE_MODEL_OPENAI_CHAT_COMPLETION_TYPES_H_
 #define MINISWE_MODEL_OPENAI_CHAT_COMPLETION_TYPES_H_
@@ -25,16 +26,16 @@ enum class Role { kSystem, kDeveloper, kUser, kAssistant, kTool };
 const char* RoleToString(Role role);
 std::optional<Role> RoleFromString(std::string_view role);
 
-// One piece of message content. Only text exists today; the representation is a list
-// of typed parts so that image/audio parts can be added without changing ChatMessage.
+/// One piece of message content. Only text exists today; the representation is a list
+/// of typed parts so that image/audio parts can be added without changing ChatMessage.
 struct ContentPart {
   enum class Type { kText };
   Type type = Type::kText;
   std::string text;
 };
 
-// A function call requested by the model. |arguments| is the exact string the model
-// produced (not necessarily valid JSON); it is never re-serialized.
+/// A function call requested by the model. |arguments| is the exact string the model
+/// produced (not necessarily valid JSON); it is never re-serialized.
 struct ToolCall {
   std::string id;
   std::string type = "function";
@@ -44,27 +45,27 @@ struct ToolCall {
 
 struct ChatMessage {
   Role role = Role::kUser;
-  // nullopt serializes as JSON null for assistant messages (tool-call-only turns).
+  /// nullopt serializes as JSON null for assistant messages (tool-call-only turns).
   std::optional<std::vector<ContentPart>> content;
   std::optional<std::string> name;
-  std::vector<ToolCall> tool_calls;  // assistant only
-  std::string tool_call_id;          // tool only
-  // Filled from responses. Never sent back to the provider by the encoder.
+  std::vector<ToolCall> tool_calls;  ///< assistant only
+  std::string tool_call_id;          ///< tool only
+  /// Filled from responses. Never sent back to the provider by the encoder.
   std::optional<std::string> reasoning_content;
   std::optional<std::string> refusal;
-  // Unrecognized message fields from a response; on requests, extra message fields to
-  // send (they must not collide with fields the encoder writes).
+  /// Unrecognized message fields from a response; on requests, extra message fields to
+  /// send (they must not collide with fields the encoder writes).
   base::DictValue extra;
 
   static ChatMessage System(std::string text);
   static ChatMessage Developer(std::string text);
   static ChatMessage User(std::string text);
   static ChatMessage Assistant(std::string text);
-  // Assistant turn that only calls tools.
+  /// Assistant turn that only calls tools.
   static ChatMessage AssistantToolCalls(std::vector<ToolCall> calls);
   static ChatMessage Tool(std::string tool_call_id, std::string text);
 
-  // Concatenation of all text parts (empty when content is null).
+  /// Concatenation of all text parts (empty when content is null).
   std::string Text() const;
   ChatMessage Clone() const;
 };
@@ -72,7 +73,7 @@ struct ChatMessage {
 struct ToolDefinition {
   std::string name;
   std::optional<std::string> description;
-  base::DictValue parameters;  // JSON Schema object
+  base::DictValue parameters;  ///< JSON Schema object
   std::optional<bool> strict;
 
   ToolDefinition Clone() const;
@@ -81,7 +82,7 @@ struct ToolDefinition {
 struct ToolChoice {
   enum class Mode { kAuto, kNone, kRequired, kFunction };
   Mode mode = Mode::kAuto;
-  std::string function_name;  // for kFunction
+  std::string function_name;  ///< for kFunction
 };
 
 struct ChatCompletionRequest {
@@ -100,75 +101,75 @@ struct ChatCompletionRequest {
   std::optional<bool> parallel_tool_calls;
 
   bool stream = false;
-  // Streaming only: sends stream_options.include_usage so the last chunk carries usage.
+  /// Streaming only: sends stream_options.include_usage so the last chunk carries usage.
   bool stream_include_usage = false;
 
-  // Provider-specific fields merged into the request body. A key that the encoder
-  // writes for this request (see ChatCompletionEncoder) is a conflict and makes the
-  // request invalid; extension fields never overwrite typed fields.
+  /// Provider-specific fields merged into the request body. A key that the encoder
+  /// writes for this request (see ChatCompletionEncoder) is a conflict and makes the
+  /// request invalid; extension fields never overwrite typed fields.
   base::DictValue extra_body;
 
   ChatCompletionRequest Clone() const;
 };
 
 enum class FinishReason {
-  kNone,  // absent / null
+  kNone,  ///< absent / null
   kStop,
   kLength,
   kToolCalls,
   kContentFilter,
   kFunctionCall,
-  kUnknown,  // a value this client does not know; see the raw string
+  kUnknown,  ///< a value this client does not know; see the raw string
 };
 
 FinishReason ParseFinishReason(std::string_view raw);
 
-// Missing values stay nullopt; "unknown" is never reported as zero.
+/// Missing values stay nullopt; "unknown" is never reported as zero.
 struct Usage {
   std::optional<int64_t> prompt_tokens;
   std::optional<int64_t> completion_tokens;
   std::optional<int64_t> total_tokens;
-  std::optional<int64_t> cached_tokens;     // prompt_tokens_details.cached_tokens
-  std::optional<int64_t> reasoning_tokens;  // completion_tokens_details.reasoning_tokens
-  std::optional<double> cost;               // provider extension (OpenRouter)
+  std::optional<int64_t> cached_tokens;     ///< prompt_tokens_details.cached_tokens
+  std::optional<int64_t> reasoning_tokens;  ///< completion_tokens_details.reasoning_tokens
+  std::optional<double> cost;               ///< provider extension (OpenRouter)
 };
 
 struct Choice {
   int index = 0;
-  ChatMessage message;  // role assistant
+  ChatMessage message;  ///< role assistant
   FinishReason finish_reason = FinishReason::kNone;
-  std::string finish_reason_raw;  // empty when absent
-  base::DictValue extra;        // unrecognized choice fields
+  std::string finish_reason_raw;  ///< empty when absent
+  base::DictValue extra;        ///< unrecognized choice fields
 };
 
 struct ChatCompletion {
   std::string id;
   std::string model;
-  std::optional<int64_t> created;  // seconds since the Unix epoch
+  std::optional<int64_t> created;  ///< seconds since the Unix epoch
   std::optional<std::string> system_fingerprint;
   std::optional<std::string> service_tier;
   std::vector<Choice> choices;
   std::optional<Usage> usage;
-  base::DictValue extra;  // unrecognized top-level fields (provider metadata)
+  base::DictValue extra;  ///< unrecognized top-level fields (provider metadata)
 
   const Choice* FirstChoice() const {
     return choices.empty() ? nullptr : &choices.front();
   }
 };
 
-// One incremental update delivered to a streaming consumer.
+/// One incremental update delivered to a streaming consumer.
 struct ToolCallFragment {
-  int index = 0;           // position of the call within its choice
-  std::string id;          // usually only in the first fragment
-  std::string name;        // usually only in the first fragment
-  std::string arguments;   // appended to the call's argument string
+  int index = 0;           ///< position of the call within its choice
+  std::string id;          ///< usually only in the first fragment
+  std::string name;        ///< usually only in the first fragment
+  std::string arguments;   ///< appended to the call's argument string
 };
 
 struct ChatCompletionDelta {
-  int choice_index = 0;  // -1 for chunks without a choice (usage-only chunks)
+  int choice_index = 0;  ///< -1 for chunks without a choice (usage-only chunks)
   std::optional<Role> role;
-  std::string content;            // visible assistant text
-  std::string reasoning_content;  // reasoning text; never mixed into |content|
+  std::string content;            ///< visible assistant text
+  std::string reasoning_content;  ///< reasoning text; never mixed into |content|
   std::string refusal;
   std::vector<ToolCallFragment> tool_calls;
   FinishReason finish_reason = FinishReason::kNone;

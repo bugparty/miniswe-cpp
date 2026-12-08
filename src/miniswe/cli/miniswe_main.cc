@@ -1,9 +1,10 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// miniswe: the coding agent. A minimal command line around InteractiveAgent.
-//
-// Commands run on this machine with your permissions. This is not a sandbox.
+
+/// @file
+/// miniswe: the coding agent. A minimal command line around InteractiveAgent.
+///
+/// Commands run on this machine with your permissions. This is not a sandbox.
 
 #include <fcntl.h>
 #include <signal.h>
@@ -79,7 +80,7 @@ void Print(const std::string& text) {
   std::fflush(stdout);
 }
 
-// Colors for standard output; plain when it is not a terminal.
+/// Colors for standard output; plain when it is not a terminal.
 miniswe::terminal::Style OutputStyle() {
   return miniswe::terminal::Style(miniswe::terminal::UseColor(
       isatty(STDOUT_FILENO), std::getenv("NO_COLOR"), std::getenv("TERM")));
@@ -89,8 +90,8 @@ void Show(const miniswe::agent::Display& display) {
   Print(miniswe::cli::View(display, OutputStyle(), miniswe::terminal::Width(STDOUT_FILENO)));
 }
 
-// The terminal as we found it. Restored after every line and again before exit, because
-// a run can be cancelled while the reader is still waiting.
+/// The terminal as we found it. Restored after every line and again before exit, because
+/// a run can be cancelled while the reader is still waiting.
 termios g_terminal;
 bool g_have_terminal = false;
 
@@ -99,13 +100,13 @@ void RestoreTerminal() {
 }
 
 struct Prompt {
-  bool edit = false;  // use LineEditor; otherwise the input is not a terminal
+  bool edit = false;  ///< use LineEditor; otherwise the input is not a terminal
   int column = 0;
   int width = 80;
 };
 
-// Shows |text| and prepares the terminal. Type-ahead is dropped as the mode changes, so
-// a stray Enter cannot approve a question that was not on screen yet.
+/// Shows |text| and prepares the terminal. Type-ahead is dropped as the mode changes, so
+/// a stray Enter cannot approve a question that was not on screen yet.
 Prompt ShowPrompt(const std::string& text, bool signals) {
   Prompt prompt;
   if (g_have_terminal && isatty(STDOUT_FILENO)) {
@@ -126,8 +127,8 @@ Prompt ShowPrompt(const std::string& text, bool signals) {
   return prompt;
 }
 
-// Runs on a ThreadPool thread. Reads byte by byte so piped input is not over-consumed.
-// nullopt (end of input) is never an implicit "yes".
+/// Runs on a ThreadPool thread. Reads byte by byte so piped input is not over-consumed.
+/// nullopt (end of input) is never an implicit "yes".
 std::optional<std::string> BlockingReadLine(Prompt prompt) {
   miniswe::cli::LineEditor editor(prompt.column, prompt.width);
   std::string line;
@@ -166,13 +167,13 @@ void Ask(const std::string& text, agent::UserIO::Answer answer) {
       base::BindOnce(&BlockingReadLine, prompt), std::move(answer));
 }
 
-// Values from .env files. Kept here, not exported, so commands never inherit them.
+/// Values from .env files. Kept here, not exported, so commands never inherit them.
 std::map<std::string, std::string>& DotenvValues() {
   static std::map<std::string, std::string> values;
   return values;
 }
 
-// The process environment wins over the files.
+/// The process environment wins over the files.
 std::string EnvOr(const char* name, const std::string& fallback) {
   if (const char* value = std::getenv(name)) return value;
   const auto it = DotenvValues().find(name);

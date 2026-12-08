@@ -1,7 +1,8 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
-//
-// Request encoder, response decoder, stream accumulator and client configuration.
+
+/// @file
+/// Request encoder, response decoder, stream accumulator and client configuration.
 
 #include <string>
 #include <vector>
@@ -330,7 +331,7 @@ struct StreamRun {
   bool finished = false;
 };
 
-// Feeds |sse| to the decoder and accumulator in pieces of |chunk| bytes.
+/// Feeds |sse| to the decoder and accumulator in pieces of |chunk| bytes.
 StreamRun RunStream(const std::string& sse, size_t chunk) {
   StreamRun run;
   SseDecoder decoder;
