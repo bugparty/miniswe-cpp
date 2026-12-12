@@ -118,6 +118,7 @@ target_link_libraries(template_renderer PRIVATE foundation::foundation)
 
 # The agent: a port of mini-swe-agent on top of the client and the environment.
 add_library(agent STATIC
+  src/miniswe/agent/chat_history.cc
   src/miniswe/agent/default_agent.cc
   src/miniswe/agent/interactive_agent.cc
   src/miniswe/agent/toolcall.cc)
