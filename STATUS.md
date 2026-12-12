@@ -2,6 +2,8 @@
 
 Current milestone: M3 implemented, in review; M2 in review. Build: Release and Debug build and pass on the host below. CI (`.github/workflows/ci.yml`) builds and tests Release, Debug, ASan and UBSan on Ubuntu 24.04.
 
+**The pi harness** (`miniswe --harness=pi`, [docs/pi.md](docs/pi.md)): implemented on 2026-12-12, in review.
+
 **Known blockers:** none.
 
 **Technical debt:** no `LICENSE`; own minimal test harness instead of GoogleTest; sanitizer builds need extra configure flags and do not instrument the Foundation; mock-server tests compile `net/server` out of the source snapshot; per-command latency about 0.15 ms above Python, cause unknown.
@@ -14,6 +16,22 @@ Current milestone: M3 implemented, in review; M2 in review. Build: Release and D
 | M1 | complete | Tests re-run (38 unit, 30 integration). Live runs: OpenRouter only |
 | M2 | - | Gate covered by the tests and measurements below |
 | M3 | - | Gate covered with a mock model; one small live run |
+
+## The pi harness, 2026-12-12
+
+Same host as below. All eight test programs passed in Release, Debug (DCHECKs), ASan with leak detection and UBSan:
+
+| Program | Cases |
+| --- | --- |
+| `pi_unittests` | 17 |
+| `pi_integration_tests` (tools, agent loop, session) | 44 |
+| the six earlier programs | 17, 20, 19, 43, 38, 31 |
+
+Sanitizers do not instrument the prebuilt Foundation. `pi_integration_tests` also passed 24 runs, eight at once, in Release and in ASan. The `miniswe --harness=pi` program was driven by a script through a pseudo-terminal against a local scripted model: context file, streamed reply, read, approval of bash and edit, rejection, `/y`, Ctrl+C during a command and return to the prompt, a second message, quitting, trajectory. That script is not part of the repository.
+
+Not verified: **any run with a live model**, providers' handling of streamed tool calls with these four tools, long conversations up to a context limit, the limit prompts on a real terminal, CI, coverage.
+
+The environment gained `CommandRequest::stream_only`; `DefaultAgent`'s history helpers moved to `agent/chat_history` without a change in behaviour.
 
 ## Milestone 3, 2026-12-06
 

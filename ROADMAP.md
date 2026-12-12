@@ -42,6 +42,8 @@ The model can inspect files, search source code, edit files, compile projects, r
 
 Do not introduce specialized tools unless empirical evaluation demonstrates a meaningful benefit.
 
+Exception, authorized by the owner on 2026-12-12: the optional pi harness (`--harness=pi`, [docs/pi.md](docs/pi.md)) offers `read`, `edit` and `write` beside `bash`. The default harness stays Bash only.
+
 ### Chromium First
 
 Prefer the existing Chromium Foundation for:
@@ -823,7 +825,7 @@ Potential support for:
 - External APIs
 - Browser interaction
 
-Require evidence of practical benefit before expanding beyond Bash.
+Require evidence of practical benefit before expanding beyond Bash (the pi harness is the authorized exception, see section 2).
 
 ## 17. Repository Organization
 

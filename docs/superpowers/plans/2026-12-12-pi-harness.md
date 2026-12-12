@@ -1,6 +1,6 @@
 # pi Harness Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** `miniswe --harness=pi`: a C++ port of pi's agent loop with its read, bash, edit and write tools.
 
@@ -37,9 +37,9 @@
 - `base::FilePath ResolveToCwd(const std::string& path, const base::FilePath& cwd, const std::string& home)`
 - `class OutputAccumulator { void Append(std::string_view); Snapshot Finish() const; bool truncated() const; }` keeping at most 4 times the byte limit
 
-- [ ] Write tests: upstream's truncation cases, every fuzzy, CRLF, BOM and seam case of `tools.test.ts` (3000 random mixed line endings included), invalid UTF-8 kept by an edit, fullwidth punctuation.
-- [ ] Run `pi_unittests`: does not build.
-- [ ] Implement; tests pass; commit.
+- [x] Write tests: upstream's truncation cases, every fuzzy, CRLF, BOM and seam case of `tools.test.ts` (3000 random mixed line endings included), invalid UTF-8 kept by an edit, fullwidth punctuation.
+- [x] Run `pi_unittests`: does not build.
+- [x] Implement; tests pass; commit.
 
 ### Task 2: Tools
 
@@ -51,8 +51,8 @@
 - `base::expected<base::DictValue, std::string> ValidateArguments(const openai::ToolDefinition&, const std::string& json, Tool*)` with upstream's coercions (`"42"` to a number, null for an optional, one value for an array)
 - `std::vector<std::unique_ptr<Tool>> CreateCodingTools(environment::Environment*, environment::CommandRequest)`
 
-- [ ] Write tests: read (range, continuation notices, offset past the end, image, missing, FIFO, invalid UTF-8), write (parent directories, result), edit (several, failure leaves the file alone, ENOENT, EACCES, legacy arguments), bash (exit code, timeout, stderr, truncation with a full-output file of mode 0600, cancel, missing directory, bounded saved output).
-- [ ] Run: fail. Implement; pass; commit.
+- [x] Write tests: read (range, continuation notices, offset past the end, image, missing, FIFO, invalid UTF-8), write (parent directories, result), edit (several, failure leaves the file alone, ENOENT, EACCES, legacy arguments), bash (exit code, timeout, stderr, truncation with a full-output file of mode 0600, cancel, missing directory, bounded saved output).
+- [x] Run: fail. Implement; pass; commit.
 
 ### Task 3: Agent
 
@@ -62,9 +62,9 @@
 - `pi::Agent(client, model, tools, AgentConfig, ApproveCallback, EventCallback)`; `Prompt(text, done)`, `Continue(done)`, `Steer(text)`, `FollowUp(text)`, `Abort()`, `SetLimits(steps, cost)`
 - `std::string BuildSystemPrompt(tools, context_files, cwd)`, `ContextFiles LoadContextFiles(cwd, global_directory)`
 
-- [ ] Move the shared helpers; the existing agent tests pass unchanged; commit.
-- [ ] Write tests: tool round trip, results in call order with parallel execution, one failed call beside good ones, unknown tool, invalid arguments, truncated reply runs nothing, steering after a batch, follow-up before the end, one queued message at a time, abort in a request, in a tool, in an approval, rejection text, no approval callback blocks, more than 16 calls, retries and no retry on 401, limits, destruction while running, partial replies not sent back, prompt sections and context file order.
-- [ ] Run: fail. Implement; pass; commit.
+- [x] Move the shared helpers; the existing agent tests pass unchanged; commit.
+- [x] Write tests: tool round trip, results in call order with parallel execution, one failed call beside good ones, unknown tool, invalid arguments, truncated reply runs nothing, steering after a batch, follow-up before the end, one queued message at a time, abort in a request, in a tool, in an approval, rejection text, no approval callback blocks, more than 16 calls, retries and no retry on 401, limits, destruction while running, partial replies not sent back, prompt sections and context file order.
+- [x] Run: fail. Implement; pass; commit.
 
 ### Task 4: Session and command line
 
@@ -72,12 +72,12 @@
 
 **Interfaces, produces:** `pi::Session(client, environment, model, command, AgentConfig, SessionOptions, agent::UserIO)`; `Run(task, done)`, `Interrupt()`, `Cancel()`.
 
-- [ ] Write tests: Enter runs, text rejects, `/y` stops asking, end of input never approves and ends the run, yolo does not ask, `read` inside, outside and through a link, next message keeps the history, Ctrl+C returns to the prompt, raising limits, control characters made visible.
-- [ ] Run: fail. Implement; pass.
-- [ ] Drive the real program in a pseudo-terminal against a local scripted model; commit.
+- [x] Write tests: Enter runs, text rejects, `/y` stops asking, end of input never approves and ends the run, yolo does not ask, `read` inside, outside and through a link, next message keeps the history, Ctrl+C returns to the prompt, raising limits, control characters made visible.
+- [x] Run: fail. Implement; pass.
+- [x] Drive the real program in a pseudo-terminal against a local scripted model; commit.
 
 ### Task 5: Documents and verification
 
-- [ ] `docs/pi.md`, ADR 0004, `ROADMAP.md`, `PLAN.md`, `STATUS.md`, `README.md`, `docs/architecture.md`, `docs/testing.md`, `THIRD_PARTY_NOTICES.md`.
-- [ ] All tests in Release, Debug, ASan and UBSan; record only what ran.
-- [ ] Review the whole branch diff; commit.
+- [x] `docs/pi.md`, ADR 0004, `ROADMAP.md`, `PLAN.md`, `STATUS.md`, `README.md`, `docs/architecture.md`, `docs/testing.md`, `THIRD_PARTY_NOTICES.md`.
+- [x] All tests in Release, Debug, ASan and UBSan; record only what ran.
+- [x] Review the whole branch diff; commit.

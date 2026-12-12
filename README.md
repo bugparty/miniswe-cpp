@@ -4,6 +4,8 @@
 
 It works with **any OpenAI-compatible Chat Completions API** that supports tool calls: OpenAI, OpenRouter, a local server such as Ollama, and others. It is one self-contained binary; no Python or Node needed. It is a port of [mini-SWE-agent](https://github.com/SWE-agent/mini-swe-agent) 2.4.6 (commit `04d809ceab9df28f9adaed044884180159172930`), which does everything through Bash and has no other tools.
 
+A second way of working is built in: `--harness=pi` is a port of [pi](https://github.com/earendil-works/pi)'s core agent harness, with `read`, `bash`, `edit` and `write` tools and a conversation that goes on after each answer. It asks before acting in the same way. See [the pi harness](docs/pi.md).
+
 [Quick start](#quick-start) · [How the agent works](docs/agent.md) · [Releases](https://github.com/bugparty/miniswe-cpp/releases)
 
 ## 15 ms to start. 23 MB of memory.
@@ -83,9 +85,9 @@ Occasionally useful at configure time: `-DFOUNDATION_VERSION=...`, `-DFOUNDATION
 
 `build/chat_cli` and `build/bash_cli` are only examples for trying a model or a command on their own. They are not the project.
 
-Docs: [how the agent works](docs/agent.md), [client API](docs/api.md), [environment](docs/environment.md), [process management](docs/process-management.md), [testing](docs/testing.md), [architecture](docs/architecture.md), [where things stand](STATUS.md), [what's left](ROADMAP.md).
+Docs: [how the agent works](docs/agent.md), [the pi harness](docs/pi.md), [client API](docs/api.md), [environment](docs/environment.md), [process management](docs/process-management.md), [testing](docs/testing.md), [architecture](docs/architecture.md), [where things stand](STATUS.md), [what's left](ROADMAP.md).
 
-What was tested, and what was not, is in [STATUS.md](STATUS.md). The prompts come from mini-SWE-agent (MIT); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+What was tested, and what was not, is in [STATUS.md](STATUS.md). The prompts come from mini-SWE-agent (MIT) and the pi harness is ported from pi (MIT); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## License
 
