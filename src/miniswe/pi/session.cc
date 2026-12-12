@@ -1,0 +1,376 @@
+// Copyright 2026 MiniSWE++ contributors
+// Use of this source code is governed by a BSD-style license.
+
+#include "miniswe/pi/session.h"
+
+#include <cstdio>
+#include <utility>
+
+#include "base/files/file_util.h"
+#include "base/functional/bind.h"
+#include "base/json/json_reader.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_split.h"
+#include "base/strings/string_util.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/task/thread_pool.h"
+#include "miniswe/agent/toolcall.h"
+#include "miniswe/pi/tools/path_utils.h"
+#include "miniswe/pi/tools/truncate.h"
+
+namespace miniswe::pi {
+namespace {
+
+constexpr size_t kShownHead = 5;
+constexpr size_t kShownTail = 10;
+constexpr size_t kShownLineBytes = 1000;
+
+constexpr char kApprovalPrompt[] =
+    "Run it? Enter = yes, text = reject with a comment, /h = help\n> ";
+
+using agent::SanitizeForTerminal;
+
+/// A long output, shortened for the screen. The model gets all of it.
+std::string Collapse(const std::string& text) {
+  std::vector<std::string> lines =
+      base::SplitString(text, "\n", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
+  if (!lines.empty() && lines.back().empty()) lines.pop_back();
+  auto shorten = [](const std::string& line) {
+    if (line.size() <= kShownLineBytes) return line;
+    return line.substr(0, NextCharacterStart(line, kShownLineBytes)) + " ...";
+  };
+  std::string out;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    if (lines.size() > kShownHead + kShownTail + 1 && i == kShownHead) {
+      const size_t hidden = lines.size() - kShownHead - kShownTail;
+      out += "... (" + base::NumberToString(hidden) + " lines not shown)\n";
+      i = lines.size() - kShownTail;
+    }
+    out += shorten(lines[i]) + "\n";
+  }
+  return out;
+}
+
+/// What a call is about: the command, or the path.
+std::string Subject(const std::string& arguments) {
+  if (const auto dict = base::JSONReader::ReadDict(arguments, base::JSON_PARSE_RFC)) {
+    for (const char* key : {"command", "path"}) {
+      if (const std::string* value = dict->FindString(key)) return *value;
+    }
+  }
+  return arguments;
+}
+
+/// Each line of |text| after |mark|.
+std::string Marked(const std::string& text, const char* mark) {
+  std::string out;
+  for (const std::string& line :
+       base::SplitString(text, "\n", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL))
+    out += mark + SanitizeForTerminal(line) + "\n";
+  return out;
+}
+
+/// Whether |path| is inside |cwd| once links are followed. Blocks.
+bool IsReadInside(base::FilePath path, base::FilePath cwd) {
+  const base::FilePath real = base::MakeAbsoluteFilePath(path);
+  const base::FilePath real_cwd = base::MakeAbsoluteFilePath(cwd);
+  // A missing file cannot be resolved; reading it only reports that it is missing.
+  if (real.empty()) return !base::IsLink(path) && IsWithin(path, cwd);
+  return !real_cwd.empty() && IsWithin(real, real_cwd);
+}
+
+}  // namespace
+
+Session::Session(openai::ChatCompletionClient* client,
+                 environment::Environment* environment,
+                 openai::ChatCompletionRequest model,
+                 environment::CommandRequest command,
+                 AgentConfig config,
+                 SessionOptions options,
+                 const std::vector<ContextFile>& context_files,
+                 const std::string& home,
+                 agent::UserIO io)
+    : options_(options), io_(std::move(io)), cwd_(*command.working_directory), home_(home) {
+  std::vector<std::unique_ptr<Tool>> tools = CreateCodingTools(environment, command, home);
+  config.system_prompt = BuildSystemPrompt(tools, context_files, cwd_);
+  agent_ = std::make_unique<Agent>(
+      client, std::move(model), std::move(tools), std::move(config),
+      base::BindRepeating(&Session::Approve, base::Unretained(this)),
+      base::BindRepeating(&Session::OnEvent, base::Unretained(this)));
+}
+
+Session::~Session() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  weak_factory_.InvalidateWeakPtrs();
+  ask_factory_.InvalidateWeakPtrs();
+  agent_.reset();
+  if (done_) std::move(done_).Run({RunResult::Status::kAborted, ""});
+}
+
+void Session::Run(std::string task, DoneCallback done) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  done_ = std::move(done);
+  agent_->Prompt(std::move(task), RunDone());
+}
+
+void Session::Interrupt() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // At a prompt the reader is still waiting for a line, so there is no way back to it.
+  if (asking_ || !agent_->running()) {
+    Cancel();
+    return;
+  }
+  stopping_ = true;
+  agent_->Abort();
+}
+
+void Session::Cancel() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!done_ || cancelled_) return;
+  cancelled_ = true;
+  stopping_ = true;
+  asking_ = false;
+  ask_factory_.InvalidateWeakPtrs();
+  if (agent_->running()) {
+    agent_->Abort();  // RunDone() finishes
+  } else {
+    Finish({RunResult::Status::kAborted, ""});
+  }
+}
+
+Agent::DoneCallback Session::RunDone() {
+  stopping_ = false;
+  return base::BindOnce(&Session::OnRunDone, weak_factory_.GetWeakPtr());
+}
+
+void Session::Finish(RunResult result) {
+  if (!done_) return;
+  EndLine();
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(std::move(done_), std::move(result)));
+}
+
+void Session::Print(std::string text) {
+  agent::Display display;
+  display.text = std::move(text);
+  io_.print.Run(display);
+}
+
+void Session::EndLine() {
+  if (!line_open_) return;
+  line_open_ = false;
+  Print("\n");
+}
+
+void Session::Ask(const std::string& prompt, Input then) {
+  EndLine();
+  asking_ = true;
+  io_.ask.Run(prompt, base::BindOnce(&Session::OnAnswer, ask_factory_.GetWeakPtr(),
+                                     std::move(then)));
+}
+
+void Session::OnAnswer(Input then, std::optional<std::string> line) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  asking_ = false;
+  if (line) {
+    line = std::string(
+        base::TrimWhitespaceASCII(agent::DecodeOutput(*line), base::TRIM_ALL));
+  }
+  std::move(then).Run(std::move(line));
+}
+
+bool Session::Command(const std::string& line) {
+  if (line == "/h") {
+    Print(std::string("Current mode: ") + (options_.yolo ? "yolo" : "confirm") +
+          "\n/y to switch to yolo mode (run tool calls without asking)"
+          "\n/c to switch to confirm mode (ask before a tool call)"
+          "\nAt the > prompt an empty line quits.\n");
+    return true;
+  }
+  if (line != "/y" && line != "/c") return false;
+  options_.yolo = line == "/y";
+  Print(std::string("Switched to ") + (options_.yolo ? "yolo" : "confirm") + " mode.\n");
+  return true;
+}
+
+void Session::Approve(const Tool& tool, const base::DictValue& arguments,
+                      base::OnceCallback<void(Approval)> reply) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (options_.yolo) {
+    std::move(reply).Run({true, ""});
+    return;
+  }
+  if (tool.name() == "read") {
+    const std::string& path = *arguments.FindString("path");
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
+        base::BindOnce(&IsReadInside, ResolveToCwd(path, cwd_, home_), cwd_),
+        base::BindOnce(&Session::OnReadChecked, weak_factory_.GetWeakPtr(), path,
+                       std::move(reply)));
+    return;
+  }
+  // The command or the path was shown when the call started; this is the rest.
+  if (const base::ListValue* edits = arguments.FindList("edits")) {
+    std::string text;
+    for (const base::Value& edit : *edits) {
+      text += Marked(*edit.GetDict().FindString("oldText"), "- ") +
+              Marked(*edit.GetDict().FindString("newText"), "+ ");
+    }
+    EndLine();
+    Print(std::move(text));
+  } else if (const std::string* content = arguments.FindString("content")) {
+    EndLine();
+    Print(Marked(*content, "+ "));
+  }
+  AskApproval(std::move(reply));
+}
+
+void Session::OnReadChecked(std::string path, base::OnceCallback<void(Approval)> reply,
+                            bool inside) {
+  if (stopping_) return;  // the agent no longer waits for an answer
+  if (inside || options_.yolo) {
+    std::move(reply).Run({true, ""});
+    return;
+  }
+  EndLine();
+  Print(SanitizeForTerminal(path) +
+        " is outside the working directory; reading it sends it to the model provider.\n");
+  AskApproval(std::move(reply));
+}
+
+void Session::AskApproval(base::OnceCallback<void(Approval)> reply) {
+  Ask(kApprovalPrompt, base::BindOnce(&Session::OnApprovalAnswer, base::Unretained(this),
+                                      std::move(reply)));
+}
+
+void Session::OnApprovalAnswer(base::OnceCallback<void(Approval)> reply,
+                               std::optional<std::string> line) {
+  if (!line) {
+    Cancel();  // nobody to answer: never assume consent
+    return;
+  }
+  if (Command(*line)) {
+    if (options_.yolo) std::move(reply).Run({true, ""});
+    else AskApproval(std::move(reply));
+    return;
+  }
+  if (line->empty()) {
+    std::move(reply).Run({true, ""});
+    return;
+  }
+  std::move(reply).Run(
+      {false, "The user rejected this call with the following message: " + *line});
+}
+
+void Session::OnEvent(const Event& event) {
+  switch (event.type) {
+    case Event::Type::kMessageUpdate:
+      if (!event.delta->content.empty()) {
+        if (!line_open_) Print("\n");
+        line_open_ = event.delta->content.back() != '\n';
+        Print(SanitizeForTerminal(event.delta->content));
+      }
+      break;
+    case Event::Type::kMessageEnd:
+      EndLine();
+      break;
+    case Event::Type::kToolExecutionStart: {
+      const std::string subject = Subject(event.arguments);
+      const std::string name = SanitizeForTerminal(event.tool_name);
+      call_labels_[event.tool_call_id] =
+          "[" + name + "] " + SanitizeForTerminal(subject.substr(0, subject.find('\n')));
+      EndLine();
+      agent::Display display;
+      display.kind = agent::Display::Kind::kMessage;
+      display.title = "[" + name + "]";
+      display.text = SanitizeForTerminal(subject);
+      io_.print.Run(display);
+      break;
+    }
+    case Event::Type::kToolExecutionEnd:
+      EndLine();
+      Print((event.is_error ? "failed: " : "done: ") + call_labels_[event.tool_call_id] + "\n" +
+            SanitizeForTerminal(Collapse(event.text)));
+      break;
+    case Event::Type::kRetry: {
+      EndLine();
+      char when[64];
+      std::snprintf(when, sizeof(when), "; retry %d in %g s\n", event.attempt,
+                    event.delay.InSecondsF());
+      Print("The request failed: " + SanitizeForTerminal(event.text) + when);
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+void Session::OnRunDone(RunResult result) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  last_ = result;
+  if (!agent_->save_error().empty()) Print(agent_->save_error() + "\n");
+  if (cancelled_) {
+    Finish(std::move(result));
+    return;
+  }
+  using Status = RunResult::Status;
+  EndLine();
+  if (result.status == Status::kModelError)
+    Print("Model error: " + SanitizeForTerminal(result.error) + "\n");
+  if (result.status == Status::kAborted) Print("\nInterrupted.\n");
+  if (result.status == Status::kLimitsExceeded && options_.prompt_for_new_limits) {
+    AskLimits();
+  } else if (options_.follow_up && result.status != Status::kLimitsExceeded &&
+             result.status != Status::kTimeExceeded) {
+    AskMessage();
+  } else {
+    Finish(std::move(result));
+  }
+}
+
+void Session::AskMessage() {
+  Ask("\n> ", base::BindOnce(&Session::OnMessage, base::Unretained(this)));
+}
+
+void Session::OnMessage(std::optional<std::string> line) {
+  if (!line || line->empty()) {
+    Finish(last_);
+    return;
+  }
+  if (Command(*line)) {
+    AskMessage();
+    return;
+  }
+  agent_->Prompt(std::move(*line), RunDone());
+}
+
+void Session::AskLimits() {
+  char text[200];
+  std::snprintf(text, sizeof(text),
+                "Limits exceeded. Limits: %d steps, $%g.\nCurrent spend: %d steps, $%.2f.\n",
+                agent_->config().step_limit, agent_->config().cost_limit, agent_->n_calls(),
+                agent_->cost());
+  Print(text);
+  Ask("New step limit: ", base::BindOnce(
+      [](Session* self, std::optional<std::string> steps) {
+        int step_limit = 0;
+        if (!steps || !base::StringToInt(*steps, &step_limit)) {
+          self->Finish(self->last_);
+          return;
+        }
+        self->Ask("New cost limit: ", base::BindOnce(
+            [](Session* self, int step_limit, std::optional<std::string> cost) {
+              double cost_limit = 0;
+              if (!cost || !base::StringToDouble(*cost, &cost_limit)) {
+                self->Finish(self->last_);
+                return;
+              }
+              self->agent_->SetLimits(step_limit, cost_limit);
+              self->agent_->Continue(self->RunDone());
+            },
+            base::Unretained(self), step_limit));  // only run while |self| lives
+      },
+      base::Unretained(this)));
+}
+
+}  // namespace miniswe::pi

@@ -1,0 +1,117 @@
+// Copyright 2026 MiniSWE++ contributors
+// Use of this source code is governed by a BSD-style license.
+
+/// @file
+/// A conversation between the user and the pi agent: asks before tools run, shows what
+/// happens and takes the next message. The counterpart of agent::InteractiveAgent.
+
+#ifndef MINISWE_PI_SESSION_H_
+#define MINISWE_PI_SESSION_H_
+
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "base/files/file_path.h"
+#include "base/functional/callback.h"
+#include "base/memory/weak_ptr.h"
+#include "base/sequence_checker.h"
+#include "miniswe/agent/interactive_agent.h"
+#include "miniswe/pi/agent.h"
+#include "miniswe/pi/system_prompt.h"
+
+namespace miniswe::pi {
+
+struct SessionOptions {
+  bool yolo = false;  ///< run tool calls without asking
+  /// Ask for the next message when the agent stops.
+  bool follow_up = true;
+  /// Whether the user may be asked for new limits when they are exceeded.
+  bool prompt_for_new_limits = false;
+};
+
+/// Lives on one sequence, with the client and the environment, which must outlive it.
+///
+/// Without asking, only `read` of a file inside the working directory runs. That check is
+/// a courtesy, not a sandbox.
+class Session {
+ public:
+  using DoneCallback = base::OnceCallback<void(RunResult)>;
+
+  /// |command| supplies the working directory, which must be set, and bash's settings.
+  /// |config|'s system prompt is replaced by one built from the tools and
+  /// |context_files|. |home| is what "~" means to the tools.
+  Session(openai::ChatCompletionClient* client,
+          environment::Environment* environment,
+          openai::ChatCompletionRequest model,
+          environment::CommandRequest command,
+          AgentConfig config,
+          SessionOptions options,
+          const std::vector<ContextFile>& context_files,
+          const std::string& home,
+          agent::UserIO io);
+  /// A conversation still running ends here, with kAborted.
+  ~Session();
+  Session(const Session&) = delete;
+  Session& operator=(const Session&) = delete;
+
+  /// Runs |task| and, with follow_up, the messages that the user types afterwards. Call
+  /// once. |done| runs once, asynchronously, with the outcome of the last run.
+  void Run(std::string task, DoneCallback done);
+  /// Ctrl+C: stops the running agent and returns to the prompt; at a prompt, quits.
+  void Interrupt();
+  /// Ends the conversation.
+  void Cancel();
+
+  const Agent& agent() const { return *agent_; }
+  bool yolo() const { return options_.yolo; }
+
+ private:
+  using Input = base::OnceCallback<void(std::optional<std::string>)>;
+
+  void Ask(const std::string& prompt, Input then);
+  void OnAnswer(Input then, std::optional<std::string> line);
+  /// Handles /h, /y and /c. Returns true if |line| was one of them.
+  bool Command(const std::string& line);
+  void Print(std::string text);
+  /// Ends the line that streamed text may have left open.
+  void EndLine();
+
+  void Approve(const Tool& tool, const base::DictValue& arguments,
+               base::OnceCallback<void(Approval)> reply);
+  void OnReadChecked(std::string path, base::OnceCallback<void(Approval)> reply, bool inside);
+  void AskApproval(base::OnceCallback<void(Approval)> reply);
+  void OnApprovalAnswer(base::OnceCallback<void(Approval)> reply,
+                        std::optional<std::string> line);
+  void OnEvent(const Event& event);
+
+  Agent::DoneCallback RunDone();
+  void OnRunDone(RunResult result);
+  void AskMessage();
+  void OnMessage(std::optional<std::string> line);
+  void AskLimits();
+  void Finish(RunResult result);
+
+  SessionOptions options_;
+  const agent::UserIO io_;
+  const base::FilePath cwd_;
+  const std::string home_;
+  std::unique_ptr<Agent> agent_;
+  DoneCallback done_;
+  RunResult last_;
+  bool stopping_ = false;  ///< the run was interrupted; nothing more is asked in it
+  bool cancelled_ = false;
+  bool asking_ = false;
+  bool line_open_ = false;
+  std::map<std::string, std::string> call_labels_;  ///< by call id
+
+  SEQUENCE_CHECKER(sequence_checker_);
+  base::WeakPtrFactory<Session> ask_factory_{this};  ///< answers to pending prompts
+  base::WeakPtrFactory<Session> weak_factory_{this};
+};
+
+}  // namespace miniswe::pi
+
+#endif  // MINISWE_PI_SESSION_H_
