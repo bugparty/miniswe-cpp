@@ -238,6 +238,17 @@ MINISWE_TEST(Tools_EditFile) {
   EXPECT_TRUE(Has(none.text, "edits must contain at least one replacement"));
 }
 
+MINISWE_TEST(Tools_EditKeepsBytesThatAreNotUtf8) {
+  Tools t;
+  t.Put("latin.txt", "caf\xE9 one\r\ntwo \xFF\r\n");
+  EXPECT_FALSE(t.Edit("latin.txt", "one", "1").is_error);
+  EXPECT_EQ(t.Content("latin.txt"), std::string("caf\xE9 1\r\ntwo \xFF\r\n"));
+  // Also when the text is only found loosely.
+  t.Put("quotes.txt", "keep \xE9\nsay \xE2\x80\x9Chi\xE2\x80\x9D\n");
+  EXPECT_FALSE(t.Edit("quotes.txt", "say \"hi\"", "say bye").is_error);
+  EXPECT_EQ(t.Content("quotes.txt"), std::string("keep \xE9\nsay bye\n"));
+}
+
 MINISWE_TEST(Tools_EditsOfOneFileRunInOrder) {
   Tools t;
   t.Put("n.txt", "0");
