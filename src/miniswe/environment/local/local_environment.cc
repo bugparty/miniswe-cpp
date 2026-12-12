@@ -135,8 +135,9 @@ std::optional<std::string> ResolveRequest(const CommandRequest& request,
   resolved->command = request.command;
   resolved->working_directory = dir;
   resolved->timeout = timeout;
-  resolved->max_stdout_bytes = out;
-  resolved->max_stderr_bytes = err;
+  resolved->max_stdout_bytes = request.stream_only ? 0 : out;
+  resolved->stream_only = request.stream_only;
+  resolved->max_stderr_bytes = request.stream_only ? 0 : err;
   resolved->termination_grace = grace;
   return std::nullopt;
 }
@@ -504,7 +505,8 @@ class LocalEnvironment::Execution {
   void OnData(int index, std::string_view data, bool deliver) {
     Stream& s = streams_[index];
     if (!s.first_byte) s.first_byte = base::TimeTicks::Now();
-    const std::string_view kept = s.collector->Append(data);
+    const std::string_view captured = s.collector->Append(data);
+    const std::string_view kept = request_.stream_only ? data : captured;
     if (deliver && !kept.empty() && on_output_) {
       OutputChunk chunk;
       chunk.stream = index == 0 ? OutputStream::kStdout : OutputStream::kStderr;
@@ -549,8 +551,8 @@ class LocalEnvironment::Execution {
     result.termination_signal = termination_signal_;
     result.stdout_bytes_received = streams_[0].collector->total_bytes();
     result.stderr_bytes_received = streams_[1].collector->total_bytes();
-    result.stdout_truncated = streams_[0].collector->truncated();
-    result.stderr_truncated = streams_[1].collector->truncated();
+    result.stdout_truncated = !request_.stream_only && streams_[0].collector->truncated();
+    result.stderr_truncated = !request_.stream_only && streams_[1].collector->truncated();
     result.stdout_data = streams_[0].collector->TakeData();
     result.stderr_data = streams_[1].collector->TakeData();
     result.output_drain_incomplete = output_drain_incomplete_;

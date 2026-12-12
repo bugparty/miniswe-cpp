@@ -62,6 +62,7 @@ struct ResolvedRequest {
   base::TimeDelta timeout;  ///< zero = none
   size_t max_stdout_bytes = 0;
   size_t max_stderr_bytes = 0;
+  bool stream_only = false;
   base::TimeDelta termination_grace;
 };
 

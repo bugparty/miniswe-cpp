@@ -126,7 +126,10 @@ target_link_libraries(agent PUBLIC chat_completion_client environment
 
 # A port of pi's agent harness, beside the one above.
 add_library(pi STATIC
+  src/miniswe/pi/tool.cc
+  src/miniswe/pi/tools/bash_tool.cc
   src/miniswe/pi/tools/edit_diff.cc
+  src/miniswe/pi/tools/file_tools.cc
   src/miniswe/pi/tools/output_accumulator.cc
   src/miniswe/pi/tools/path_utils.cc
   src/miniswe/pi/tools/truncate.cc)
@@ -224,4 +227,10 @@ if(MINISWE_INTEGRATION_TESTS)
   target_link_libraries(agent_integration_tests
     PRIVATE agent local_environment test_http_server)
   add_test(NAME agent_integration_tests COMMAND agent_integration_tests)
+
+  add_executable(pi_integration_tests
+    tests/integration/pi_tools_test.cc
+    tests/integration/environment_integration_main.cc)
+  target_link_libraries(pi_integration_tests PRIVATE pi local_environment test_http_server)
+  add_test(NAME pi_integration_tests COMMAND pi_integration_tests)
 endif()
