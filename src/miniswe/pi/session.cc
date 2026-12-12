@@ -51,12 +51,12 @@ std::string Collapse(const std::string& text) {
   return out;
 }
 
-/// What a call is about: the command, or the path.
-std::string Subject(const std::string& arguments) {
+/// What a call is about: bash's command, or the path. Chosen by the tool: an extra
+/// argument must not be able to stand in for what the call acts on.
+std::string Subject(const std::string& tool, const std::string& arguments) {
   if (const auto dict = base::JSONReader::ReadDict(arguments, base::JSON_PARSE_RFC)) {
-    for (const char* key : {"command", "path"}) {
-      if (const std::string* value = dict->FindString(key)) return *value;
-    }
+    if (const std::string* value = dict->FindString(tool == "bash" ? "command" : "path"))
+      return *value;
   }
   return arguments;
 }
@@ -120,7 +120,6 @@ void Session::Interrupt() {
     Cancel();
     return;
   }
-  stopping_ = true;
   agent_->Abort();
 }
 
@@ -128,7 +127,6 @@ void Session::Cancel() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!done_ || cancelled_) return;
   cancelled_ = true;
-  stopping_ = true;
   asking_ = false;
   ask_factory_.InvalidateWeakPtrs();
   if (agent_->running()) {
@@ -139,7 +137,6 @@ void Session::Cancel() {
 }
 
 Agent::DoneCallback Session::RunDone() {
-  stopping_ = false;
   return base::BindOnce(&Session::OnRunDone, weak_factory_.GetWeakPtr());
 }
 
@@ -209,8 +206,15 @@ void Session::Approve(const Tool& tool, const base::DictValue& arguments,
                        std::move(reply)));
     return;
   }
-  // The command or the path was shown when the call started; this is the rest.
-  if (const base::ListValue* edits = arguments.FindList("edits")) {
+  // The call was shown when it started. For a file, repeat the path as it will be used
+  // and show what goes into it.
+  const std::string* path = arguments.FindString("path");
+  if (path && tool.name() != "bash") {
+    EndLine();
+    Print("path: " + SanitizeForTerminal(*path) + "\n");
+  }
+  if (const base::ListValue* edits = arguments.FindList("edits");
+      edits && tool.name() == "edit") {
     std::string text;
     for (const base::Value& edit : *edits) {
       text += Marked(*edit.GetDict().FindString("oldText"), "- ") +
@@ -218,7 +222,8 @@ void Session::Approve(const Tool& tool, const base::DictValue& arguments,
     }
     EndLine();
     Print(std::move(text));
-  } else if (const std::string* content = arguments.FindString("content")) {
+  } else if (const std::string* content = arguments.FindString("content");
+             content && tool.name() == "write") {
     EndLine();
     Print(Marked(*content, "+ "));
   }
@@ -227,7 +232,7 @@ void Session::Approve(const Tool& tool, const base::DictValue& arguments,
 
 void Session::OnReadChecked(std::string path, base::OnceCallback<void(Approval)> reply,
                             bool inside) {
-  if (stopping_) return;  // the agent no longer waits for an answer
+  if (reply.IsCancelled()) return;  // the run was interrupted meanwhile
   if (inside || options_.yolo) {
     std::move(reply).Run({true, ""});
     return;
@@ -275,7 +280,7 @@ void Session::OnEvent(const Event& event) {
       EndLine();
       break;
     case Event::Type::kToolExecutionStart: {
-      const std::string subject = Subject(event.arguments);
+      const std::string subject = Subject(event.tool_name, event.arguments);
       const std::string name = SanitizeForTerminal(event.tool_name);
       call_labels_[event.tool_call_id] =
           "[" + name + "] " + SanitizeForTerminal(subject.substr(0, subject.find('\n')));

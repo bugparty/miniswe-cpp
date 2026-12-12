@@ -444,6 +444,7 @@ void Agent::OnResult(size_t index, ToolResult result) {
 }
 
 void Agent::FinishCall(size_t index, ToolResult result) {
+  result.text = ToValidUtf8(result.text);  // it goes into a request
   Event event;
   event.type = Event::Type::kToolExecutionEnd;
   event.tool_call_id = calls_[index].id;

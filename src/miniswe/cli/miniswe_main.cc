@@ -220,13 +220,15 @@ void PrintSummary(const std::string& status, int calls, bool cost_reported, doub
 int RunPi(miniswe::pi::Session& session, const std::string& task, std::string* save_error) {
   using Status = miniswe::pi::RunResult::Status;
   int exit_code = 1;
+  Status status = Status::kAborted;
   base::RunLoop run_loop;
   auto controller = WatchSignals(
       base::BindRepeating(&miniswe::pi::Session::Interrupt, base::Unretained(&session)),
       base::BindRepeating(&miniswe::pi::Session::Cancel, base::Unretained(&session)));
   session.Run(task, base::BindOnce(
-                        [](int* exit_code, base::OnceClosure quit,
+                        [](int* exit_code, Status* status, base::OnceClosure quit,
                            miniswe::pi::RunResult result) {
+                          *status = result.status;
                           *exit_code = result.status == Status::kStopped ? 0
                                        : result.status == Status::kLimitsExceeded ||
                                                result.status == Status::kTimeExceeded ? 3
@@ -234,14 +236,11 @@ int RunPi(miniswe::pi::Session& session, const std::string& task, std::string* s
                                        : 130;
                           std::move(quit).Run();
                         },
-                        &exit_code, run_loop.QuitClosure()));
+                        &exit_code, &status, run_loop.QuitClosure()));
   run_loop.Run();
   const miniswe::pi::Agent& agent = session.agent();
-  PrintSummary(exit_code == 0   ? "Stopped"
-               : exit_code == 3 ? "LimitsExceeded"
-               : exit_code == 5 ? "ModelError"
-                                : "Aborted",
-               agent.n_calls(), agent.cost_reported(), agent.cost());
+  PrintSummary(miniswe::pi::StatusName(status), agent.n_calls(), agent.cost_reported(),
+               agent.cost());
   *save_error = agent.save_error();
   if (!save_error->empty()) std::fprintf(stderr, "miniswe: %s\n", save_error->c_str());
   return exit_code;

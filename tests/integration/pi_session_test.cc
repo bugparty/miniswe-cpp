@@ -223,6 +223,17 @@ MINISWE_TEST(Session_EditsAreShownBeforeTheQuestion) {
   EXPECT_EQ(content, std::string("new line\n"));
 }
 
+MINISWE_TEST(Session_AnExtraCommandArgumentCannotHideTheFile) {
+  Fixture f;
+  f.model.script = {
+      Calls({{"write", R"({"command":"ls","path":"real.txt","content":"data"})"}}), Text("done")};
+  f.answers = {"no"};
+  ASSERT_TRUE(f.Run());
+  EXPECT_TRUE(Has(f.screen, "[write]real.txt"));
+  EXPECT_TRUE(Has(f.screen, "path: real.txt\n+ data\n"));
+  EXPECT_FALSE(f.Exists("real.txt"));
+}
+
 MINISWE_TEST(Session_NextMessageContinuesTheConversation) {
   Fixture f;
   f.options.follow_up = true;

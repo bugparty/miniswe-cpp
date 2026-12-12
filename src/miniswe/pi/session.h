@@ -101,7 +101,6 @@ class Session {
   std::unique_ptr<Agent> agent_;
   DoneCallback done_;
   RunResult last_;
-  bool stopping_ = false;  ///< the run was interrupted; nothing more is asked in it
   bool cancelled_ = false;
   bool asking_ = false;
   bool line_open_ = false;
