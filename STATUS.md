@@ -33,7 +33,17 @@ With compaction: `pi_integration_tests` passed 24 runs, eight at once, in Releas
 
 The token estimate was compared with seven tokenizers on 125 samples (median error 11%; more than 25% too low in 4%) with a Python prototype. The C++ version counts the same as the prototype within 1.5% on files of this repository and on texts in 12 languages, except Hindi (33% lower) and Thai (15% lower), where it does not split words at combining marks; against the tokenizers that is no worse.
 
-Not verified: **any run with a live model**, providers' handling of streamed tool calls with these four tools, the quality of the summaries, providers' real overflow errors (their texts are taken from pi), the limit prompts on a real terminal, CI, coverage.
+Live, 2026-12-13, free models on OpenRouter, `--yolo` inside a bubblewrap sandbox on a copy of this repository:
+
+| Model | Window given | What happened |
+| --- | --- | --- |
+| `nvidia/nemotron-3-ultra-550b-a55b:free` | 40000 | automatic compaction, about 26445 -> 15999 tokens; wrote and edited a small script |
+| `meta/muse-ember-1.1:free` | 128000 | `/compact` with a focus, 35052 -> 14660; found and fixed a one-line bug |
+| `recursive/flint-v1.1:free` | 1000000 (really 262144) | refused as too large, compacted 332507 -> 102489, sent again, finished with the right answer |
+
+After each compaction the model still knew two rules from the first message and the files read. The next request had, by the provider's count, 15350, 12836 and 104991 tokens. One summary named functions that do not exist: as in pi, the summarizer sees only the first 2000 characters of a tool result. The runs found one bug, fixed since: an extra blank line when a streamed piece ended with a newline. The fix and its test (74 integration tests now) were run in Release only.
+
+Not verified: long realistic tasks, overflow errors of providers other than OpenRouter (their texts are taken from pi), the limit prompts on a real terminal, CI, coverage.
 
 The environment gained `CommandRequest::stream_only`; `DefaultAgent`'s history helpers moved to `agent/chat_history` without a change in behaviour.
 

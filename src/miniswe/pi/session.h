@@ -106,7 +106,8 @@ class Session {
   bool asking_ = false;
   bool compacting_ = false;         ///< a /compact is running
   bool compact_interrupted_ = false;  ///< and Ctrl+C was pressed meanwhile
-  bool line_open_ = false;
+  bool reply_open_ = false;  ///< text of the current reply was shown
+  bool line_open_ = false;   ///< and it did not end with a newline
   std::map<std::string, std::string> call_labels_;  ///< by call id
 
   SEQUENCE_CHECKER(sequence_checker_);

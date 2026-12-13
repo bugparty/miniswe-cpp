@@ -174,6 +174,14 @@ MINISWE_TEST(Session_EnterRunsAndTextRejects) {
   EXPECT_TRUE(Has(f.screen, "all done"));
 }
 
+MINISWE_TEST(Session_StreamedLinesAreShownAsSent) {
+  Fixture f;
+  f.model.script = {
+      {.text = "one\n", .finish = "stop", .more_text = {"two\n", "\n", "three", " four\n"}}};
+  ASSERT_TRUE(f.Run());
+  EXPECT_EQ(f.screen, std::string("\none\ntwo\n\nthree four\n"));
+}
+
 MINISWE_TEST(Session_EndOfInputNeverApproves) {
   Fixture f;
   f.options.follow_up = true;

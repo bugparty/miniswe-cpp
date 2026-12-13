@@ -155,6 +155,7 @@ void Session::Print(std::string text) {
 }
 
 void Session::EndLine() {
+  reply_open_ = false;
   if (!line_open_) return;
   line_open_ = false;
   Print("\n");
@@ -273,7 +274,7 @@ void Session::OnEvent(const Event& event) {
   switch (event.type) {
     case Event::Type::kMessageUpdate:
       if (!event.delta->content.empty()) {
-        if (!line_open_) Print("\n");
+        if (!std::exchange(reply_open_, true)) Print("\n");
         line_open_ = event.delta->content.back() != '\n';
         Print(SanitizeForTerminal(event.delta->content));
       }

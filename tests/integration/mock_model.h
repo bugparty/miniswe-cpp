@@ -31,6 +31,7 @@ struct Reply {
   std::optional<double> cost;
   std::string error;         ///< the message of an error status; default "scripted error"
   std::string stream_error;  ///< an error object after the text, inside the stream
+  std::vector<std::string> more_text;  ///< sent after |text|, each in its own chunk
 };
 
 inline Reply Text(const std::string& text) {
@@ -64,6 +65,8 @@ struct MockModel {
     base::DictValue delta = base::DictValue().Set("role", "assistant");
     if (!reply.text.empty()) delta.Set("content", reply.text);
     Chunk(connection, std::move(delta), "");
+    for (const std::string& text : reply.more_text)
+      Chunk(connection, base::DictValue().Set("content", text), "");
     if (reply.hang) return;
     if (!reply.stream_error.empty()) {
       server.SendChunk(connection,
