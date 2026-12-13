@@ -1,5 +1,7 @@
 # MiniSWE++ — Master Product and Engineering Roadmap
 
+This roadmap is for the original MiniSWE++ agent, the mini-SWE-agent port (`--harness=mini`). The pi harness (`--harness=pi`) follows pi instead; see [docs/pi.md](docs/pi.md).
+
 ## 1. Product Vision
 
 MiniSWE++ is a lightweight, native C++ implementation of mini-SWE-agent, powered by a reusable Chromium-based infrastructure layer.

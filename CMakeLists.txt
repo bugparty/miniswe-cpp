@@ -128,6 +128,7 @@ target_link_libraries(agent PUBLIC chat_completion_client environment
 # A port of pi's agent harness, beside the one above.
 add_library(pi STATIC
   src/miniswe/pi/agent.cc
+  src/miniswe/pi/compaction.cc
   src/miniswe/pi/session.cc
   src/miniswe/pi/system_prompt.cc
   src/miniswe/pi/tool.cc
