@@ -91,6 +91,7 @@ class Session {
   void OnRunDone(RunResult result);
   void AskMessage();
   void OnMessage(std::optional<std::string> line);
+  void OnCompactDone();
   void AskLimits();
   void Finish(RunResult result);
 
@@ -103,6 +104,8 @@ class Session {
   RunResult last_;
   bool cancelled_ = false;
   bool asking_ = false;
+  bool compacting_ = false;         ///< a /compact is running
+  bool compact_interrupted_ = false;  ///< and Ctrl+C was pressed meanwhile
   bool line_open_ = false;
   std::map<std::string, std::string> call_labels_;  ///< by call id
 

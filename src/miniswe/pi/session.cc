@@ -120,6 +120,7 @@ void Session::Interrupt() {
     Cancel();
     return;
   }
+  if (compacting_) compact_interrupted_ = true;
   agent_->Abort();
 }
 
@@ -181,6 +182,7 @@ bool Session::Command(const std::string& line) {
     Print(std::string("Current mode: ") + (options_.yolo ? "yolo" : "confirm") +
           "\n/y to switch to yolo mode (run tool calls without asking)"
           "\n/c to switch to confirm mode (ask before a tool call)"
+          "\nAt the > prompt, /compact [focus] summarizes the older messages."
           "\nAt the > prompt an empty line quits.\n");
     return true;
   }
@@ -297,6 +299,21 @@ void Session::OnEvent(const Event& event) {
       Print((event.is_error ? "failed: " : "done: ") + call_labels_[event.tool_call_id] + "\n" +
             SanitizeForTerminal(Collapse(event.text)));
       break;
+    case Event::Type::kCompactionStart:
+      EndLine();
+      Print("Compacting the conversation...\n");
+      break;
+    case Event::Type::kCompactionEnd:
+      EndLine();
+      if (!event.is_error) {
+        Print("Compacted: about " + base::NumberToString(event.tokens_before) + " -> " +
+              base::NumberToString(event.tokens_after) + " tokens.\n");
+      } else if (event.text == "Nothing to compact") {
+        Print("Nothing to compact.\n");
+      } else if (!event.aborted) {  // "Interrupted." tells that
+        Print("Compaction failed: " + SanitizeForTerminal(event.text) + "\n");
+      }
+      break;
     case Event::Type::kRetry: {
       EndLine();
       char when[64];
@@ -346,7 +363,30 @@ void Session::OnMessage(std::optional<std::string> line) {
     AskMessage();
     return;
   }
+  constexpr char kCompact[] = "/compact";
+  if (line->starts_with(kCompact) && (line->size() == sizeof(kCompact) - 1 ||
+                                      base::IsAsciiWhitespace((*line)[sizeof(kCompact) - 1]))) {
+    compacting_ = true;
+    compact_interrupted_ = false;
+    agent_->Compact(std::string(base::TrimWhitespaceASCII(line->substr(sizeof(kCompact) - 1),
+                                                           base::TRIM_ALL)),
+                    base::BindOnce(&Session::OnCompactDone, weak_factory_.GetWeakPtr()));
+    return;
+  }
   agent_->Prompt(std::move(*line), RunDone());
+}
+
+void Session::OnCompactDone() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  compacting_ = false;
+  if (!agent_->save_error().empty()) Print(agent_->save_error() + "\n");
+  if (cancelled_) {
+    Finish({RunResult::Status::kAborted, ""});
+    return;
+  }
+  EndLine();
+  if (std::exchange(compact_interrupted_, false)) Print("\nInterrupted.\n");
+  AskMessage();
 }
 
 void Session::AskLimits() {

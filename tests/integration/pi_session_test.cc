@@ -98,6 +98,7 @@ struct Fixture {
   void Start(const std::string& task = "do it") {
     Get().Run(task, base::BindOnce(
                         [](Fixture* f, RunResult r) {
+                          ++f->done_calls;
                           f->result = std::move(r);
                           Poke();
                         },
@@ -136,7 +137,23 @@ struct Fixture {
   agent::UserIO::Answer held;
   std::unique_ptr<Session> session;
   std::optional<RunResult> result;
+  int done_calls = 0;
 };
+
+/// A window that is full at 900 tokens, and 2 tokens kept.
+const CompactionSettings kTight = {true, 1000, 100, 2};
+
+size_t CountOf(const std::string& text, const std::string& part) {
+  size_t n = 0;
+  for (size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) ++n;
+  return n;
+}
+
+miniswe::testing::Reply Used(miniswe::testing::Reply reply, int64_t context) {
+  reply.prompt_tokens = context;
+  reply.completion_tokens = 0;
+  return reply;
+}
 
 bool IsApproval(const std::string& prompt) { return prompt.starts_with("Run it?"); }
 
@@ -314,4 +331,137 @@ MINISWE_TEST(Session_FixesABugInARepository) {
   ASSERT_TRUE(f.Run("fix sum.sh"));
   EXPECT_EQ(f.LastSent(1), std::string("-1\n"));
   EXPECT_EQ(f.LastSent(4), std::string("fixed\n"));
+}
+
+MINISWE_TEST(Session_CompactSummarizesWithAFocus) {
+  Fixture f;
+  f.config.compaction = kTight;
+  f.options.follow_up = true;
+  f.model.script = {Text("beta"), Text("delta"), Text("SUMMARY"), Text("epsilon")};
+  f.answers = {"gamma", "/compact  the parser ", "omega", ""};
+  ASSERT_TRUE(f.Run("alpha"));
+  EXPECT_TRUE(f.result->status == RunResult::Status::kStopped);
+  EXPECT_TRUE(Has(f.LastSent(2), "\n\nAdditional focus: the parser"));
+  EXPECT_TRUE(Has(f.screen, "Compacting the conversation...\nCompacted: about "));
+  EXPECT_TRUE(Has(f.screen, " tokens.\n"));
+  EXPECT_EQ(f.prompts.size(), size_t{4});  // back at the prompt afterwards
+  EXPECT_EQ(f.LastSent(3), std::string("omega"));
+  EXPECT_EQ(*f.Get().agent().messages().back().GetDict().FindString("content"),
+            std::string("epsilon"));
+  EXPECT_FALSE(Has(f.screen, "Interrupted"));
+  EXPECT_EQ(f.done_calls, 1);
+}
+
+MINISWE_TEST(Session_CompactWithoutAFocusAndOtherWordsAreMessages) {
+  Fixture f;
+  f.config.compaction = kTight;
+  f.options.follow_up = true;
+  f.model.script = {Text("beta"), Text("delta"), Text("SUMMARY"), Text("epsilon")};
+  f.answers = {"gamma", "/compact", "/compacting", ""};
+  ASSERT_TRUE(f.Run("alpha"));
+  EXPECT_FALSE(Has(f.LastSent(2), "Additional focus"));
+  EXPECT_EQ(f.LastSent(3), std::string("/compacting"));  // an ordinary message
+  EXPECT_EQ(CountOf(f.screen, "Compacting the conversation..."), size_t{1});
+}
+
+MINISWE_TEST(Session_CompactWithNothingToCompact) {
+  Fixture f;
+  f.options.follow_up = true;
+  f.model.script = {Text("beta")};
+  f.answers = {"/compact", ""};
+  ASSERT_TRUE(f.Run("alpha"));
+  EXPECT_TRUE(Has(f.screen, "Nothing to compact.\n"));
+  EXPECT_FALSE(Has(f.screen, "Compacting the conversation"));
+  EXPECT_EQ(f.model.server.requests().size(), size_t{1});
+  EXPECT_EQ(f.prompts.size(), size_t{2});
+}
+
+MINISWE_TEST(Session_CompactFailureIsShownAndTheProviderTextIsCleaned) {
+  Fixture f;
+  f.config.compaction = kTight;
+  f.options.follow_up = true;
+  f.model.script = {Text("beta"), Text("delta"),
+                    {.status = 400, .error = "no \x1b[31mred\x1b[0m"}, Text("epsilon")};
+  f.answers = {"gamma", "/compact", "again", ""};
+  ASSERT_TRUE(f.Run("alpha"));
+  EXPECT_TRUE(Has(f.screen, "Compaction failed: Summarization failed: http: HTTP 400: no "));
+  EXPECT_FALSE(Has(f.screen, "\x1b"));
+  EXPECT_EQ(f.LastSent(3), std::string("again"));  // the conversation goes on
+  EXPECT_EQ(f.prompts.size(), size_t{4});
+}
+
+MINISWE_TEST(Session_CompactIsNotACommandAtTheApprovalPrompt) {
+  Fixture f;
+  f.config.compaction = kTight;
+  f.model.script = {Calls({Bash("touch no")}), Text("done")};
+  f.answers = {"/compact"};
+  ASSERT_TRUE(f.Run());
+  EXPECT_FALSE(f.Exists("no"));
+  EXPECT_EQ(f.LastSent(1),
+            std::string("The user rejected this call with the following message: /compact"));
+  EXPECT_FALSE(Has(f.screen, "Compacting"));
+}
+
+MINISWE_TEST(Session_InterruptDuringACompactReturnsToThePrompt) {
+  Fixture f;
+  f.config.compaction = kTight;
+  f.options.follow_up = true;
+  f.model.script = {Text("beta"), Text("delta"), {.text = "part", .hang = true}, Text("epsilon")};
+  f.answers = {"gamma", "/compact", "again", ""};
+  f.Start("alpha");
+  ASSERT_TRUE(RunUntil([&] { return f.model.server.requests().size() == 3; }));
+  f.Get().Interrupt();
+  ASSERT_TRUE(f.Finish());
+  EXPECT_EQ(CountOf(f.screen, "Interrupted."), size_t{1});
+  EXPECT_FALSE(Has(f.screen, "Compaction failed"));
+  EXPECT_EQ(f.LastSent(3), std::string("again"));
+  EXPECT_EQ(f.prompts.size(), size_t{4});
+  EXPECT_EQ(f.done_calls, 1);
+}
+
+MINISWE_TEST(Session_CancelDuringACompactEndsTheSessionOnce) {
+  Fixture f;
+  f.config.compaction = kTight;
+  f.options.follow_up = true;
+  f.model.script = {Text("beta"), Text("delta"), {.text = "part", .hang = true}};
+  f.answers = {"gamma", "/compact", ""};
+  f.Start("alpha");
+  ASSERT_TRUE(RunUntil([&] { return f.model.server.requests().size() == 3; }));
+  f.Get().Cancel();
+  ASSERT_TRUE(f.Finish());
+  Settle();
+  EXPECT_TRUE(f.result->status == RunResult::Status::kAborted);
+  EXPECT_EQ(f.done_calls, 1);
+  EXPECT_EQ(f.prompts.size(), size_t{2});  // no prompt afterwards
+}
+
+MINISWE_TEST(Session_InterruptDuringACompactionOfARunSaysInterruptedOnce) {
+  Fixture f;
+  f.config.compaction = kTight;
+  f.options.follow_up = true;
+  f.model.script = {Text("beta"), Used(Text("delta"), 950), {.text = "part", .hang = true},
+                    Text("epsilon")};
+  f.answers = {"gamma", "omega", ""};
+  f.Start("alpha");
+  ASSERT_TRUE(RunUntil([&] { return f.model.server.requests().size() == 3; }));
+  f.Get().Interrupt();
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 3; }));
+  EXPECT_EQ(CountOf(f.screen, "Interrupted."), size_t{1});
+  EXPECT_FALSE(Has(f.screen, "Compaction failed"));
+  ASSERT_TRUE(f.Finish());
+}
+
+MINISWE_TEST(Session_AnAutomaticCompactionAfterAnOverflowIsShown) {
+  Fixture f;
+  f.config.compaction = {true, 1000, 100, 1};
+  f.model.script = {Text("beta"),
+                    {.status = 400, .error = "maximum context length is 1000 tokens"},
+                    Text("HISTORY"), Text("TURN"), Text("ok")};
+  f.options.follow_up = true;
+  f.answers = {"gamma", ""};
+  ASSERT_TRUE(f.Run("alpha"));
+  EXPECT_TRUE(f.result->status == RunResult::Status::kStopped);
+  EXPECT_TRUE(Has(f.screen, "Compacting the conversation...\nCompacted: about "));
+  EXPECT_FALSE(Has(f.screen, "Model error"));
+  EXPECT_TRUE(Has(f.screen, "ok"));
 }

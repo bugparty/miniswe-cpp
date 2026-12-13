@@ -52,6 +52,9 @@ const char kUsage[] =
     "Usage: miniswe --model=NAME --base-url=URL [--task=TEXT] [options]\n"
     "  --harness=mini|pi       which agent (default mini: the mini-SWE-agent port)\n"
     "  --no-context-files      pi: do not read AGENTS.md and CLAUDE.md files\n"
+    "  --context-window=N      pi: the model's context window in tokens (default 128000;\n"
+    "                          or MINISWE_CONTEXT_WINDOW)\n"
+    "  --no-compaction         pi: do not summarize old messages when the window fills up\n"
     "  --model=NAME            model name (or MINISWE_MODEL)\n"
     "  --base-url=URL          OpenAI-compatible endpoint (or MINISWE_BASE_URL)\n"
     "  --api-key-env=NAME      variable holding the key (default OPENROUTER_API_KEY)\n"
@@ -73,7 +76,7 @@ const char kUsage[] =
     "Ctrl+C interrupts the model or the command; at a prompt it quits.\n"
     "pi: the tools are read, bash, edit and write; only reading inside the working\n"
     "directory runs unasked. After an answer, type the next message (Enter quits).\n"
-    "There is no human mode.\n"
+    "There is no human mode. /compact [focus] at the > prompt summarizes older messages.\n"
     "Exit: 0 submitted (pi: finished), 3 limit reached, 4 format errors, 5 model error, 130 cancelled,\n"
     "      2 usage, 1 other.\n";
 
@@ -315,6 +318,15 @@ int main(int argc, char** argv) {
   if (cl.HasSwitch("wall-time-limit") &&
       !base::StringToInt(cl.GetSwitchValueASCII("wall-time-limit"), &config.wall_time_limit_seconds))
     return Usage("--wall-time-limit needs an integer");
+  // Only the pi harness compacts.
+  miniswe::pi::CompactionSettings compaction;
+  compaction.enabled = !cl.HasSwitch("no-compaction");
+  const std::string window = cl.HasSwitch("context-window")
+                                 ? cl.GetSwitchValueASCII("context-window")
+                                 : EnvOr("MINISWE_CONTEXT_WINDOW", "");
+  if (pi_harness && (cl.HasSwitch("context-window") || !window.empty()) &&
+      (!base::StringToInt64(window, &compaction.context_window) || compaction.context_window <= 0))
+    return Usage("--context-window (or MINISWE_CONTEXT_WINDOW) needs a positive integer");
   base::FilePath current;
   if (!base::GetCurrentDirectory(&current)) return Usage("cannot read the current directory");
   auto absolute = [&](const base::FilePath& p) { return p.IsAbsolute() ? p : current.Append(p); };
@@ -392,6 +404,7 @@ int main(int argc, char** argv) {
       pi_config.cost_limit = config.cost_limit;
       pi_config.wall_time_limit = base::Seconds(config.wall_time_limit_seconds);
       pi_config.output_path = config.output_path;
+      pi_config.compaction = compaction;
       miniswe::pi::SessionOptions pi_options;
       pi_options.yolo = options.mode == agent::Mode::kYolo;
       pi_options.follow_up = options.confirm_exit && isatty(STDIN_FILENO);
