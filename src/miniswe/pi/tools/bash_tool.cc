@@ -142,9 +142,13 @@ class BashRun : public base::RefCounted<BashRun> {
                  std::to_string(128 + result.termination_signal.value_or(0));
         break;
       case ExecutionStatus::kTimedOut: {
-        char seconds[32];
-        std::snprintf(seconds, sizeof(seconds), "%g", timeout_.InSecondsF());
-        status = std::string("Command timed out after ") + seconds + " seconds";
+        status = "Command timed out";
+        // Zero when the deadline is the environment's own, which is not known here.
+        if (timeout_.is_positive()) {
+          char seconds[32];
+          std::snprintf(seconds, sizeof(seconds), "%g", timeout_.InSecondsF());
+          status += std::string(" after ") + seconds + " seconds";
+        }
         break;
       }
       case ExecutionStatus::kCancelled:

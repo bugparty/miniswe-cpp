@@ -209,6 +209,25 @@ MINISWE_TEST(Tools_WriteCreatesParentsAndReplaces) {
   EXPECT_EQ(mode, 0755);
 }
 
+MINISWE_TEST(Tools_PathsWithANulByteAreRefused) {
+  Tools t;
+  t.Put("a.txt", "keep\n");
+  const std::string path("a.txt\0junk", 10);
+  for (ToolResult result : {t.Read(path), t.Edit(path, "keep", "lost"),
+                            t.Run("write", base::DictValue().Set("path", path).Set("content", "x"))}) {
+    EXPECT_TRUE(result.is_error);
+    EXPECT_TRUE(Has(result.text, "NUL byte"));
+  }
+  EXPECT_EQ(t.Content("a.txt"), std::string("keep\n"));
+}
+
+MINISWE_TEST(Tools_ReadSizesALongLineAsItWouldBeShown) {
+  Tools t;
+  // Every byte that is not UTF-8 is shown as U+FFFD, three bytes.
+  t.Put("bad.txt", std::string(20000, '\xff') + "\nnext");
+  EXPECT_TRUE(Has(t.Read("bad.txt").text, "[Line 1 is 58.6KB, exceeds 50.0KB limit."));
+}
+
 MINISWE_TEST(Tools_EditFile) {
   Tools t;
   t.Put("a.txt", "Hello, world!");
@@ -325,6 +344,17 @@ MINISWE_TEST(Tools_BashTimeoutAndCancel) {
   ASSERT_TRUE(RunUntil([&] { return call->result.has_value(); }));
   EXPECT_TRUE(call->result->is_error);
   EXPECT_TRUE(Has(call->result->text, "Command aborted"));
+}
+
+MINISWE_TEST(Tools_BashTimeoutOfTheEnvironmentHasNoNumber) {
+  Tools t;
+  environment::LocalEnvironmentConfig config;
+  config.default_timeout = base::Milliseconds(300);
+  environment::LocalEnvironment env(config);
+  t.tools = CreateCodingTools(&env, t.command, "/nonexistent-home");
+  const ToolResult result = t.Bash("sleep 30");
+  EXPECT_TRUE(result.is_error);
+  EXPECT_EQ(result.text, std::string("Command timed out"));
 }
 
 MINISWE_TEST(Tools_BashMissingDirectory) {

@@ -35,6 +35,7 @@ namespace {
 constexpr size_t kChunk = 64 * 1024;
 constexpr size_t kMaxEditBytes = 256 << 20;
 constexpr char kAborted[] = "Operation aborted";
+constexpr char kNulInPath[] = "Path must not contain a NUL byte.";
 
 /// Set on the agent's sequence, read by the background task.
 class CancelFlag : public base::RefCountedThreadSafe<CancelFlag> {
@@ -115,6 +116,11 @@ uint32_t LittleEndian32(std::string_view bytes, size_t at) {
   return value;
 }
 
+/// base::FilePath ends at the first NUL, so such a path would name another file.
+bool HasNul(const std::string& path) {
+  return path.find('\0') != std::string::npos;
+}
+
 /// The type of an image that pi would send as a picture, by its first bytes.
 const char* ImageType(std::string_view head) {
   if (head.starts_with("\xFF\xD8\xFF")) return "image/jpeg";
@@ -133,6 +139,7 @@ const char* ImageType(std::string_view head) {
 
 ToolResult ReadFile(base::FilePath path, std::string shown_path, double offset,
                     std::optional<double> limit, scoped_refptr<CancelFlag> cancelled) {
+  if (HasNul(shown_path)) return ErrorResult(kNulInPath);
   struct stat info = {};
   std::string error;
   base::ScopedFD fd = OpenRegular(path, O_RDONLY, &info, &error);
@@ -189,9 +196,14 @@ ToolResult ReadFile(base::FilePath path, std::string shown_path, double offset,
                        std::to_string(total) + " lines total)");
   }
 
-  const Truncation shown = TruncateHead(ToValidUtf8(selected));
+  const std::string decoded = ToValidUtf8(selected);
+  const Truncation shown = TruncateHead(decoded);
   const std::string first_shown = std::to_string(start + 1);
   if (shown.first_line_too_long) {
+    // As long as it would be shown. Of a line too long to be kept, only the file's bytes
+    // are known.
+    if (first_line_bytes <= kKeep)
+      first_line_bytes = std::min(decoded.find('\n'), decoded.size());
     return {"[Line " + first_shown + " is " + FormatSize(first_line_bytes) + ", exceeds " +
                 FormatSize(kMaxBytes) + " limit. Use bash: sed -n '" + first_shown + "p' " +
                 shown_path + " | head -c " + std::to_string(kMaxBytes) + "]",
@@ -229,6 +241,7 @@ std::string IncompleteWrite(const base::FilePath& path) {
 ToolResult EditFile(base::FilePath path, std::string shown_path, std::vector<Edit> edits,
                     scoped_refptr<CancelFlag> cancelled) {
   if (cancelled->IsSet()) return ErrorResult(kAborted);
+  if (HasNul(shown_path)) return ErrorResult(kNulInPath);
   if (access(path.value().c_str(), R_OK | W_OK) != 0) {
     return ErrorResult("Could not edit file: " + shown_path +
                        ". Error code: " + ErrorName(errno) + ".");
@@ -273,6 +286,7 @@ int MakeDirectories(const base::FilePath& directory) {
 ToolResult WriteFile(base::FilePath path, std::string shown_path, std::string content,
                      scoped_refptr<CancelFlag> cancelled) {
   if (cancelled->IsSet()) return ErrorResult(kAborted);
+  if (HasNul(shown_path)) return ErrorResult(kNulInPath);
   if (const int error = MakeDirectories(path.DirName()))
     return ErrorResult(SystemError(error, "mkdir", path.DirName()));
   struct stat info = {};
