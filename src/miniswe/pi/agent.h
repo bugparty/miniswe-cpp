@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,7 @@
 #include "base/timer/timer.h"
 #include "base/values.h"
 #include "miniswe/model/openai/chat_completion_client.h"
+#include "miniswe/pi/compaction.h"
 #include "miniswe/pi/tool.h"
 
 namespace miniswe::pi {
@@ -38,6 +40,7 @@ struct AgentConfig {
   base::TimeDelta max_retry_delay = base::Seconds(60);
   size_t max_parallel_tools = 16;       ///< as many as the environment runs at once
   base::FilePath output_path;           ///< trajectory file; empty = do not save
+  CompactionSettings compaction;
 };
 
 struct Approval {
@@ -51,7 +54,7 @@ using ApproveCallback = base::RepeatingCallback<void(const Tool& tool,
                                                      const base::DictValue& arguments,
                                                      base::OnceCallback<void(Approval)> reply)>;
 
-/// Upstream's AgentEvent, plus kRetry.
+/// Upstream's AgentEvent, plus kRetry, kCompactionStart and kCompactionEnd.
 struct Event {
   enum class Type {
     kAgentStart,
@@ -65,6 +68,8 @@ struct Event {
     kToolExecutionUpdate,
     kToolExecutionEnd,
     kRetry,
+    kCompactionStart,  ///< |text| is the reason: "threshold", "overflow" or "manual"
+    kCompactionEnd,    ///< |is_error| and |text|, or |tokens_before| and |tokens_after|
   };
   Type type = Type::kAgentStart;
   /// kMessageStart, kMessageEnd: the message. A reply that is still arriving has only
@@ -75,7 +80,10 @@ struct Event {
   std::string tool_name;
   std::string arguments;  ///< kToolExecutionStart: as the model sent them
   std::string text;       ///< the output so far, the result, or the error being retried
-  bool is_error = false;  ///< kToolExecutionEnd
+  bool is_error = false;  ///< kToolExecutionEnd, kCompactionEnd
+  bool aborted = false;   ///< kCompactionEnd: stopped by Abort(); |text| says so
+  int64_t tokens_before = 0;  ///< kCompactionEnd: estimates
+  int64_t tokens_after = 0;
   int attempt = 0;        ///< kRetry: which retry this is
   base::TimeDelta delay;  ///< kRetry
 };
@@ -122,8 +130,15 @@ class Agent {
   void Steer(std::string text);
   /// Queues a message for when the agent would otherwise stop.
   void FollowUp(std::string text);
+  /// Summarizes the old part of the history, as the context window filling up would, but
+  /// only when not running, with or without automatic compaction, and whatever the limits.
+  /// |focus| may be empty. Success or failure is reported by kCompactionEnd, "Nothing to
+  /// compact" as an error. |done| is called once, asynchronously. It is not a run: there
+  /// is no kAgentStart or kAgentEnd.
+  void Compact(std::string focus, base::OnceClosure done);
   /// Stops the model request and the tools. The run ends once they have stopped; every
-  /// call in the history gets a result. Does nothing when not running.
+  /// call in the history gets a result. A compaction in progress stops and changes
+  /// nothing. Does nothing when not running.
   void Abort();
 
   void SetLimits(int step_limit, double cost_limit);
@@ -137,6 +152,17 @@ class Agent {
   const std::string& save_error() const { return save_error_; }
 
  private:
+  /// The summary requests of one compaction.
+  struct Compaction {
+    enum class Kind { kThreshold, kOverflow, kManual };
+    Kind kind = Kind::kThreshold;
+    CompactionPlan plan;
+    std::vector<std::string> prompts;
+    std::vector<std::string> replies;
+    double cost = 0;
+    std::optional<std::string> prompt;  ///< kThreshold: the message that waits for the turn
+  };
+
   struct Call {
     std::string id;
     std::string name;
@@ -149,10 +175,31 @@ class Agent {
 
   void Start(DoneCallback done, std::optional<std::string> prompt);
   void NextTurn(std::optional<std::string> prompt);
+  void BeginTurn(std::optional<std::string> prompt);
+  /// The limit that is reached, if any. Steps are not counted for a request that repeats
+  /// one that did not fit.
+  std::optional<RunResult::Status> ReachedLimit(bool with_steps) const;
   void SendRequest();
   void OnDelta(openai::ChatCompletionDelta delta);
   void OnResponse(openai::CompletionResult result);
   void OnFailure(const openai::ChatError& error, const openai::CompletionResult& result);
+  void OnOverflow(const openai::CompletionResult& result, const std::string& text);
+  /// Runs |resend| after a delay that grows with each retry. Tells kRetry.
+  void ScheduleRetry(const openai::ChatError& error, const std::string& text,
+                     base::OnceClosure resend);
+  /// Adds the usage of a reply to the totals; returns its cost.
+  double AddUsage(const std::optional<openai::Usage>& usage);
+
+  void StartCompaction(Compaction::Kind kind, const std::string& focus, CompactionPlan plan,
+                       std::optional<std::string> prompt);
+  void StartManualCompaction(const std::string& focus);
+  void SendSummary();
+  void OnSummaryResponse(openai::CompletionResult result);
+  void AbortCompaction();
+  void FinishCompaction(bool ok, const std::string& error);
+  void FinishManual();
+  int64_t ToolTokens();
+  int OutputLimit() const;
   void EndAbortedTurn();
   void PrepareCalls();
   void OnApproval(size_t index, Approval approval);
@@ -164,6 +211,7 @@ class Agent {
   void EndTurn(bool had_calls);
   void Finish(RunResult result);
 
+  void AddUser(const std::string& text);
   void AddMessage(base::DictValue message, bool started = false);
   void Emit(const Event& event);
   void Emit(Event::Type type);
@@ -187,9 +235,14 @@ class Agent {
   int64_t completion_tokens_ = 0;
   int n_calls_ = 0;
   std::string save_error_;
+  std::string last_exit_status_;       ///< of the last run, for the trajectory
+  std::optional<int64_t> tool_tokens_;  ///< of the tool definitions
+  bool overflow_recovered_ = false;     ///< one compact-and-retry was used up
 
   // Of the run in progress.
   DoneCallback done_;
+  base::OnceClosure manual_done_;  ///< of Compact(), instead of |done_|
+  std::optional<Compaction> compaction_;
   bool running_ = false;
   bool aborted_ = false;
   int retries_ = 0;

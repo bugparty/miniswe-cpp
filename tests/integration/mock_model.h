@@ -8,6 +8,7 @@
 #define MINISWE_TESTS_INTEGRATION_MOCK_MODEL_H_
 
 #include <deque>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,6 +25,12 @@ struct Reply {
   std::vector<std::pair<std::string, std::string>> calls;  ///< name and arguments
   std::string finish;
   bool hang = false;  ///< send the text and then nothing more
+  /// Reported in a last chunk without choices, when set.
+  std::optional<int64_t> prompt_tokens;
+  std::optional<int64_t> completion_tokens;
+  std::optional<double> cost;
+  std::string error;         ///< the message of an error status; default "scripted error"
+  std::string stream_error;  ///< an error object after the text, inside the stream
 };
 
 inline Reply Text(const std::string& text) {
@@ -46,7 +53,11 @@ struct MockModel {
 
   void Send(int connection, const Reply& reply) {
     if (reply.status != 200) {
-      server.SendJson(connection, reply.status, R"({"error":{"message":"scripted error"}})");
+      server.SendJson(connection, reply.status,
+                      *base::WriteJson(base::DictValue().Set(
+                          "error", base::DictValue().Set(
+                                       "message", reply.error.empty() ? "scripted error"
+                                                                      : reply.error))));
       return;
     }
     server.StartSse(connection);
@@ -54,6 +65,15 @@ struct MockModel {
     if (!reply.text.empty()) delta.Set("content", reply.text);
     Chunk(connection, std::move(delta), "");
     if (reply.hang) return;
+    if (!reply.stream_error.empty()) {
+      server.SendChunk(connection,
+                       "data: " +
+                           *base::WriteJson(base::DictValue().Set(
+                               "error", base::DictValue().Set("message", reply.stream_error))) +
+                           "\n\n");
+      server.EndChunks(connection);
+      return;
+    }
     for (size_t i = 0; i < reply.calls.size(); ++i) {
       Chunk(connection,
             base::DictValue().Set(
@@ -69,6 +89,23 @@ struct MockModel {
             "");
     }
     Chunk(connection, base::DictValue(), reply.finish);
+    if (reply.prompt_tokens || reply.completion_tokens || reply.cost) {
+      base::DictValue usage;
+      const int64_t prompt = reply.prompt_tokens.value_or(0);
+      const int64_t completion = reply.completion_tokens.value_or(0);
+      usage.Set("prompt_tokens", static_cast<double>(prompt));
+      usage.Set("completion_tokens", static_cast<double>(completion));
+      usage.Set("total_tokens", static_cast<double>(prompt + completion));
+      if (reply.cost) usage.Set("cost", *reply.cost);
+      server.SendChunk(connection,
+                       "data: " +
+                           *base::WriteJson(base::DictValue()
+                                                .Set("id", "r")
+                                                .Set("model", "mock")
+                                                .Set("choices", base::ListValue())
+                                                .Set("usage", std::move(usage))) +
+                           "\n\n");
+    }
     server.SendChunk(connection, "data: [DONE]\n\n");
     server.EndChunks(connection);
   }

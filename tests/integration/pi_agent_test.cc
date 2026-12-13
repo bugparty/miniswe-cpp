@@ -7,6 +7,7 @@
 
 #include <sys/stat.h>
 
+#include <cmath>
 #include <deque>
 #include <map>
 #include <memory>
@@ -17,6 +18,7 @@
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/task/single_thread_task_runner.h"
@@ -135,11 +137,23 @@ struct Fixture {
     static constexpr const char* kNames[] = {"agent_start", "agent_end",   "turn_start",
                                              "turn_end",    "start",       "update",
                                              "end",         "tool_start",  "tool_update",
-                                             "tool_end",    "retry"};
+                                             "tool_end",    "retry",
+                                             "compaction_start", "compaction_end"};
     std::string name = kNames[static_cast<int>(event.type)];
     if (event.message && event.type != Event::Type::kMessageUpdate)
       name += ":" + *event.message->FindString("role");
     events.push_back(name);
+    if (event.type == Event::Type::kCompactionEnd) {
+      Event copy;
+      copy.type = event.type;
+      copy.is_error = event.is_error;
+      copy.aborted = event.aborted;
+      copy.text = event.text;
+      copy.tokens_before = event.tokens_before;
+      copy.tokens_after = event.tokens_after;
+      compaction_ends.push_back(copy);
+    }
+    if (event.type == Event::Type::kCompactionStart) compaction_starts.push_back(event.text);
     if (on_event) on_event(event);
     Poke();
   }
@@ -169,6 +183,14 @@ struct Fixture {
     }
     return out;
   }
+  /// A window of 1000 tokens that is full at 900; |keep| tokens are kept, and a few words fill
+  /// that.
+  void Tight(int64_t keep = 2) { config.compaction = {true, 1000, 100, keep}; }
+  /// The body of request |i|.
+  base::DictValue Body(size_t i) {
+    return std::move(*base::JSONReader::ReadDict(model.server.requests()[i].body,
+                                                 base::JSON_PARSE_RFC));
+  }
   /// The roles and contents that the model was sent in request |i|.
   std::vector<std::string> Sent(size_t i) {
     std::vector<std::string> out;
@@ -192,10 +214,26 @@ struct Fixture {
   std::unique_ptr<Agent> agent;
   std::optional<RunResult> result;
   std::vector<std::string> events;
+  std::vector<Event> compaction_ends;
+  std::vector<std::string> compaction_starts;  ///< the reasons
   std::function<void(const Event&)> on_event;
 };
 
 using Lines = std::vector<std::string>;
+
+/// |reply| with the provider's report that the context was |context| tokens.
+Reply Used(Reply reply, int64_t context, std::optional<double> cost = std::nullopt) {
+  reply.prompt_tokens = context;
+  reply.completion_tokens = 0;
+  reply.cost = cost;
+  return reply;
+}
+
+std::string Wrapped(const std::string& summary) {
+  return "user:The conversation history before this point was compacted into the following "
+         "summary:\n\n<summary>\n" +
+         summary + "\n</summary>";
+}
 
 std::string Join(const Lines& lines) {
   std::string out;
@@ -487,4 +525,688 @@ MINISWE_TEST(Prompt_SectionsAndContextFiles) {
   EXPECT_TRUE(Has(prompt, "<project_instructions path=\"" + project.value() +
                               "/AGENTS.md\">\nchild\n</project_instructions>"));
   EXPECT_TRUE(prompt.ends_with("<cwd>\n" + project.value() + "\n</cwd>"));
+}
+
+// ---- Compaction ----
+
+namespace {
+
+/// Three exchanges, the last of which fills the context window. The next prompt compacts.
+void TalkUntilFull(Fixture& f, const std::string& third_reply = "delta") {
+  f.model.script = {Text("beta"), Used(Text(third_reply), 950)};
+  f.Prompt("alpha");
+  CHECK(f.Finish());
+  f.Prompt("gamma");
+  CHECK(f.Finish());
+}
+
+bool IndexOf(const Lines& lines, const std::string& item, size_t from, size_t* at) {
+  for (size_t i = from; i < lines.size(); ++i) {
+    if (lines[i] == item) {
+      *at = i;
+      return true;
+    }
+  }
+  return false;
+}
+
+size_t Count(const Lines& lines, const std::string& item) {
+  size_t n = 0;
+  for (const std::string& line : lines) n += line == item;
+  return n;
+}
+
+const base::DictValue* Record(Fixture& f) {
+  const base::DictValue* found = nullptr;
+  for (const base::Value& m : f.Get().messages()) {
+    if (*m.GetDict().FindString("role") == "compaction") found = &m.GetDict();
+  }
+  return found;
+}
+
+size_t Records(Fixture& f) {
+  size_t n = 0;
+  for (const base::Value& m : f.Get().messages()) n += *m.GetDict().FindString("role") == "compaction";
+  return n;
+}
+
+}  // namespace
+
+MINISWE_TEST(Compaction_ThresholdBetweenTurnsAndWhatIsSentAfterwards) {
+  Fixture f;
+  f.Tight();
+  TalkUntilFull(f);
+  f.model.script = {Used(Text("SUMMARY ONE"), 100, 0.5), Text("epsilon")};
+  f.events.clear();
+  f.Prompt("omega");
+  ASSERT_TRUE(f.Finish());
+  EXPECT_TRUE(f.Status() == RunResult::Status::kStopped);
+  ASSERT_TRUE(f.model.server.requests().size() == 4);
+
+  // The summary request: pi's system prompt and one message, no tools.
+  const base::DictValue summary_request = f.Body(2);
+  EXPECT_EQ(*summary_request.FindList("messages")->front().GetDict().FindString("content"),
+            std::string(kSummarySystemPrompt));
+  EXPECT_TRUE(summary_request.FindList("tools") == nullptr ||
+              summary_request.FindList("tools")->empty());
+  EXPECT_TRUE(summary_request.Find("tool_choice") == nullptr);
+  EXPECT_TRUE(summary_request.Find("parallel_tool_calls") == nullptr);
+  ASSERT_TRUE(f.Sent(2).size() == 1);
+  EXPECT_TRUE(f.Sent(2)[0].starts_with("user:<conversation>\n[User]: alpha\n\n[Assistant]: beta\n"
+                                       "</conversation>\n\nThe messages above are a conversation"));
+  // What the model is sent afterwards: the summary, what was kept, the new message.
+  EXPECT_EQ(Join(f.Sent(3)), Join({Wrapped("SUMMARY ONE"), "user:gamma", "assistant:delta",
+                                   "user:omega"}));
+  EXPECT_TRUE(f.Body(3).FindList("tools") != nullptr);  // the tools came back
+
+  // Before the turn and without message events; the summary request is not a step.
+  size_t start = 0, end = 0, turn = 0;
+  ASSERT_TRUE(IndexOf(f.events, "compaction_start", 0, &start));
+  ASSERT_TRUE(IndexOf(f.events, "compaction_end", start, &end));
+  ASSERT_TRUE(IndexOf(f.events, "turn_start", 0, &turn));
+  EXPECT_TRUE(start < end && end < turn);
+  EXPECT_EQ(Count(f.events, "start:compaction"), size_t{0});
+  EXPECT_EQ(Join(f.compaction_starts), std::string("threshold\n"));
+  ASSERT_TRUE(f.compaction_ends.size() == 1);
+  EXPECT_FALSE(f.compaction_ends[0].is_error);
+  EXPECT_EQ(f.compaction_ends[0].tokens_before, int64_t{950});
+  EXPECT_TRUE(f.compaction_ends[0].tokens_after > 0 && f.compaction_ends[0].tokens_after < 950);
+  EXPECT_EQ(f.Get().n_calls(), 3);
+  EXPECT_EQ(f.Get().cost(), 0.5);
+  EXPECT_TRUE(f.Get().cost_reported());
+
+  const base::DictValue* record = Record(f);
+  ASSERT_TRUE(record != nullptr);
+  EXPECT_EQ(*record->FindString("content"), std::string("SUMMARY ONE"));
+  const base::DictValue* extra = record->FindDict("extra");
+  EXPECT_EQ(*extra->FindInt("first_kept"), 3);
+  EXPECT_EQ(*extra->FindString("reason"), std::string("threshold"));
+  EXPECT_EQ(*extra->FindDouble("cost"), 0.5);
+  EXPECT_EQ(*extra->FindDouble("tokens_before"), 950.0);
+  EXPECT_TRUE(extra->FindList("read_files") != nullptr && extra->FindList("modified_files"));
+  // The record comes after the messages that it summarizes and before the new prompt.
+  EXPECT_EQ(Join(f.History()),
+            std::string("user:alpha\nassistant:beta\nuser:gamma\nassistant:delta\n"
+                        "compaction:SUMMARY ONE\nuser:omega\nassistant:epsilon\n"));
+}
+
+MINISWE_TEST(Compaction_AReportFromBeforeItDoesNotTriggerTheNext) {
+  Fixture f;
+  f.Tight();
+  TalkUntilFull(f);
+  // epsilon reports nothing; the 950 of delta is stale though delta is still kept.
+  f.model.script = {Text("SUMMARY ONE"), Text("epsilon"), Used(Text("zeta"), 950),
+                    Text("SUMMARY TWO"), Text("eta")};
+  f.Prompt("omega");
+  ASSERT_TRUE(f.Finish());
+  f.Prompt("sigma");
+  ASSERT_TRUE(f.Finish());
+  EXPECT_EQ(f.model.server.requests().size(), size_t{5});  // no summary request
+  EXPECT_EQ(Records(f), size_t{1});
+
+  // Now zeta's report counts, and the old summary is updated.
+  f.Prompt("theta");
+  ASSERT_TRUE(f.Finish());
+  ASSERT_TRUE(f.model.server.requests().size() == 7);
+  ASSERT_TRUE(f.Sent(5).size() == 1);
+  EXPECT_TRUE(f.Sent(5)[0].starts_with("user:<conversation>\n[User]: gamma\n\n[Assistant]: delta\n\n"
+                                       "[User]: omega\n\n[Assistant]: epsilon\n</conversation>\n\n"
+                                       "<previous-summary>\nSUMMARY ONE\n</previous-summary>\n\n"
+                                       "The messages above are NEW conversation messages"));
+  EXPECT_EQ(Join(f.Sent(6)), Join({Wrapped("SUMMARY TWO"), "user:sigma", "assistant:zeta",
+                                   "user:theta"}));
+  EXPECT_EQ(Records(f), size_t{2});
+  EXPECT_EQ(*Record(f)->FindDict("extra")->FindInt("first_kept"), 8);
+}
+
+MINISWE_TEST(Compaction_ASplitTurnNeedsTwoRequests) {
+  Fixture f;
+  f.Tight();
+  f.model.script = {Text("beta"), Used(Calls({Wait("a")}), 950), Text("HISTORY"), Text("TURN"),
+                    Text("done")};
+  f.Prompt("alpha");
+  ASSERT_TRUE(f.Finish());
+  f.Prompt("gamma");
+  ASSERT_TRUE(RunUntil([&] {
+    if (!f.waiting.running.empty()) f.waiting.Finish("a", "A");
+    return f.result.has_value();
+  }));
+  EXPECT_TRUE(f.Status() == RunResult::Status::kStopped);
+  ASSERT_TRUE(f.model.server.requests().size() == 5);
+  EXPECT_TRUE(f.Sent(2)[0].starts_with("user:<conversation>\n[User]: alpha\n\n[Assistant]: beta\n"));
+  EXPECT_TRUE(f.Sent(3)[0].starts_with("user:# Conversation\n[User]: gamma\n\n# Instructions\n"));
+  EXPECT_EQ(Join(f.Sent(4)),
+            Join({Wrapped("HISTORY\n\n---\n\n**Turn Context (split turn):**\n\nTURN"),
+                  "assistant:", "tool:A"}));
+  EXPECT_EQ(f.Get().n_calls(), 3);
+}
+
+MINISWE_TEST(Compaction_OverflowAnswerIsCompactedAndAskedOnce) {
+  Fixture f;
+  f.Tight(1);
+  f.model.script = {Text("beta"),
+                    {.status = 400, .error = "prompt is too long: 213462 tokens > 200000 maximum"},
+                    Text("HISTORY"), Text("TURN"), Text("ok")};
+  f.Prompt("alpha");
+  ASSERT_TRUE(f.Finish());
+  f.Prompt("gamma");
+  ASSERT_TRUE(f.Finish());
+  EXPECT_TRUE(f.Status() == RunResult::Status::kStopped);
+  ASSERT_TRUE(f.model.server.requests().size() == 5);
+  // What failed is not asked again: the user message is in the summary of the turn.
+  EXPECT_EQ(Join(f.Sent(4)),
+            Join({Wrapped("HISTORY\n\n---\n\n**Turn Context (split turn):**\n\nTURN")}));
+  EXPECT_EQ(Join(f.compaction_starts), std::string("overflow\n"));
+  EXPECT_EQ(Count(f.events, "retry"), size_t{0});
+  EXPECT_EQ(f.Get().n_calls(), 2);  // the second request for gamma was not a step
+  // The failed request was recorded and is never sent again.
+  const base::DictValue& failed = f.Get().messages()[4].GetDict();
+  EXPECT_TRUE(*failed.FindDict("extra")->FindBool("partial"));
+  EXPECT_EQ(*Record(f)->FindDict("extra")->FindInt("first_kept"), 5);
+  EXPECT_EQ(*Record(f)->FindDict("extra")->FindString("reason"), std::string("overflow"));
+}
+
+MINISWE_TEST(Compaction_TheOneRecoveryIsGivenAgainAfterAWholeReply) {
+  Fixture f;
+  f.Tight(1);
+  const Reply overflow = {.status = 400, .error = "maximum context length is 1000 tokens"};
+  f.model.script = {Text("beta"), overflow, Text("HISTORY"), Text("TURN"), Text("ok"),
+                    Text("delta2"), overflow, Text("H2"), Text("T2"), Text("fine")};
+  f.Prompt("alpha");
+  ASSERT_TRUE(f.Finish());
+  f.Prompt("gamma");
+  ASSERT_TRUE(f.Finish());
+  f.Prompt("omega");
+  ASSERT_TRUE(f.Finish());
+  f.Prompt("sigma");
+  ASSERT_TRUE(f.Finish());
+  EXPECT_TRUE(f.Status() == RunResult::Status::kStopped);
+  EXPECT_EQ(Records(f), size_t{2});
+  EXPECT_EQ(f.History().back(), std::string("assistant:fine"));
+}
+
+MINISWE_TEST(Compaction_AnOverflowAfterTheRecoveryIsAModelError) {
+  Fixture f;
+  f.Tight(1);
+  const Reply overflow = {.status = 400, .error = "maximum context length is 1000 tokens"};
+  f.model.script = {Text("beta"), overflow, Text("HISTORY"), Text("TURN"), overflow, Text("no")};
+  f.Prompt("alpha");
+  ASSERT_TRUE(f.Finish());
+  f.Prompt("gamma");
+  ASSERT_TRUE(f.Finish());
+  EXPECT_TRUE(f.Status() == RunResult::Status::kModelError);
+  EXPECT_TRUE(f.result->error.starts_with(
+      "Context overflow recovery failed after one compact-and-retry attempt. Try reducing "
+      "context or switching to a larger-context model.\n"));
+  EXPECT_TRUE(Has(f.result->error, "maximum context length is 1000 tokens"));
+  EXPECT_EQ(f.model.server.requests().size(), size_t{5});
+  EXPECT_EQ(Records(f), size_t{1});
+
+  // Without compaction it is the plain error.
+  Fixture g;
+  g.Tight(1);
+  g.config.compaction.enabled = false;
+  g.model.script = {overflow, Text("no")};
+  g.Prompt("alpha");
+  ASSERT_TRUE(g.Finish());
+  EXPECT_TRUE(g.Status() == RunResult::Status::kModelError);
+  EXPECT_TRUE(g.result->error.starts_with("http: HTTP 400"));
+  EXPECT_EQ(g.model.server.requests().size(), size_t{1});
+
+  // Nothing to compact: the plain error too.
+  Fixture h;
+  h.config.compaction = {true, 1000, 100, 20000};
+  h.model.script = {overflow, Text("no")};
+  h.Prompt("alpha");
+  ASSERT_TRUE(h.Finish());
+  EXPECT_TRUE(h.Status() == RunResult::Status::kModelError);
+  EXPECT_TRUE(h.result->error.starts_with("http: HTTP 400"));
+}
+
+MINISWE_TEST(Compaction_AnOverflowInsideAStreamIsNotRetried) {
+  Fixture f;
+  f.Tight(1);
+  f.model.script = {Text("beta"),
+                    {.text = "par", .stream_error = "This model's maximum context length is 1000 tokens"},
+                    Text("HISTORY"), Text("TURN"), Text("ok")};
+  f.Prompt("alpha");
+  ASSERT_TRUE(f.Finish());
+  f.Prompt("gamma");
+  ASSERT_TRUE(f.Finish());
+  EXPECT_TRUE(f.Status() == RunResult::Status::kStopped);
+  EXPECT_EQ(f.model.server.requests().size(), size_t{5});
+  EXPECT_EQ(Count(f.events, "retry"), size_t{0});
+  // What arrived of the reply is recorded as failed.
+  const base::DictValue& partial = f.Get().messages()[4].GetDict();
+  EXPECT_EQ(*partial.FindString("content"), std::string("par"));
+  EXPECT_TRUE(*partial.FindDict("extra")->FindBool("partial"));
+
+  // Other errors of that kind are still retried.
+  Fixture g;
+  g.model.script = {{.stream_error = "overloaded"}, Text("ok")};
+  g.Prompt("alpha");
+  ASSERT_TRUE(g.Finish());
+  EXPECT_EQ(Count(g.events, "retry"), size_t{1});
+}
+
+MINISWE_TEST(Compaction_ACutShortReplyIsCompactedOnceAndAskedAgain) {
+  Fixture f;
+  f.Tight(1);
+  Reply cut = Text("cut");
+  cut.finish = "length";
+  cut.completion_tokens = 5;
+  f.model.script = {Text("beta"), cut, Text("HISTORY"), Text("TURN"), Text("ok")};
+  f.Prompt("alpha");
+  ASSERT_TRUE(f.Finish());
+  f.Prompt("gamma");
+  ASSERT_TRUE(f.Finish());
+  ASSERT_TRUE(f.model.server.requests().size() == 5);
+  EXPECT_EQ(Join(f.Sent(4)),
+            Join({Wrapped("HISTORY\n\n---\n\n**Turn Context (split turn):**\n\nTURN")}));
+  const base::DictValue& partial = f.Get().messages()[4].GetDict();
+  EXPECT_EQ(*partial.FindString("content"), std::string("cut"));
+  EXPECT_TRUE(*partial.FindDict("extra")->FindBool("partial"));
+  EXPECT_TRUE(partial.FindDict("extra")->FindDict("response") != nullptr);
+  EXPECT_EQ(Join(f.compaction_starts), std::string("overflow\n"));
+
+  // Cut short again: it stays a reply.
+  Reply cut_again = cut;
+  cut_again.text = "cut again";
+  f.model.script = {cut_again, Text("H2"), Text("T2"), cut_again};
+  f.Prompt("omega");
+  ASSERT_TRUE(f.Finish());
+  EXPECT_TRUE(f.Status() == RunResult::Status::kStopped);
+  EXPECT_EQ(f.History().back(), std::string("assistant:cut again"));
+  EXPECT_EQ(f.model.server.requests().size(), size_t{9});
+  EXPECT_EQ(Records(f), size_t{2});
+
+  // Used up the output limit: not the context's fault.
+  Fixture g;
+  g.Tight(1);
+  Reply long_reply = cut;
+  long_reply.completion_tokens = 20000;
+  g.model.script = {Text("beta"), long_reply, Text("no")};
+  g.Prompt("alpha");
+  ASSERT_TRUE(g.Finish());
+  g.Prompt("gamma");
+  ASSERT_TRUE(g.Finish());
+  EXPECT_EQ(g.model.server.requests().size(), size_t{2});
+  EXPECT_EQ(g.Get().n_calls(), 2);
+  EXPECT_EQ(g.History().back(), std::string("assistant:cut"));
+
+  // Too short a history to compact: the reply stays.
+  Fixture h;
+  h.config.compaction = {true, 1000, 100, 20000};
+  h.model.script = {cut_again, Text("no")};
+  h.Prompt("alpha");
+  ASSERT_TRUE(h.Finish());
+  EXPECT_TRUE(h.Status() == RunResult::Status::kStopped);
+  EXPECT_EQ(h.History().back(), std::string("assistant:cut again"));
+  EXPECT_EQ(h.model.server.requests().size(), size_t{1});
+}
+
+MINISWE_TEST(Compaction_ReachedCostLimitSendsNoSummaryRequest) {
+  Fixture f;
+  f.Tight();
+  f.config.cost_limit = 1.0;
+  f.model.script = {Used(Text("beta"), 950, 1.5), Text("never")};
+  f.Prompt("alpha");
+  ASSERT_TRUE(f.Finish());
+  f.Prompt("gamma");
+  ASSERT_TRUE(f.Finish());
+  EXPECT_TRUE(f.Status() == RunResult::Status::kLimitsExceeded);
+  EXPECT_EQ(f.model.server.requests().size(), size_t{1});
+  EXPECT_EQ(Records(f), size_t{0});
+
+  // The summary is paid for and counts, though the limit then ends the run.
+  Fixture g;
+  g.Tight();
+  g.config.cost_limit = 0.5;
+  g.model.script = {Text("beta"), Used(Text("delta"), 950, 0.1), Used(Text("SUMMARY"), 10, 0.6),
+                    Text("never")};
+  g.Prompt("alpha");
+  ASSERT_TRUE(g.Finish());
+  g.Prompt("gamma");
+  ASSERT_TRUE(g.Finish());
+  g.Prompt("omega");
+  ASSERT_TRUE(g.Finish());
+  EXPECT_TRUE(g.Status() == RunResult::Status::kLimitsExceeded);
+  EXPECT_EQ(g.model.server.requests().size(), size_t{3});
+  EXPECT_TRUE(std::abs(g.Get().cost() - 0.7) < 1e-9);
+  EXPECT_EQ(g.History().back(), std::string("user:omega"));
+  EXPECT_EQ(Records(g), size_t{1});
+}
+
+MINISWE_TEST(Compaction_AFailedSummaryChangesNothingAndTheRunGoesOn) {
+  struct Case {
+    Reply summary;
+    std::string error;
+  };
+  const Case cases[] = {
+      {{.status = 400, .error = "bad request"}, "Summarization failed: http: HTTP 400: bad request"},
+      {{.text = "half", .finish = "length", .cost = 0.25},
+       "Summarization failed: generation hit the token cap and the summary is incomplete"},
+      {Calls({Wait("x")}), "Summarization attempted to call a tool"},
+      {Text(""), "Summarization failed: the model sent no summary"},
+      {Text("  \n"), "Summarization failed: the model sent no summary"},
+  };
+  for (const Case& c : cases) {
+    Fixture f;
+    f.Tight();
+    TalkUntilFull(f);
+    f.model.script = {c.summary, Text("epsilon")};
+    f.Prompt("omega");
+    ASSERT_TRUE(f.Finish());
+    EXPECT_TRUE(f.Status() == RunResult::Status::kStopped);
+    ASSERT_TRUE(f.model.server.requests().size() == 4);
+    ASSERT_TRUE(f.compaction_ends.size() == 1);
+    EXPECT_TRUE(f.compaction_ends[0].is_error);
+    EXPECT_FALSE(f.compaction_ends[0].aborted);
+    EXPECT_EQ(f.compaction_ends[0].text, c.error);
+    // The history is as it was, and the message of the user is still sent.
+    EXPECT_EQ(Records(f), size_t{0});
+    EXPECT_EQ(Join(f.Sent(3)), Join({"user:alpha", "assistant:beta", "user:gamma",
+                                     "assistant:delta", "user:omega"}));
+    EXPECT_TRUE(f.waiting.started.empty());
+    EXPECT_EQ(f.Get().n_calls(), 3);
+    if (c.summary.cost) EXPECT_EQ(f.Get().cost(), 0.25);  // paid for, though not used
+  }
+}
+
+MINISWE_TEST(Compaction_ASummaryRequestIsRetriedLikeOthers) {
+  Fixture f;
+  f.Tight();
+  TalkUntilFull(f);
+  f.model.script = {{.status = 500}, {.status = 429}, Text("SUMMARY"), Text("epsilon")};
+  f.events.clear();
+  f.Prompt("omega");
+  ASSERT_TRUE(f.Finish());
+  EXPECT_TRUE(f.Status() == RunResult::Status::kStopped);
+  EXPECT_EQ(f.model.server.requests().size(), size_t{6});
+  EXPECT_EQ(Records(f), size_t{1});
+  size_t start = 0, retry = 0, end = 0;
+  ASSERT_TRUE(IndexOf(f.events, "compaction_start", 0, &start));
+  ASSERT_TRUE(IndexOf(f.events, "retry", start, &retry));
+  ASSERT_TRUE(IndexOf(f.events, "compaction_end", retry, &end));
+  EXPECT_EQ(Count(f.events, "retry"), size_t{2});
+  // Each request has its own count: three failures in a row would end a request's retries.
+  Fixture g;
+  g.Tight();
+  TalkUntilFull(g);
+  g.model.script = {{.status = 500}, {.status = 500}, {.status = 500}, {.status = 500},
+                    Text("epsilon")};
+  g.Prompt("omega");
+  ASSERT_TRUE(g.Finish());
+  EXPECT_EQ(g.model.server.requests().size(), size_t{7});
+  ASSERT_TRUE(g.compaction_ends.size() == 1);
+  EXPECT_TRUE(g.compaction_ends[0].is_error);
+  EXPECT_TRUE(Has(g.compaction_ends[0].text, "HTTP 500"));
+  EXPECT_EQ(Records(g), size_t{0});
+  EXPECT_TRUE(g.Status() == RunResult::Status::kStopped);
+
+  // A summary request that is too large itself would only fail again.
+  Fixture h;
+  h.Tight();
+  TalkUntilFull(h);
+  h.model.script = {{.stream_error = "maximum context length is 1000 tokens"}, Text("epsilon")};
+  h.Prompt("omega");
+  ASSERT_TRUE(h.Finish());
+  EXPECT_EQ(h.model.server.requests().size(), size_t{4});
+  EXPECT_EQ(Records(h), size_t{0});
+}
+
+MINISWE_TEST(Compaction_AbortDuringTheSummaryChangesNothing) {
+  Fixture f;
+  f.Tight();
+  TalkUntilFull(f);
+  f.model.script = {{.text = "part", .hang = true}, Text("never")};
+  f.Prompt("omega");
+  ASSERT_TRUE(RunUntil([&] { return f.model.server.requests().size() == 3; }));
+  f.Get().Abort();
+  ASSERT_TRUE(f.Finish());
+  EXPECT_TRUE(f.Status() == RunResult::Status::kAborted);
+  EXPECT_EQ(Records(f), size_t{0});
+  ASSERT_TRUE(f.compaction_ends.size() == 1);
+  EXPECT_TRUE(f.compaction_ends[0].is_error);
+  EXPECT_TRUE(f.compaction_ends[0].aborted);
+  EXPECT_EQ(f.compaction_ends[0].text, std::string("Operation aborted"));
+  // The message that came with the run was added, as when any run is aborted.
+  EXPECT_EQ(f.History().back(), std::string("user:omega"));
+  EXPECT_EQ(f.model.server.requests().size(), size_t{3});
+  EXPECT_FALSE(f.Get().running());
+  // The next run starts afresh, and compacts.
+  f.model.script = {Text("SUMMARY"), Text("epsilon")};
+  f.Prompt("sigma");
+  ASSERT_TRUE(f.Finish());
+  EXPECT_EQ(Records(f), size_t{1});
+}
+
+MINISWE_TEST(Compaction_AbortWhileWaitingToRetryTheSummary) {
+  Fixture f;
+  f.Tight();
+  f.config.retry_base_delay = base::Seconds(30);
+  f.config.max_retry_delay = base::Seconds(30);
+  TalkUntilFull(f);
+  f.model.script = {{.status = 500}, Text("never")};
+  f.Prompt("omega");
+  ASSERT_TRUE(RunUntil([&] { return Count(f.events, "retry") == 1; }));
+  f.Get().Abort();
+  ASSERT_TRUE(f.Finish());
+  EXPECT_TRUE(f.Status() == RunResult::Status::kAborted);
+  EXPECT_EQ(f.model.server.requests().size(), size_t{3});
+  EXPECT_EQ(Records(f), size_t{0});
+  ASSERT_TRUE(f.compaction_ends.size() == 1);
+  EXPECT_TRUE(f.compaction_ends[0].aborted);
+  EXPECT_EQ(Count(f.events, "turn_end"), size_t{3});  // the run did end its turn once
+  Settle();
+  EXPECT_EQ(f.model.server.requests().size(), size_t{3});
+}
+
+MINISWE_TEST(Compaction_AbortFromEvents) {
+  for (const Event::Type at : {Event::Type::kCompactionStart, Event::Type::kRetry,
+                               Event::Type::kCompactionEnd}) {
+    Fixture f;
+    f.Tight();
+    TalkUntilFull(f);
+    f.model.script = {{.status = 500}, Text("SUMMARY"), Text("never")};
+    f.on_event = [&f, at](const Event& event) {
+      if (event.type == at) f.Get().Abort();
+    };
+    f.Prompt("omega");
+    ASSERT_TRUE(f.Finish());
+    EXPECT_TRUE(f.Status() == RunResult::Status::kAborted);
+    ASSERT_TRUE(f.compaction_ends.size() == 1);
+    EXPECT_EQ(f.compaction_ends[0].aborted, at != Event::Type::kCompactionEnd);
+    // The first request of the summary fails with 500 and so asks for a retry.
+    const size_t requests = at == Event::Type::kCompactionStart ? 2
+                            : at == Event::Type::kRetry         ? 3
+                                                                : 4;
+    EXPECT_EQ(f.model.server.requests().size(), requests);
+    // The end of a compaction that worked is too late to be taken back.
+    EXPECT_EQ(Records(f), at == Event::Type::kCompactionEnd ? size_t{1} : size_t{0});
+    Settle();
+  }
+}
+
+MINISWE_TEST(Compaction_QueuedMessagesAreDelivered) {
+  Fixture f;
+  f.Tight();
+  TalkUntilFull(f);
+  f.on_event = [&f](const Event& event) {
+    if (event.type != Event::Type::kCompactionStart) return;
+    f.Get().Steer("steer");
+    f.Get().FollowUp("later");
+  };
+  f.model.script = {Text("SUMMARY"), Text("epsilon"), Text("zeta")};
+  f.Prompt("omega");
+  ASSERT_TRUE(f.Finish());
+  EXPECT_TRUE(f.Status() == RunResult::Status::kStopped);
+  ASSERT_TRUE(f.model.server.requests().size() == 5);
+  EXPECT_EQ(Join(f.Sent(3)), Join({Wrapped("SUMMARY"), "user:gamma", "assistant:delta",
+                                   "user:omega", "user:steer"}));
+  EXPECT_EQ(Join(f.Sent(4)), Join({Wrapped("SUMMARY"), "user:gamma", "assistant:delta",
+                                   "user:omega", "user:steer", "assistant:epsilon",
+                                   "user:later"}));
+}
+
+MINISWE_TEST(Compaction_ManualWithAFocus) {
+  Fixture f;
+  f.Tight();
+  f.config.compaction.enabled = false;  // /compact works anyway
+  f.config.cost_limit = 0.01;           // and whatever the limits (the cost is over it)
+  f.model.script = {Used(Text("beta"), 10, 0.005), Used(Text("delta"), 10, 0.005),
+                    Used(Text("SUMMARY"), 10, 0.5), Text("epsilon")};
+  f.Prompt("alpha");
+  ASSERT_TRUE(f.Finish());
+  f.Prompt("gamma");
+  ASSERT_TRUE(f.Finish());
+  f.events.clear();
+  bool done = false;
+  f.Get().Compact("the parser", base::BindOnce([](bool* done) { *done = true; }, &done));
+  EXPECT_TRUE(f.Get().running());
+  EXPECT_FALSE(done);  // never from the call
+  ASSERT_TRUE(RunUntil([&] { return done; }));
+  EXPECT_FALSE(f.Get().running());
+  EXPECT_EQ(Join(f.events), std::string("compaction_start\ncompaction_end\n"));  // no run
+  EXPECT_EQ(Join(f.compaction_starts), std::string("manual\n"));
+  ASSERT_TRUE(f.compaction_ends.size() == 1);
+  EXPECT_FALSE(f.compaction_ends[0].is_error);
+  EXPECT_TRUE(f.compaction_ends[0].tokens_before > 0);
+  EXPECT_TRUE(Has(f.Sent(2)[0], "\n\nAdditional focus: the parser"));
+  EXPECT_EQ(*Record(f)->FindDict("extra")->FindString("reason"), std::string("manual"));
+  EXPECT_EQ(f.Get().n_calls(), 2);
+  EXPECT_TRUE(f.Get().cost() > 0.5);
+
+  // The next message is sent after the summary (if the cost limit lets it).
+  f.Get().SetLimits(0, 0);
+  f.Prompt("omega");
+  ASSERT_TRUE(f.Finish());
+  EXPECT_EQ(Join(f.Sent(3)), Join({Wrapped("SUMMARY"), "user:gamma", "assistant:delta",
+                                   "user:omega"}));
+}
+
+MINISWE_TEST(Compaction_ManualFindsNothingToCompact) {
+  Fixture f;
+  bool done = false;
+  f.Get().Compact("", base::BindOnce([](bool* done) { *done = true; }, &done));
+  EXPECT_FALSE(done);
+  ASSERT_TRUE(RunUntil([&] { return done; }));
+  EXPECT_EQ(Join(f.events), std::string("compaction_end\n"));  // no start
+  ASSERT_TRUE(f.compaction_ends.size() == 1);
+  EXPECT_TRUE(f.compaction_ends[0].is_error);
+  EXPECT_FALSE(f.compaction_ends[0].aborted);
+  EXPECT_EQ(f.compaction_ends[0].text, std::string("Nothing to compact"));
+  EXPECT_EQ(f.model.server.requests().size(), size_t{0});
+  EXPECT_FALSE(f.Get().running());
+
+  // A short conversation.
+  f.model.script = {Text("beta")};
+  f.Prompt("alpha");
+  ASSERT_TRUE(f.Finish());
+  done = false;
+  f.Get().Compact("", base::BindOnce([](bool* done) { *done = true; }, &done));
+  ASSERT_TRUE(RunUntil([&] { return done; }));
+  EXPECT_EQ(f.compaction_ends.size(), size_t{2});
+  EXPECT_EQ(f.compaction_ends[1].text, std::string("Nothing to compact"));
+  EXPECT_EQ(f.model.server.requests().size(), size_t{1});
+}
+
+MINISWE_TEST(Compaction_ManualAbortAndDestruction) {
+  Fixture f;
+  f.Tight();
+  TalkUntilFull(f);
+  f.model.script = {{.text = "part", .hang = true}};
+  bool done = false;
+  f.Get().Compact("", base::BindOnce([](bool* done) { *done = true; }, &done));
+  ASSERT_TRUE(RunUntil([&] { return f.model.server.requests().size() == 3; }));
+  f.Get().Abort();
+  ASSERT_TRUE(RunUntil([&] { return done; }));
+  ASSERT_TRUE(f.compaction_ends.size() == 1);
+  EXPECT_TRUE(f.compaction_ends[0].aborted);
+  EXPECT_EQ(Records(f), size_t{0});
+  EXPECT_FALSE(f.Get().running());
+
+  // Destroyed meanwhile: |done| runs once, from the destructor.
+  f.model.script = {{.text = "part", .hang = true}};
+  int calls = 0;
+  f.Get().Compact("", base::BindOnce([](int* calls) { ++*calls; }, &calls));
+  ASSERT_TRUE(RunUntil([&] { return f.model.server.requests().size() == 4; }));
+  f.agent.reset();
+  EXPECT_EQ(calls, 1);
+  Settle();
+  EXPECT_EQ(calls, 1);
+}
+
+MINISWE_TEST(Compaction_DestructionDuringASummaryOfARun) {
+  Fixture f;
+  f.Tight();
+  TalkUntilFull(f);
+  f.model.script = {{.text = "part", .hang = true}};
+  f.Prompt("omega");
+  ASSERT_TRUE(RunUntil([&] { return f.model.server.requests().size() == 3; }));
+  f.agent.reset();
+  EXPECT_TRUE(f.Status() == RunResult::Status::kAborted);
+  Settle();
+
+  // And while it waits to try again.
+  Fixture g;
+  g.Tight();
+  g.config.retry_base_delay = base::Seconds(30);
+  TalkUntilFull(g);
+  g.model.script = {{.status = 500}};
+  g.Prompt("omega");
+  ASSERT_TRUE(RunUntil([&] { return Count(g.events, "retry") == 1; }));
+  g.agent.reset();
+  EXPECT_TRUE(g.Status() == RunResult::Status::kAborted);
+  Settle();
+}
+
+MINISWE_TEST(Compaction_TrajectoryHoldsEverything) {
+  base::ScopedTempDir dir;
+  ASSERT_TRUE(dir.CreateUniqueTempDir());
+  Fixture f;
+  f.Tight();
+  f.config.output_path = dir.GetPath().Append("run.json");
+  f.model.script = {Text("beta"), Used(Text("delta"), 950), Text("SUMMARY"), Text("epsilon"),
+                    Text("SUMMARY TWO")};
+  f.Prompt("alpha");
+  ASSERT_TRUE(f.Finish());
+  f.Prompt("gamma");
+  ASSERT_TRUE(f.Finish());
+  f.Prompt("omega");
+  ASSERT_TRUE(f.Finish());
+  // A manual compaction saves too, and keeps how the last run ended.
+  f.Get().Compact("", base::DoNothing());
+  ASSERT_TRUE(RunUntil([&] { return !f.Get().running(); }));
+  std::string json;
+  ASSERT_TRUE(base::ReadFileToString(f.config.output_path, &json));
+  const auto trajectory = base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
+  ASSERT_TRUE(trajectory.has_value());
+  EXPECT_EQ(*trajectory->FindStringByDottedPath("info.exit_status"), std::string("Stopped"));
+  const base::DictValue* agent_config = trajectory->FindDictByDottedPath("info.config.agent");
+  ASSERT_TRUE(agent_config != nullptr);
+  const base::DictValue* compaction = agent_config->FindDict("compaction");
+  ASSERT_TRUE(compaction != nullptr);
+  EXPECT_EQ(*compaction->FindBool("enabled"), true);
+  EXPECT_EQ(*compaction->FindDouble("context_window"), 1000.0);
+  EXPECT_EQ(*compaction->FindDouble("reserve"), 100.0);
+  EXPECT_EQ(*compaction->FindDouble("keep_recent"), 2.0);
+  const base::ListValue* messages = trajectory->FindList("messages");
+  ASSERT_TRUE(messages != nullptr);
+  EXPECT_EQ(messages->size(), f.Get().messages().size());
+  size_t records = 0;
+  for (const base::Value& m : *messages) {
+    if (*m.GetDict().FindString("role") != "compaction") continue;
+    ++records;
+    const base::DictValue* extra = m.GetDict().FindDict("extra");
+    EXPECT_TRUE(extra->FindInt("first_kept").has_value());
+    EXPECT_TRUE(extra->FindDouble("tokens_before").has_value());
+    EXPECT_TRUE(*extra->FindDouble("tokens_after") > 0);
+    EXPECT_TRUE(extra->FindString("reason") != nullptr);
+    EXPECT_TRUE(extra->FindList("read_files") != nullptr);
+    EXPECT_TRUE(extra->FindDouble("timestamp").has_value());
+  }
+  EXPECT_EQ(records, size_t{2});
+  // What was summarized is still there.
+  EXPECT_EQ(*(*messages)[1].GetDict().FindString("content"), std::string("alpha"));
 }
