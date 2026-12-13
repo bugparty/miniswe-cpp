@@ -52,8 +52,8 @@ They need `/bin/bash` and util-linux `setsid`; no root, network or Docker. The t
 
 | Program | Coverage |
 | --- | --- |
-| `pi_unittests` | truncation, edit matching with fuzzy fallback, paths, output accumulation, with cases from pi's tests |
-| `pi_integration_tests` | the four tools on real files and commands (ranges, special files, edits, long and endless output, timeout, cancellation); the agent loop against a streaming mock model (order of results, parallelism, queues, truncated replies, aborts, blocking without approval, retries, limits, trajectory); the session with scripted answers (approval, end of input, interrupts, fixing a bug); prompt and context files. Needs `MINISWE_INTEGRATION_TESTS` |
+| `pi_unittests` | truncation, edit matching with fuzzy fallback, paths, output accumulation, with cases from pi's tests; compaction: token estimate, what is cut, prompts, overflow errors |
+| `pi_integration_tests` | the four tools on real files and commands (ranges, special files, edits, long and endless output, timeout, cancellation); the agent loop against a streaming mock model (order of results, parallelism, queues, truncated replies, aborts, blocking without approval, retries, limits, compaction and recovery from an overflow, trajectory); the session with scripted answers (approval, end of input, interrupts, `/compact`, fixing a bug); prompt and context files. Needs `MINISWE_INTEGRATION_TESTS` |
 
 ## Coverage
 `tools/coverage.sh <build-dir> <report-file>` builds with Clang source-based coverage, runs all tests, prints line coverage per file of `src/` and writes the `llvm-cov` report that the SonarQube workflow uploads. It downloads `llvm-cov` and `llvm-profdata` of the pinned Clang's revision, checked by SHA-256. The `miniswe` program itself is not started by any test.

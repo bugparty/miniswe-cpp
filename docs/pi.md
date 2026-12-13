@@ -41,19 +41,39 @@ The system prompt includes `~/.config/miniswe/AGENTS.md` and, from the root down
 
 Exit codes: 0 the agent stopped by itself, 3 a limit, 5 model error, 130 interrupted or cancelled.
 
+## Context compaction
+
+When the conversation grows to within 16384 tokens of the context window, the model is asked to summarize the older messages. From then on it is sent the summary and about the last 20000 tokens unchanged. This is checked before each message of yours and between the steps of a run. If the provider refuses a request as too large, the same is done once and the request sent again.
+
+- **`--context-window=N`** (or `MINISWE_CONTEXT_WINDOW`): the size of the model's window in tokens, 128000 by default. Set it if your model's is smaller: otherwise compaction starts only with an error, and a server that silently drops the beginning is not noticed. With 16384 or less, every step would compact.
+- **`/compact [focus]`** at the `>` prompt compacts now; `focus` says what the summary should stress.
+- **`--no-compaction`** turns off the automatic kind.
+
+```text
+> /compact the parser work
+Compacting the conversation...
+Compacted: about 112000 -> 24000 tokens.
+```
+
+A summary loses detail, including the wording of your first message. It takes one or two model requests, which count towards the cost limit but not as steps. If it fails or you press Ctrl+C, nothing is replaced. The trajectory keeps every message; a compaction is an entry with the role `compaction`.
+
+The size is what the provider reported with the last reply, plus an estimate for what came after it. The estimate does not know the model's tokenizer: in a [measurement](superpowers/specs/2026-12-12-pi-compaction-design.md#token-estimate) it was off by 11% in the median.
+
 ## Using it from C++
 
-The library is `pi`. `pi::Agent` (`pi/agent.h`) is the loop: `Prompt`, `Continue`, `Steer`, `FollowUp`, `Abort`, with events like pi's and one more for a retry. It runs no tool unless its approval callback allows it. `pi::Tool` (`pi/tool.h`) is the interface for further tools, and `pi::Session` (`pi/session.h`) is the conversation the program uses.
+The library is `pi`. `pi::Agent` (`pi/agent.h`) is the loop: `Prompt`, `Continue`, `Steer`, `FollowUp`, `Compact`, `Abort`, with events like pi's and more for retries and compaction. It runs no tool unless its approval callback allows it. `pi::Tool` (`pi/tool.h`) is the interface for further tools, and `pi::Session` (`pi/session.h`) is the conversation the program uses.
 
 `Steer` and `FollowUp` cannot be used from the keyboard yet.
 
 ## Differences from pi
 
-Only the core harness is ported: no session tree, resume, compaction, skills, prompt templates, extensions, MCP, full-screen interface, RPC mode, other provider APIs or images. A long conversation can exceed the model's context window; the provider's error then ends the run. Other differences:
+Only the core harness is ported: no session tree, resume, skills, prompt templates, extensions, MCP, full-screen interface, RPC mode, other provider APIs or images. Other differences:
 
 | Topic | Here |
 | --- | --- |
 | Approval | asked by default; pi runs tools directly |
+| Token estimate for compaction | by kinds of characters; pi divides the length by 4 |
+| Compaction after an answer | waits for the next message; pi compacts at once |
 | Fuzzy matching in `edit` | of Unicode NFKC only the fullwidth ASCII forms, because the Foundation has no ICU |
 | An abort after a file was written | the result says it was written |
 | Command environment | the `LocalEnvironment` allowlist; no `PI_*` variables |

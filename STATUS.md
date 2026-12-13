@@ -2,7 +2,7 @@
 
 Current milestone: M3 implemented, in review; M2 in review. Build: Release and Debug build and pass on the host below. CI (`.github/workflows/ci.yml`) builds and tests Release, Debug, ASan and UBSan on Ubuntu 24.04.
 
-**The pi harness** (`miniswe --harness=pi`, [docs/pi.md](docs/pi.md)): implemented on 2026-12-12, in review.
+**The pi harness** (`miniswe --harness=pi`, [docs/pi.md](docs/pi.md)): implemented on 2026-12-12 with context compaction, in review.
 
 **Known blockers:** none.
 
@@ -23,13 +23,17 @@ Same host as below. All eight test programs passed in Release, Debug (DCHECKs), 
 
 | Program | Cases |
 | --- | --- |
-| `pi_unittests` | 17 |
-| `pi_integration_tests` (tools, agent loop, session) | 44 |
+| `pi_unittests` | 32 |
+| `pi_integration_tests` (tools, agent loop, session, compaction) | 73 |
 | the six earlier programs | 17, 20, 19, 43, 38, 31 |
 
-Sanitizers do not instrument the prebuilt Foundation. `pi_integration_tests` also passed 24 runs, eight at once, in Release and in ASan. The `miniswe --harness=pi` program was driven by a script through a pseudo-terminal against a local scripted model: context file, streamed reply, read, approval of bash and edit, rejection, `/y`, Ctrl+C during a command and return to the prompt, a second message, quitting, trajectory. That script is not part of the repository.
+Sanitizers do not instrument the prebuilt Foundation. `pi_integration_tests` also passed 24 runs, eight at once, in Release and in ASan. The `miniswe --harness=pi` program was driven by a script through a pseudo-terminal against a local scripted model: context file, streamed reply, read, approval of bash and edit, rejection, `/y`, Ctrl+C during a command and return to the prompt, a second message, quitting, trajectory. That script is not part of the repository. The numbers of this paragraph are from before compaction was added.
 
-Not verified: **any run with a live model**, providers' handling of streamed tool calls with these four tools, long conversations up to a context limit, the limit prompts on a real terminal, CI, coverage.
+With compaction: `pi_integration_tests` passed 24 runs, eight at once, in Release. Another script drove the program in a pseudo-terminal: an automatic compaction, `/compact` with a focus, nothing to compact, Ctrl+C during a summary, and the conversation going on after each.
+
+The token estimate was compared with seven tokenizers on 125 samples (median error 11%; more than 25% too low in 4%) with a Python prototype. The C++ version counts the same as the prototype within 1.5% on files of this repository and on texts in 12 languages, except Hindi (33% lower) and Thai (15% lower), where it does not split words at combining marks; against the tokenizers that is no worse.
+
+Not verified: **any run with a live model**, providers' handling of streamed tool calls with these four tools, the quality of the summaries, providers' real overflow errors (their texts are taken from pi), the limit prompts on a real terminal, CI, coverage.
 
 The environment gained `CommandRequest::stream_only`; `DefaultAgent`'s history helpers moved to `agent/chat_history` without a change in behaviour.
 
