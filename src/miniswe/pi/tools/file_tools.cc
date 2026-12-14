@@ -438,6 +438,10 @@ class EditTool : public FileTool {
     const std::string* old_text = arguments.FindString("oldText");
     const std::string* new_text = arguments.FindString("newText");
     if (!old_text || !new_text) return;
+    if (base::DictValue* single = arguments.FindDict("edits")) {
+      base::DictValue first = std::move(*single);
+      arguments.Set("edits", base::ListValue().Append(std::move(first)));
+    }
     base::DictValue edit =
         base::DictValue().Set("oldText", *old_text).Set("newText", *new_text);
     if (base::ListValue* edits = arguments.FindList("edits")) edits->Append(std::move(edit));

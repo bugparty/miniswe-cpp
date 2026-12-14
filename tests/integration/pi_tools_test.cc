@@ -312,6 +312,11 @@ MINISWE_TEST(Tools_ArgumentsAreCheckedAndRepaired) {
   EXPECT_EQ(check("edit", R"({"path":"f","edits":{"oldText":"a","newText":"b"}})"), edit);
   EXPECT_EQ(check("edit", R"({"path":"f","edits":"[{\"oldText\":\"a\",\"newText\":\"b\"}]"})"), edit);
   EXPECT_TRUE(Has(check("edit", R"({"path":"f","edits":[{"oldText":"a"}]})"), "edits.0.newText: missing"));
+  // One edit as an object and another at the top: neither is lost.
+  const std::string both =
+      R"({"edits":[{"newText":"b","oldText":"a"},{"newText":"d","oldText":"c"}],"path":"f"})";
+  EXPECT_EQ(check("edit", R"({"path":"f","edits":{"oldText":"a","newText":"b"},"oldText":"c","newText":"d"})"), both);
+  EXPECT_EQ(check("edit", R"({"path":"f","edits":"{\"oldText\":\"a\",\"newText\":\"b\"}","oldText":"c","newText":"d"})"), both);
 }
 
 MINISWE_TEST(Tools_BashReportsOutputAndExit) {

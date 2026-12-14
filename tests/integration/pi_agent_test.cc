@@ -375,6 +375,18 @@ MINISWE_TEST(Agent_AbortDuringToolsGivesEveryCallAResult) {
                         "tool:Operation aborted\n"));
 }
 
+MINISWE_TEST(Agent_ALimitOfNoParallelToolsMeansOne) {
+  Fixture f;
+  f.config.max_parallel_tools = 0;
+  f.model.script = {Calls({Wait("a"), Wait("b")}), Text("done")};
+  f.Prompt("go");
+  ASSERT_TRUE(RunUntil([&] { return f.waiting.started.size() == 1; }));
+  f.waiting.Finish("a", "A");
+  ASSERT_TRUE(RunUntil([&] { return f.waiting.started.size() == 2; }));
+  f.waiting.Finish("b", "B");
+  ASSERT_TRUE(f.Finish());
+}
+
 MINISWE_TEST(Agent_AbortAtAnApprovalIgnoresTheLateAnswer) {
   Fixture f;
   f.approve_all = false;

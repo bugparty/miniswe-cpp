@@ -38,7 +38,7 @@ struct AgentConfig {
   int max_retries = 3;                  ///< of a failed model request; tools are never retried
   base::TimeDelta retry_base_delay = base::Seconds(2);  ///< doubles with each retry
   base::TimeDelta max_retry_delay = base::Seconds(60);
-  size_t max_parallel_tools = 16;       ///< as many as the environment runs at once
+  size_t max_parallel_tools = 16;       ///< as many as the environment runs at once; 0 is 1
   base::FilePath output_path;           ///< trajectory file; empty = do not save
   CompactionSettings compaction;
 };

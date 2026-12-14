@@ -719,7 +719,7 @@ void Agent::OnApproval(size_t index, Approval approval) {
 }
 
 void Agent::StartTools() {
-  while (!ready_.empty() && running_tools_ < config_.max_parallel_tools) {
+  while (!ready_.empty() && running_tools_ < std::max<size_t>(config_.max_parallel_tools, 1)) {
     const size_t i = ready_.front();
     ready_.pop_front();
     if (aborted_) {
