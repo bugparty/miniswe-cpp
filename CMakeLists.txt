@@ -116,6 +116,14 @@ set_source_files_properties(src/miniswe/agent/template_renderer.cc
   PROPERTIES COMPILE_OPTIONS "-fexceptions;-frtti")
 target_link_libraries(template_renderer PRIVATE foundation::foundation)
 
+# Keys, text editing and drawing of the interactive terminal: no I/O, no agent.
+add_library(terminal STATIC
+  src/miniswe/terminal/editor.cc
+  src/miniswe/terminal/key_decoder.cc
+  src/miniswe/terminal/live_screen.cc)
+target_include_directories(terminal PUBLIC "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}")
+target_link_libraries(terminal PUBLIC foundation::foundation)
+
 # The agent: a port of mini-swe-agent on top of the client and the environment.
 add_library(agent STATIC
   src/miniswe/agent/chat_history.cc
@@ -166,6 +174,12 @@ add_executable(agent_unittests
   tests/unit/unittest_main.cc)
 target_link_libraries(agent_unittests PRIVATE agent)
 add_test(NAME agent_unittests COMMAND agent_unittests)
+
+add_executable(terminal_unittests
+  tests/unit/terminal_unittest.cc
+  tests/unit/unittest_main.cc)
+target_link_libraries(terminal_unittests PRIVATE terminal)
+add_test(NAME terminal_unittests COMMAND terminal_unittests)
 
 add_executable(pi_unittests
   tests/unit/pi_unittest.cc

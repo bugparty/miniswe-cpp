@@ -11,25 +11,14 @@
 #ifndef MINISWE_CLI_LINE_EDITOR_H_
 #define MINISWE_CLI_LINE_EDITOR_H_
 
-#include <locale.h>
-#include <wchar.h>
-
 #include <algorithm>
 #include <cstddef>
 #include <string>
 #include <vector>
 
-namespace miniswe::cli {
+#include "miniswe/terminal/width.h"
 
-/// Terminal columns of a code point (0 for combining marks, -1 if not printable).
-inline int ColumnsOf(char32_t c) {
-  static const locale_t utf8 = newlocale(LC_CTYPE_MASK, "C.UTF-8", static_cast<locale_t>(0));
-  if (!utf8) return c < 0x80 ? 1 : 2;
-  const locale_t previous = uselocale(utf8);
-  const int columns = wcwidth(static_cast<wchar_t>(c));
-  uselocale(previous);
-  return columns;
-}
+namespace miniswe::cli {
 
 class LineEditor {
  public:
@@ -216,7 +205,7 @@ class LineEditor {
   }
 
   void Add(std::string& echo) {
-    const int columns = ColumnsOf(code_);
+    const int columns = terminal::ColumnsOf(code_);
     if (columns < 0) return;  // C1 controls and the like
     const Position from = PositionOf(cursor_);
     const bool at_end = cursor_ == chars_.size();
