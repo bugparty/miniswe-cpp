@@ -35,9 +35,40 @@ The conversation scrolls as ordinary output and stays after the program ends. Th
 | Ctrl+D, `/quit` | quits (Ctrl+D only with an empty box) |
 | Ctrl+Z | suspends; `fg` brings it back |
 
-A pasted text never sends itself; a long one is shown as `[paste #1 +123 lines]` and sent in full. `/h`, `/y` and `/c` work at any time, `/compact` and `/new` only when the agent is idle.
+A pasted text never sends itself; a long one is shown as `[paste #1 +123 lines]` and sent in full.
 
-**`--plain`** asks line by line instead, for screen readers and recordings. So does the program by itself when input or output is not a terminal, with `TERM=dumb`, in a window under 40 x 10, and with `--exit-immediately`.
+Control characters in the output of commands are shown as `\u001b` and the like, so that they cannot change the terminal. Colors and the CR of Windows line ends are left out. A command that waits for your approval is shown with everything in it, and the model gets the colors and CRs too.
+
+### Commands
+
+Typing `/` lists the commands in a menu that filters as you type. Up and Down select, Tab completes, Enter runs the selected command, Esc closes the menu without stopping the agent.
+
+```text
+> /thinking
+  → default  (now)
+    off
+    low
+    high
+    xhigh
+/work/demo | session 3f2a91c0 | confirm
+```
+
+| Command | Effect | When |
+| --- | --- | --- |
+| `/resume [id]` | continues another [saved conversation](#saved-conversations) of this directory | agent idle |
+| `/session` | shows the file of the conversation, its size, tokens and cost | any time |
+| `/thinking [level]` | sets [how much the model thinks](#thinking) | any time |
+| `/new` | starts another conversation | agent idle |
+| `/compact [focus]` | [summarizes the older messages](#context-compaction) | agent idle |
+| `/y`, `/c` | run tool calls without asking; ask again | any time |
+| `/h` | help | any time |
+| `/quit` | quits | any time |
+
+After `/resume` and `/thinking` the menu goes on with the conversations or levels to choose from. The letters you type need not be neighbours: `/cpt` finds `compact`, and Enter runs what the menu has selected. If nothing matches, or the menu is closed, a text that starts with an unknown `/name` is not sent at once; Enter again sends it as a message. A path such as `/home/me/x.c` is sent directly.
+
+### Without the live terminal
+
+**`--plain`** asks line by line instead, for screen readers and recordings. So does the program by itself when input or output is not a terminal, with `TERM=dumb`, in a window under 40 x 10, and with `--exit-immediately`. There is no menu then: type the commands at the `>` prompt, where `/resume` prints the list with ids and `/thinking` the levels.
 
 ## How it differs from the default agent
 
@@ -74,7 +105,7 @@ Exit codes: 0 the agent stopped by itself, 3 a limit, 5 model error, 130 interru
 When the conversation grows to within 16384 tokens of the context window, the model is asked to summarize the older messages. From then on it is sent the summary and about the last 20000 tokens unchanged. This is checked before each message of yours and between the steps of a run. If the provider refuses a request as too large, the same is done once and the request sent again.
 
 - **`--context-window=N`** (or `MINISWE_CONTEXT_WINDOW`): the size of the model's window in tokens, 128000 by default. Set it if your model's is smaller: otherwise compaction starts only with an error, and a server that silently drops the beginning is not noticed. With 16384 or less, every step would compact.
-- **`/compact [focus]`** at the `>` prompt compacts now; `focus` says what the summary should stress.
+- **`/compact [focus]`** compacts now; `focus` says what the summary should stress.
 - **`--no-compaction`** turns off the automatic kind.
 
 ```text
@@ -87,6 +118,12 @@ A summary loses detail, including the wording of your first message. It takes on
 
 The size is what the provider reported with the last reply, plus an estimate for what came after it. The estimate does not know the model's tokenizer: in a [measurement](superpowers/specs/2026-12-12-pi-compaction-design.md#token-estimate) it was off by 11% in the median.
 
+## Thinking
+
+`/thinking LEVEL`, or `--thinking=LEVEL` (`MINISWE_THINKING`) at the start, sets how much the model thinks before it answers: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. `default`, the state at the start, sends nothing and leaves it to the server. A change counts from the next request on. It is not saved with the conversation.
+
+It is sent as `reasoning_effort`, with `none` for `off`. Servers that expect a field of their own do not get it. Which levels a model has is asked of the server once, when `/thinking` is first used: OpenRouter and llama-server (`/props`) tell. With any other server all levels are offered, and a wrong one fails the next request with the server's error.
+
 ## Saved conversations
 
 Every conversation is saved as it goes on, so it can be continued after the program ended, also when it was killed.
@@ -97,9 +134,12 @@ Every conversation is saved as it goes on, so it can be continued after the prog
 | `--resume` | lists the latest 20 of the working directory to choose from |
 | `--session=ID` | goes on with this one, in the directory it was held in; the start of the id is enough |
 | `--no-session` | saves nothing |
-| `/new` at the `>` prompt | starts another conversation; the limits go on counting |
+| `/new` | starts another conversation; the limits go on counting |
+| `/resume` | lists the latest 20 others of the working directory; `/resume ID` goes on with one. The limits go on counting |
 
-With `--task` the text is sent as the next message, otherwise the program goes straight to `>`. The system prompt is built anew, so changes to `AGENTS.md` count. Model, approval mode, context window and limits come from the options, not from the saved conversation, and steps, cost and time start from zero.
+With `--task` the text is sent as the next message, otherwise the program goes straight to `>`. The system prompt is built anew, so changes to `AGENTS.md` count. Model, approval mode, thinking level, context window and limits come from the options, not from the saved conversation, and steps, cost and time start from zero.
+
+If `/resume` cannot open a conversation, you are told why and the present one goes on. One of another directory is refused; use `--session=ID` for it.
 
 **If the program ended while a command ran**, the model is told that the command may have run completely, partly or not at all. The program never repeats it by itself.
 
@@ -118,7 +158,10 @@ Only the core harness is ported: no session tree (`/tree`, `/fork`, `/clone`), s
 | Topic | Here |
 | --- | --- |
 | Approval | asked by default; pi runs tools directly |
-| Terminal | no full-screen mode, Markdown, completion, expanding of output, themes or own key settings |
+| Commands | only those [above](#commands); an unknown `/name` needs Enter twice, pi sends it at once |
+| `/resume` | a list in the menu, of this directory only, without search in the texts |
+| Thinking | levels from the server, pi has a catalogue of models; not shown in the conversation and not saved with it |
+| Terminal | no full-screen mode, Markdown, completion of file names, expanding of output, themes or own key settings |
 | Ctrl+C | also stops the agent; in pi only Esc does |
 | Resizing the window | redraws the bottom lines; pi clears the scrollback and prints everything again. In a terminal that cuts lines instead of wrapping them, narrowing can lose a few of the last lines from the screen |
 | Token estimate for compaction | by kinds of characters; pi divides the length by 4 |

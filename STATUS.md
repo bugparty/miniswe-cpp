@@ -49,6 +49,8 @@ With saved conversations (2026-12-13): all eight test programs passed in Release
 
 With the interactive terminal (2026-12-13): all ten test programs passed in Release, Debug, ASan and UBSan, among them `terminal_unittests` (39 cases) and `terminal_ui_tests` (33, the real program in a pseudo-terminal). By hand in tmux with a local Qwen4-35B-A3B, sandboxed: a small fix with approval, rejection by text, `/y`, two changes of the window size with no line lost or doubled, Ctrl+Z and `fg`, `--continue`, a pasted text of several lines in Chinese, a long paste, Ctrl+D. Not tried: other terminals (so Shift+Enter only in tests), SSH, a terminal that cuts lines on a resize (only a model of one), screen readers.
 
+With the menu of slash commands (2026-12-14): all ten test programs passed in Debug, and from a clean clone in Release, ASan and UBSan, among them `terminal_unittests` (49 cases), `pi_unittests` (51), `pi_integration_tests` (136) and `terminal_ui_tests` (45). By hand in tmux with a local Qwen4-35B-A3B on llama-server, sandboxed: the menu, the levels the server offers, `/thinking low`, a command whose output has Windows line ends, `/new`, `/resume` to the first conversation (the model knew the word from it) and back, `/session`, an unknown `/name`, `/quit`. The levels of OpenRouter were tested only with replies of its format from a mock server.
+
 Not verified: long realistic tasks, overflow errors of providers other than OpenRouter (their texts are taken from pi), the limit prompts on a real terminal, CI, coverage.
 
 The environment gained `CommandRequest::stream_only`; `DefaultAgent`'s history helpers moved to `agent/chat_history` without a change in behaviour.

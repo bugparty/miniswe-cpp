@@ -56,7 +56,9 @@ One table holds the names, hints and descriptions; the menu and `/h` read it. A 
 
 ### Mistyped commands
 
-In the live terminal, a text whose first word is `/` and then only lower-case letters, digits, `-` or `_`, and is none of the commands, is not sent. The notice says `No command /compct. Enter again sends it as a message.`, and Enter with the same text sends it. So `/tmp is full, clean it up` takes one more Enter, and `/home/me/x.c` goes out as before. pi sends all of them. The plain mode sends them as before.
+In the live terminal, a text whose first word is `/` and then only lower-case letters, digits, `-` or `_`, and is none of the commands, is not sent. The notice says `No command /compcat. Enter again sends it as a message.`, and Enter with the same text sends it. So `/tmp is full, clean it up` takes one more Enter, and `/home/me/x.c` goes out as before. pi sends all of them. The plain mode sends them as before.
+
+This applies only when the menu is not open. `/compct` still matches `compact`, so the menu shows it and Enter runs it, as in pi.
 
 ## /thinking
 
