@@ -149,8 +149,11 @@ add_library(pi STATIC
   src/miniswe/pi/tools/truncate.cc)
 target_link_libraries(pi PUBLIC agent)
 
-add_executable(miniswe src/miniswe/cli/miniswe_main.cc)
-target_link_libraries(miniswe PRIVATE pi agent local_environment)
+add_executable(miniswe
+  src/miniswe/cli/miniswe_main.cc
+  src/miniswe/cli/terminal_mode.cc
+  src/miniswe/cli/terminal_ui.cc)
+target_link_libraries(miniswe PRIVATE pi agent local_environment terminal)
 
 add_executable(chat_cli examples/chat_cli.cc)
 target_link_libraries(chat_cli PRIVATE chat_completion_client)
@@ -255,4 +258,13 @@ if(MINISWE_INTEGRATION_TESTS)
     tests/integration/environment_integration_main.cc)
   target_link_libraries(pi_integration_tests PRIVATE pi local_environment test_http_server)
   add_test(NAME pi_integration_tests COMMAND pi_integration_tests)
+
+  # The real program on a pseudo-terminal, against the scripted model.
+  add_executable(terminal_ui_tests
+    tests/integration/terminal_ui_test.cc
+    tests/integration/environment_integration_main.cc)
+  target_link_libraries(terminal_ui_tests PRIVATE agent test_http_server)
+  target_compile_definitions(terminal_ui_tests PRIVATE MINISWE_PROGRAM="$<TARGET_FILE:miniswe>")
+  add_dependencies(terminal_ui_tests miniswe)
+  add_test(NAME terminal_ui_tests COMMAND terminal_ui_tests)
 endif()

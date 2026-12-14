@@ -36,6 +36,7 @@
 #include "miniswe/agent/interactive_agent.h"
 #include "miniswe/cli/dotenv.h"
 #include "miniswe/cli/line_editor.h"
+#include "miniswe/cli/terminal_ui.h"
 #include "miniswe/cli/view.h"
 #include "miniswe/environment/local/local_environment.h"
 #include "miniswe/pi/session.h"
@@ -66,6 +67,9 @@ const char kUsage[] =
     "  --resume                pi: choose one of its latest sessions (needs a terminal)\n"
     "  --session=ID            pi: continue the session with this id or the start of it, in\n"
     "                          the directory it was held in (not with --cwd)\n"
+    "  --plain                 pi: ask for each message line by line, even in a terminal\n"
+    "                          (the default there is a block at the bottom where you can\n"
+    "                          type while the agent works). Also for screen readers\n"
     "  --no-session            pi: do not save the conversation. Otherwise it is saved in\n"
     "                          ~/.config/miniswe/sessions, with the commands, their output\n"
     "                          and the files that were read; delete the files to forget it\n"
@@ -89,9 +93,16 @@ const char kUsage[] =
     "Prompts: Enter confirms, text rejects with a comment, /h /y /c /u change modes.\n"
     "Ctrl+C interrupts the model or the command; at a prompt it quits.\n"
     "pi: the tools are read, bash, edit and write; only reading inside the working\n"
-    "directory runs unasked. After an answer, type the next message (Enter quits).\n"
-    "There is no human mode. /compact [focus] at the > prompt summarizes older messages;\n"
-    "/new starts another conversation.\n"
+    "directory runs unasked. There is no human mode. With --plain, a pipe, TERM=dumb or\n"
+    "--exit-immediately: after an answer, type the next message (Enter quits);\n"
+    "/compact [focus] at the > prompt summarizes older messages; /new starts another\n"
+    "conversation.\n"
+    "pi in a terminal (needs 40 x 10): type at any time. Enter sends, and steers the agent\n"
+    "while it works; Alt+Enter sends a follow-up; Alt+Up takes queued messages back;\n"
+    "Shift+Enter or Ctrl+J: new line; Esc stops the agent; Ctrl+C clears the box, then\n"
+    "stops the agent, twice quits; Ctrl+D or /quit quits; Ctrl+Z suspends. At a question\n"
+    "Enter approves only when nothing is typed and after a short wait; text rejects.\n"
+    "/compact and /new work only when the agent is idle.\n"
     "Exit: 0 submitted (pi: finished), 3 limit reached, 4 format errors, 5 model error, 130 cancelled,\n"
     "      2 usage, 1 other.\n";
 
@@ -213,19 +224,28 @@ bool LoadDotenv(const base::FilePath& path) {
   return true;
 }
 
+/// Calls |handle| with the number of every signal that the handlers wrote into the pipe.
+std::unique_ptr<base::FileDescriptorWatcher::Controller> WatchSignals(
+    base::RepeatingCallback<void(int)> handle) {
+  return base::FileDescriptorWatcher::WatchReadable(
+      g_signal_pipe[0], base::BindRepeating(
+                            [](base::RepeatingCallback<void(int)> handle) {
+                              char number = 0;
+                              while (read(g_signal_pipe[0], &number, 1) == 1)
+                                handle.Run(number);
+                            },
+                            std::move(handle)));
+}
+
 /// Ctrl+C calls |interrupt|, the other signals |cancel|.
 std::unique_ptr<base::FileDescriptorWatcher::Controller> WatchSignals(
     base::RepeatingClosure interrupt, base::RepeatingClosure cancel) {
-  return base::FileDescriptorWatcher::WatchReadable(
-      g_signal_pipe[0], base::BindRepeating(
-                            [](base::RepeatingClosure interrupt, base::RepeatingClosure cancel) {
-                              char number = 0;
-                              while (read(g_signal_pipe[0], &number, 1) == 1) {
-                                if (number == SIGINT) interrupt.Run();
-                                else cancel.Run();
-                              }
-                            },
-                            std::move(interrupt), std::move(cancel)));
+  return WatchSignals(base::BindRepeating(
+      [](base::RepeatingClosure interrupt, base::RepeatingClosure cancel, int number) {
+        if (number == SIGINT) interrupt.Run();
+        else cancel.Run();
+      },
+      std::move(interrupt), std::move(cancel)));
 }
 
 void PrintSummary(const std::string& status, int calls, bool cost_reported, double cost) {
@@ -316,15 +336,26 @@ int ChooseSession(const base::CommandLine& cl,
   return -1;
 }
 
-/// Runs a conversation with the pi port and returns the exit code.
-int RunPi(miniswe::pi::Session& session, const std::string& task, std::string* save_error) {
+/// Runs a conversation with the pi port and returns the exit code. With |ui|, the user types
+/// in its block; it gives the terminal back before anything else is printed.
+int RunPi(miniswe::pi::Session& session,
+          const std::string& task,
+          cli::TerminalUi* ui,
+          std::string* save_error) {
   using Status = miniswe::pi::RunResult::Status;
   int exit_code = 1;
   Status status = Status::kAborted;
   base::RunLoop run_loop;
-  auto controller = WatchSignals(
-      base::BindRepeating(&miniswe::pi::Session::Interrupt, base::Unretained(&session)),
-      base::BindRepeating(&miniswe::pi::Session::Cancel, base::Unretained(&session)));
+  std::unique_ptr<base::FileDescriptorWatcher::Controller> controller;
+  if (ui) {
+    if (!ui->Enter(&session)) return Fail("cannot set up the terminal", 1);
+    controller = WatchSignals(base::BindRepeating(&cli::TerminalUi::OnSignal,
+                                                  base::Unretained(ui)));
+  } else {
+    controller = WatchSignals(
+        base::BindRepeating(&miniswe::pi::Session::Interrupt, base::Unretained(&session)),
+        base::BindRepeating(&miniswe::pi::Session::Cancel, base::Unretained(&session)));
+  }
   session.Run(task, base::BindOnce(
                         [](int* exit_code, Status* status, base::OnceClosure quit,
                            miniswe::pi::RunResult result) {
@@ -338,6 +369,11 @@ int RunPi(miniswe::pi::Session& session, const std::string& task, std::string* s
                         },
                         &exit_code, &status, run_loop.QuitClosure()));
   run_loop.Run();
+  if (ui) {
+    ui->Leave();
+    // The terminal is normal again: Ctrl+Z and the window size are the shell's business.
+    for (int number : {SIGWINCH, SIGCONT, SIGTSTP}) signal(number, SIG_DFL);
+  }
   const miniswe::pi::Agent& agent = session.agent();
   PrintSummary(miniswe::pi::StatusName(status), agent.n_calls(), agent.cost_reported(),
                agent.cost());
@@ -394,6 +430,10 @@ int main(int argc, char** argv) {
       cl.HasSwitch("harness") ? cl.GetSwitchValueASCII("harness") : "mini";
   if (harness != "mini" && harness != "pi") return Usage("unknown --harness");
   const bool pi_harness = harness == "pi";
+  // The block at the bottom, where the user types at any time: in a terminal, unless the
+  // user or the options ask for the questions one by one.
+  const bool use_ui = pi_harness && !cl.HasSwitch("plain") && !cl.HasSwitch("exit-immediately") &&
+                      cli::TerminalUi::IsUsable(STDIN_FILENO, STDOUT_FILENO);
 
   agent::AgentConfig config;
   agent::InteractiveOptions options;
@@ -491,7 +531,7 @@ int main(int argc, char** argv) {
   if (task.empty()) {
     if (!isatty(STDIN_FILENO)) return Usage("--task is required when stdin is not a terminal");
     // A session that goes on needs no task: the > prompt comes first.
-    if (!resumed) {
+    if (!resumed && !use_ui) {
       // No signal handlers yet, so Ctrl+C is read as a key and ends the input.
       task = BlockingReadLine(ShowPrompt("What do you want to do?\n> ", /*signals=*/false))
                  .value_or("");
@@ -509,6 +549,9 @@ int main(int argc, char** argv) {
   sigemptyset(&action.sa_mask);
   action.sa_flags = SA_RESTART;
   for (int number : {SIGINT, SIGTERM, SIGHUP, SIGQUIT}) sigaction(number, &action, nullptr);
+  if (use_ui) {
+    for (int number : {SIGWINCH, SIGCONT, SIGTSTP}) sigaction(number, &action, nullptr);
+  }
 
   if (options.mode == agent::Mode::kYolo) {
     Print(OutputStyle().Bold("WARNING: yolo mode runs the model's commands with your "
@@ -521,9 +564,18 @@ int main(int argc, char** argv) {
     base::FileDescriptorWatcher watcher(executor.task_runner());
     openai::ChatCompletionClient client(client_config);
     environment::LocalEnvironment environment;
+    // Declared before the session, which it must outlive.
+    std::optional<cli::TerminalUi> ui;
+    if (use_ui) {
+      cli::TerminalUi::Info info;
+      info.directory = agent::SanitizeForTerminal(command.working_directory->value());
+      info.model = model.model;
+      ui.emplace(STDIN_FILENO, STDOUT_FILENO, OutputStyle(), std::move(info));
+    }
     agent::UserIO io;
     io.ask = base::BindRepeating(&Ask);
     io.print = base::BindRepeating(&Show);
+    if (ui) io = ui->io();
     std::string save_error;
     bool ran = true;  // a resumed session can be left at once
     if (pi_harness) {
@@ -538,10 +590,11 @@ int main(int argc, char** argv) {
       pi_options.follow_up = options.confirm_exit && isatty(STDIN_FILENO);
       pi_options.prompt_for_new_limits = options.prompt_for_new_limits;
       pi_options.sessions = sessions_root;
+      pi_options.live_input = use_ui;
       miniswe::pi::Session session(&client, &environment, std::move(model), std::move(command),
                                    std::move(pi_config), pi_options, context.files, home, io);
       if (store) session.SetStore(std::move(store));
-      exit_code = RunPi(session, task, &save_error);
+      exit_code = RunPi(session, task, ui ? &*ui : nullptr, &save_error);
       ran = session.agent().n_calls() > 0;
       if (const miniswe::pi::SessionStore* saved = session.store(); saved && saved->saved()) {
         const std::string id = saved->id().substr(0, 8);

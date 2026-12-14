@@ -29,6 +29,11 @@ class Style {
 
   std::string Paint(std::string_view text, Color color) const { return Wrap(text, color, ""); }
   std::string Bold(std::string_view text, Color color) const { return Wrap(text, color, "1;"); }
+  /// Faint text, for what is of less interest.
+  std::string Dim(std::string_view text) const {
+    if (!enabled_ || text.empty()) return std::string(text);
+    return "\x1b[2m" + std::string(text) + "\x1b[0m";
+  }
 
   /// A horizontal line across |width| columns, with its newline.
   std::string Rule(int width) const {

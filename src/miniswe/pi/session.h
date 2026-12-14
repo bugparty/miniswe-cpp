@@ -117,6 +117,9 @@ class Session {
   void SetChangeCallback(base::RepeatingClosure changed);
 
   const Agent& agent() const { return *agent_; }
+  /// What the next request needs, as Agent::ContextTokens(); not free: ask only when the
+  /// history changed.
+  int64_t ContextTokens() { return agent_->ContextTokens(); }
   bool yolo() const { return options_.yolo; }
 
  private:
