@@ -17,6 +17,14 @@ Current milestone: M3 implemented, in review; M2 in review. Build: Release and D
 | M2 | - | Gate covered by the tests and measurements below |
 | M3 | - | Gate covered with a mock model; one small live run |
 
+## Foundation v0.2.0, 2026-12-14
+
+It brings ICU with its data inside the library. All ten test programs passed in Debug, and from a clean clone in Release, ASan and UBSan. `miniswe` grew from 13.8 to 25.4 MB stripped, the packed release from 6.5 to 11.5 MB, most of it ICU's data (10.8 MB); it still needs only glibc 2.17. The CI workflows have the new hashes but have not run.
+
+`edit` of the pi harness now compares text in Unicode NFKC, as pi does. Against pi's own function on all code points and 200000 random strings, the only differences were a trailing U+1680, U+2028, U+2029 or U+FEFF, which pi removes from the end of a line and this does not, and U+A7F1, which is newer than the Unicode tables of the Node used.
+
+An existing build directory keeps v0.1.1 in its cache and no longer compiles: delete it and configure again. The package does not export the include directory of its ICU headers, so `CMakeLists.txt` adds it; without that they pick up the sysroot's ICU 67 and fail to link.
+
 ## The pi harness, 2026-12-12
 
 Same host as below. All eight test programs passed in Release, Debug (DCHECKs), ASan with leak detection and UBSan:
