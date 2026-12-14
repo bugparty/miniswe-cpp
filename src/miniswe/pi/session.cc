@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <utility>
 
+#include "base/auto_reset.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
@@ -79,6 +80,17 @@ bool IsReadInside(base::FilePath path, base::FilePath cwd) {
   return !real_cwd.empty() && IsWithin(real, real_cwd);
 }
 
+/// The line as the answer to a question reads: valid text, "\n" line ends, trimmed.
+std::string Normalized(std::string_view line) {
+  return std::string(base::TrimWhitespaceASCII(agent::DecodeOutput(line), base::TRIM_ALL));
+}
+
+bool IsCompact(const std::string& line) {
+  constexpr std::string_view kCompact = "/compact";
+  return line.starts_with(kCompact) &&
+         (line.size() == kCompact.size() || base::IsAsciiWhitespace(line[kCompact.size()]));
+}
+
 }  // namespace
 
 Session::Session(openai::ChatCompletionClient* client,
@@ -104,6 +116,7 @@ Session::~Session() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   weak_factory_.InvalidateWeakPtrs();
   ask_factory_.InvalidateWeakPtrs();
+  change_.Reset();  // it would look at the agent, which still tells events as it stops
   agent_.reset();
   if (done_) std::move(done_).Run({RunResult::Status::kAborted, ""});
 }
@@ -183,13 +196,86 @@ void Session::Cancel() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!done_ || cancelled_) return;
   cancelled_ = true;
-  asking_ = false;
-  ask_factory_.InvalidateWeakPtrs();
+  Withdraw();
   if (agent_->running()) {
     agent_->Abort();  // RunDone() finishes
   } else {
     Finish({RunResult::Status::kAborted, ""});
   }
+  Changed();
+}
+
+void Session::Withdraw() {
+  asking_ = false;
+  waiting_ = Waiting::kNothing;
+  ask_factory_.InvalidateWeakPtrs();
+}
+
+void Session::SetChangeCallback(base::RepeatingClosure changed) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  change_ = std::move(changed);
+}
+
+void Session::Changed() {
+  if (!change_) return;
+  base::AutoReset<bool> notifying(&notifying_, true);
+  change_.Run();
+}
+
+bool Session::HasQueued() const {
+  return !agent_->steering().empty() || !agent_->follow_up().empty();
+}
+
+bool Session::Send(std::string text, Delivery delivery) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  DCHECK(!notifying_);
+  text = Normalized(text);
+  if (text.empty() || !done_ || cancelled_ || waiting_ == Waiting::kMessage) return false;
+  if (Command(text)) {
+    Changed();
+    return true;
+  }
+  if (text == "/new" || IsCompact(text)) {
+    EndLine();
+    Print("/compact and /new work only when the agent is idle.\n");
+    return false;
+  }
+  // The compaction rewrites the history; a follow-up would wait for no turn at all.
+  if (delivery == Delivery::kSteer || compacting_) agent_->Steer(std::move(text));
+  else agent_->FollowUp(std::move(text));
+  Changed();
+  return true;
+}
+
+std::vector<std::string> Session::TakeQueued() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  DCHECK(!notifying_);
+  std::vector<std::string> taken = agent_->TakeQueued();
+  if (!taken.empty()) Changed();
+  return taken;
+}
+
+void Session::Stop() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  DCHECK(!notifying_);
+  if (!done_ || cancelled_ || waiting_ == Waiting::kMessage) return;
+  if (waiting_ == Waiting::kLimit) {
+    // The agent is idle: nothing to abort. The questions about limits end here.
+    Withdraw();
+    AskMessage();
+    return;
+  }
+  // At an approval the agent invalidates the pending reply itself when it aborts; the
+  // question's answer must be given up here, or a late "" would reach the next question.
+  Withdraw();
+  if (!agent_->running()) {
+    // The run ended and OnRunDone() has not run: it must not send the queue on.
+    stop_requested_ = true;
+  } else {
+    if (compacting_) compact_interrupted_ = true;
+    agent_->Abort();
+  }
+  Changed();
 }
 
 Agent::DoneCallback Session::RunDone() {
@@ -201,6 +287,7 @@ void Session::Finish(RunResult result) {
   EndLine();
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(std::move(done_), std::move(result)));
+  Changed();
 }
 
 void Session::Print(std::string text) {
@@ -216,34 +303,48 @@ void Session::EndLine() {
   Print("\n");
 }
 
-void Session::Ask(const std::string& prompt, Input then) {
+void Session::Ask(const std::string& prompt, Waiting waiting, Input then) {
   EndLine();
   asking_ = true;
+  waiting_ = waiting;
   io_.ask.Run(prompt, base::BindOnce(&Session::OnAnswer, ask_factory_.GetWeakPtr(),
                                      std::move(then)));
+  Changed();  // after the question was handed out
 }
 
 void Session::OnAnswer(Input then, std::optional<std::string> line) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   asking_ = false;
-  if (line) {
-    line = std::string(
-        base::TrimWhitespaceASCII(agent::DecodeOutput(*line), base::TRIM_ALL));
-  }
+  waiting_ = Waiting::kNothing;
+  if (line) line = Normalized(*line);
+  Changed();
   std::move(then).Run(std::move(line));
 }
 
 bool Session::Command(const std::string& line) {
   if (line == "/h") {
-    Print(std::string("Current mode: ") + (options_.yolo ? "yolo" : "confirm") +
-          "\n/y to switch to yolo mode (run tool calls without asking)"
-          "\n/c to switch to confirm mode (ask before a tool call)"
-          "\nAt the > prompt, /compact [focus] summarizes the older messages."
-          "\nAt the > prompt, /new starts another conversation."
-          "\nAt the > prompt an empty line quits.\n");
+    EndLine();  // it may come in the middle of a reply
+    const std::string modes =
+        std::string("Current mode: ") + (options_.yolo ? "yolo" : "confirm") +
+        "\n/y to switch to yolo mode (run tool calls without asking)"
+        "\n/c to switch to confirm mode (ask before a tool call)";
+    if (options_.live_input) {
+      Print(modes +
+            "\nEnter sends a message; while the agent works it steers the agent after the"
+            " running tools."
+            "\nAlt+Enter sends a follow-up, for when the agent would stop."
+            "\nEsc stops the agent. /compact [focus] and /new work only when the agent is"
+            " idle. /quit quits.\n");
+    } else {
+      Print(modes +
+            "\nAt the > prompt, /compact [focus] summarizes the older messages."
+            "\nAt the > prompt, /new starts another conversation."
+            "\nAt the > prompt an empty line quits.\n");
+    }
     return true;
   }
   if (line != "/y" && line != "/c") return false;
+  EndLine();
   options_.yolo = line == "/y";
   Print(std::string("Switched to ") + (options_.yolo ? "yolo" : "confirm") + " mode.\n");
   return true;
@@ -303,8 +404,8 @@ void Session::OnReadChecked(std::string path, base::OnceCallback<void(Approval)>
 }
 
 void Session::AskApproval(base::OnceCallback<void(Approval)> reply) {
-  Ask(kApprovalPrompt, base::BindOnce(&Session::OnApprovalAnswer, base::Unretained(this),
-                                      std::move(reply)));
+  Ask(kApprovalPrompt, Waiting::kApproval,
+      base::BindOnce(&Session::OnApprovalAnswer, base::Unretained(this), std::move(reply)));
 }
 
 void Session::OnApprovalAnswer(base::OnceCallback<void(Approval)> reply,
@@ -326,8 +427,33 @@ void Session::OnApprovalAnswer(base::OnceCallback<void(Approval)> reply,
       {false, "The user rejected this call with the following message: " + *line});
 }
 
+void Session::ShowUserMessage(const std::string& text) {
+  EndLine();
+  std::string out = "\n";
+  const char* mark = "> ";
+  for (const std::string& line :
+       base::SplitString(base::TrimString(text, "\n", base::TRIM_TRAILING), "\n",
+                         base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL)) {
+    out += mark + SanitizeForTerminal(line) + "\n";
+    mark = "  ";
+  }
+  Print(std::move(out));
+}
+
 void Session::OnEvent(const Event& event) {
+  OnEventInner(event);
+  Changed();
+}
+
+void Session::OnEventInner(const Event& event) {
   switch (event.type) {
+    case Event::Type::kMessageStart:
+      if (options_.live_input && event.message) {
+        const std::string* role = event.message->FindString("role");
+        const std::string* content = event.message->FindString("content");
+        if (role && *role == "user" && content) ShowUserMessage(*content);
+      }
+      break;
     case Event::Type::kMessageUpdate:
       if (!event.delta->content.empty()) {
         if (!std::exchange(reply_open_, true)) Print("\n");
@@ -357,10 +483,12 @@ void Session::OnEvent(const Event& event) {
             SanitizeForTerminal(Collapse(event.text)));
       break;
     case Event::Type::kCompactionStart:
+      compaction_active_ = true;
       EndLine();
       Print("Compacting the conversation...\n");
       break;
     case Event::Type::kCompactionEnd:
+      compaction_active_ = false;
       EndLine();
       if (!event.is_error) {
         Print("Compacted: about " + base::NumberToString(event.tokens_before) + " -> " +
@@ -387,6 +515,8 @@ void Session::OnEvent(const Event& event) {
 void Session::OnRunDone(RunResult result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   last_ = result;
+  compaction_active_ = false;
+  const bool stopped = std::exchange(stop_requested_, false);
   if (!agent_->save_error().empty()) Print(agent_->save_error() + "\n");
   if (cancelled_) {
     Finish(std::move(result));
@@ -401,14 +531,22 @@ void Session::OnRunDone(RunResult result) {
     AskLimits();
   } else if (options_.follow_up && result.status != Status::kLimitsExceeded &&
              result.status != Status::kTimeExceeded) {
-    AskMessage();
+    // Messages sent as the run ended go out now. After a stop or an error they stay for
+    // the user to take back.
+    if (options_.live_input && result.status == Status::kStopped && !stopped && HasQueued()) {
+      agent_->Continue(RunDone());
+      Changed();
+    } else {
+      AskMessage();
+    }
   } else {
     Finish(std::move(result));
   }
 }
 
 void Session::AskMessage() {
-  Ask("\n> ", base::BindOnce(&Session::OnMessage, base::Unretained(this)));
+  Ask("\n> ", Waiting::kMessage,
+      base::BindOnce(&Session::OnMessage, base::Unretained(this)));
 }
 
 void Session::OnMessage(std::optional<std::string> line) {
@@ -425,14 +563,13 @@ void Session::OnMessage(std::optional<std::string> line) {
     AskMessage();
     return;
   }
-  constexpr char kCompact[] = "/compact";
-  if (line->starts_with(kCompact) && (line->size() == sizeof(kCompact) - 1 ||
-                                      base::IsAsciiWhitespace((*line)[sizeof(kCompact) - 1]))) {
+  if (IsCompact(*line)) {
     compacting_ = true;
     compact_interrupted_ = false;
-    agent_->Compact(std::string(base::TrimWhitespaceASCII(line->substr(sizeof(kCompact) - 1),
+    agent_->Compact(std::string(base::TrimWhitespaceASCII(line->substr(sizeof("/compact") - 1),
                                                            base::TRIM_ALL)),
                     base::BindOnce(&Session::OnCompactDone, weak_factory_.GetWeakPtr()));
+    Changed();
     return;
   }
   agent_->Prompt(std::move(*line), RunDone());
@@ -441,13 +578,22 @@ void Session::OnMessage(std::optional<std::string> line) {
 void Session::OnCompactDone() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   compacting_ = false;
+  compaction_active_ = false;
+  const bool stopped = std::exchange(stop_requested_, false);
   if (!agent_->save_error().empty()) Print(agent_->save_error() + "\n");
   if (cancelled_) {
     Finish({RunResult::Status::kAborted, ""});
     return;
   }
   EndLine();
-  if (std::exchange(compact_interrupted_, false)) Print("\nInterrupted.\n");
+  const bool interrupted = std::exchange(compact_interrupted_, false);
+  if (interrupted) Print("\nInterrupted.\n");
+  // What was sent during the compaction goes out unless the user stopped it.
+  if (options_.live_input && !interrupted && !stopped && HasQueued()) {
+    agent_->Continue(RunDone());
+    Changed();
+    return;
+  }
   AskMessage();
 }
 
@@ -458,14 +604,14 @@ void Session::AskLimits() {
                 agent_->config().step_limit, agent_->config().cost_limit, agent_->n_calls(),
                 agent_->cost());
   Print(text);
-  Ask("New step limit: ", base::BindOnce(
+  Ask("New step limit: ", Waiting::kLimit, base::BindOnce(
       [](Session* self, std::optional<std::string> steps) {
         int step_limit = 0;
         if (!steps || !base::StringToInt(*steps, &step_limit)) {
           self->Finish(self->last_);
           return;
         }
-        self->Ask("New cost limit: ", base::BindOnce(
+        self->Ask("New cost limit: ", Waiting::kLimit, base::BindOnce(
             [](Session* self, int step_limit, std::optional<std::string> cost) {
               double cost_limit = 0;
               if (!cost || !base::StringToDouble(*cost, &cost_limit)) {

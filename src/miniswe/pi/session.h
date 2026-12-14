@@ -33,6 +33,9 @@ struct SessionOptions {
   bool prompt_for_new_limits = false;
   /// Where /new saves the next conversation; empty: it is not saved.
   base::FilePath sessions;
+  /// The user can type while the agent works: messages are shown when the agent takes
+  /// them, and queued ones are sent instead of asking for the next.
+  bool live_input = false;
 };
 
 /// Lives on one sequence, with the client and the environment, which must outlive it.
@@ -42,6 +45,14 @@ struct SessionOptions {
 class Session {
  public:
   using DoneCallback = base::OnceCallback<void(RunResult)>;
+
+  /// How a message that is typed while the agent works is delivered.
+  enum class Delivery {
+    kSteer,     ///< after the running tools, before the next request
+    kFollowUp,  ///< when the agent would otherwise stop
+  };
+  /// What the session has asked the user and not yet been answered.
+  enum class Waiting { kNothing, kMessage, kApproval, kLimit };
 
   /// |command| supplies the working directory, which must be set, and bash's settings.
   /// |config|'s system prompt is replaced by one built from the tools and
@@ -75,13 +86,43 @@ class Session {
   /// Ends the conversation.
   void Cancel();
 
+  /// For the live terminal, where the user types at any time. A line typed while no message
+  /// is asked for (also while a question about approval or limits is open: it does not
+  /// answer that). /h, /y and /c act at once; anything else is queued, and while a /compact
+  /// runs both kinds are steering. Returns false, with nothing queued, if the text is empty,
+  /// the conversation is over or a message is asked for (that line is its answer), and for
+  /// /compact and /new, which need an idle agent; for those the user was told.
+  bool Send(std::string text, Delivery delivery);
+  /// What waits in the queue, steering first; empties it.
+  std::vector<std::string> TakeQueued();
+  /// Stops the run or the compaction and returns to the message prompt. At an approval or
+  /// a question about limits that question is withdrawn: an answer that arrives later is
+  /// ignored. Nothing at the message prompt or after the end. Queued messages stay.
+  /// Interrupt() keeps its meaning for the plain mode.
+  void Stop();
+
+  /// What the user is being asked; already set when UserIO::ask runs, kNothing again when
+  /// the answer was taken or the question withdrawn.
+  Waiting waiting() const { return waiting_; }
+  /// A /compact or an automatic compaction is running.
+  bool compacting() const { return compacting_ || compaction_active_; }
+  /// Not finished and not waiting for a message: the agent works, or a question about
+  /// approval or limits is open.
+  bool busy() const { return done_ && !cancelled_ && waiting_ != Waiting::kMessage; }
+  /// |changed| runs after what the user sees changed: an event, a question or its end, a
+  /// mode, the queue, a compaction. The state is consistent then and the getters may be
+  /// called. It runs on the session's sequence, possibly from inside the agent's events,
+  /// so it must not destroy the session or call Send(), Stop() or TakeQueued(); post a task
+  /// for that. Before Run().
+  void SetChangeCallback(base::RepeatingClosure changed);
+
   const Agent& agent() const { return *agent_; }
   bool yolo() const { return options_.yolo; }
 
  private:
   using Input = base::OnceCallback<void(std::optional<std::string>)>;
 
-  void Ask(const std::string& prompt, Input then);
+  void Ask(const std::string& prompt, Waiting waiting, Input then);
   void OnAnswer(Input then, std::optional<std::string> line);
   /// Handles /h, /y and /c. Returns true if |line| was one of them.
   bool Command(const std::string& line);
@@ -91,6 +132,13 @@ class Session {
   void ShowResumed();
   /// /new: a conversation that has nothing to do with the one before, in a file of its own.
   void StartNew();
+  /// The user's message as the live terminal shows it.
+  void ShowUserMessage(const std::string& text);
+  /// The question that is open is given up; its answer will not be taken.
+  void Withdraw();
+  bool HasQueued() const;
+  /// Tells the change callback.
+  void Changed();
   void Print(std::string text);
   /// Ends the line that streamed text may have left open.
   void EndLine();
@@ -102,6 +150,7 @@ class Session {
   void OnApprovalAnswer(base::OnceCallback<void(Approval)> reply,
                         std::optional<std::string> line);
   void OnEvent(const Event& event);
+  void OnEventInner(const Event& event);
 
   Agent::DoneCallback RunDone();
   void OnRunDone(RunResult result);
@@ -123,6 +172,11 @@ class Session {
   RunResult last_;
   bool cancelled_ = false;
   bool asking_ = false;
+  Waiting waiting_ = Waiting::kNothing;
+  bool compaction_active_ = false;  ///< between kCompactionStart and kCompactionEnd
+  bool stop_requested_ = false;     ///< Stop() came after the agent stopped, before OnRunDone()
+  bool notifying_ = false;          ///< in the change callback
+  base::RepeatingClosure change_;
   bool compacting_ = false;         ///< a /compact is running
   bool compact_interrupted_ = false;  ///< and Ctrl+C was pressed meanwhile
   bool reply_open_ = false;  ///< text of the current reply was shown

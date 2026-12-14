@@ -4,6 +4,7 @@
 #include "miniswe/pi/agent.h"
 
 #include <algorithm>
+#include <iterator>
 #include <utility>
 
 #include "base/functional/bind.h"
@@ -138,6 +139,22 @@ void Agent::Steer(std::string text) {
 void Agent::FollowUp(std::string text) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   follow_up_.push_back(std::move(text));
+}
+
+std::vector<std::string> Agent::TakeQueued() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  std::vector<std::string> taken(std::make_move_iterator(steering_.begin()),
+                                 std::make_move_iterator(steering_.end()));
+  taken.insert(taken.end(), std::make_move_iterator(follow_up_.begin()),
+               std::make_move_iterator(follow_up_.end()));
+  steering_.clear();
+  follow_up_.clear();
+  return taken;
+}
+
+int64_t Agent::ContextTokens() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return EstimateContext(messages_, ToolTokens());
 }
 
 void Agent::SetHistory(base::ListValue history) {

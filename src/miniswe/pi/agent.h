@@ -147,6 +147,12 @@ class Agent {
   /// nothing. Does nothing when not running.
   void Abort();
 
+  /// The messages that wait, in the order they will be taken.
+  const std::deque<std::string>& steering() const { return steering_; }
+  const std::deque<std::string>& follow_up() const { return follow_up_; }
+  /// Removes and returns what waits: steering first, then follow-ups. Also while running.
+  std::vector<std::string> TakeQueued();
+
   /// Replaces the history: element 0 is a system message, whose text is replaced by the
   /// configured prompt; an empty list starts afresh. Only when not running. Queued
   /// messages are dropped; steps, cost and time go on counting. The entry callback is not
@@ -162,6 +168,11 @@ class Agent {
   double cost() const { return cost_; }
   bool cost_reported() const { return cost_reported_; }
   int n_calls() const { return n_calls_; }
+  /// Totals of what the provider reported, over all requests including summaries.
+  int64_t prompt_tokens() const { return prompt_tokens_; }
+  int64_t completion_tokens() const { return completion_tokens_; }
+  /// What the next request needs, as the compaction counts it (EstimateContext()).
+  int64_t ContextTokens();
   const std::string& save_error() const { return save_error_; }
 
  private:

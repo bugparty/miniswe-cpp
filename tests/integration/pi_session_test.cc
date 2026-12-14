@@ -9,9 +9,11 @@
 
 #include <algorithm>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/files/file_enumerator.h"
@@ -81,6 +83,7 @@ struct Fixture {
     io.ask = base::BindRepeating(
         [](Fixture* f, const std::string& prompt, agent::UserIO::Answer answer) {
           f->prompts.push_back(prompt);
+          f->asked_as.push_back(WaitingName(f->session->waiting()));
           Poke();
           if (f->hold) {
             f->held = std::move(answer);
@@ -107,7 +110,54 @@ struct Fixture {
                                         config, options, std::vector<ContextFile>(),
                                         "/nonexistent-home", io);
     if (store) session->SetStore(std::move(store));
+    session->SetChangeCallback(base::BindRepeating(&Fixture::OnChange, base::Unretained(this)));
     return *session;
+  }
+
+  static const char* WaitingName(Session::Waiting waiting) {
+    switch (waiting) {
+      case Session::Waiting::kNothing: return "nothing";
+      case Session::Waiting::kMessage: return "message";
+      case Session::Waiting::kApproval: return "approval";
+      case Session::Waiting::kLimit: return "limit";
+    }
+    return "?";
+  }
+
+  /// The change callback: records what the getters say, and runs the hooks. A hook is
+  /// posted, not run here: the session must not be called from its callback.
+  void OnChange() {
+    const Session& s = *session;
+    changes.push_back(std::string("w=") + WaitingName(s.waiting()) +
+                      " busy=" + (s.busy() ? "1" : "0") + " compacting=" +
+                      (s.compacting() ? "1" : "0") + " q=" +
+                      std::to_string(s.agent().steering().size()) + "/" +
+                      std::to_string(s.agent().follow_up().size()));
+    if (s.agent().running()) {
+      was_running = true;
+    } else if (std::exchange(was_running, false)) {
+      ++ends;
+    }
+    for (Hook& hook : hooks) {
+      if (hook.fired || !hook.when()) continue;
+      hook.fired = true;
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce([](std::function<void()> then) { then(); }, hook.then));
+    }
+    Poke();
+  }
+  /// Runs |then| as a task as soon as a change leaves |when| true.
+  void After(std::function<bool()> when, std::function<void()> then) {
+    hooks.push_back({std::move(when), std::move(then)});
+  }
+  /// The agent has stopped for the |n|th time and Session::OnRunDone() has not run yet.
+  std::function<bool()> RunEnded(int n) {
+    return [this, n] { return ends == n; };
+  }
+  std::string Changes() {
+    std::string out;
+    for (const std::string& change : changes) out += change + "\n";
+    return out;
   }
 
   void Start(const std::string& task = "do it") {
@@ -168,9 +218,19 @@ struct Fixture {
   SessionOptions options;
   std::deque<std::string> answers;  ///< end of input when exhausted
   std::vector<std::string> prompts;
+  std::vector<std::string> asked_as;  ///< waiting() while each question was asked
   std::string screen;
   bool hold = false;
   agent::UserIO::Answer held;
+  struct Hook {
+    std::function<bool()> when;
+    std::function<void()> then;
+    bool fired = false;
+  };
+  std::vector<Hook> hooks;
+  std::vector<std::string> changes;
+  bool was_running = false;
+  int ends = 0;
   std::unique_ptr<Session> session;
   std::optional<RunResult> result;
   int done_calls = 0;
@@ -737,4 +797,490 @@ MINISWE_TEST(Session_NewAfterAFailureHasAStoreOfItsOwn) {
   // The new conversation has its own store, which fails on its own, and is told again.
   EXPECT_EQ(CountOf(f.screen, "Could not write"), size_t{2});
   EXPECT_TRUE(Files(f.dir.GetPath()).size() == 1);  // only the plain file
+}
+
+// ---- live input: typing while the agent works ----
+
+namespace {
+
+/// A session as the terminal UI uses it.
+void Live(Fixture& f) {
+  f.options.live_input = true;
+  f.options.follow_up = true;
+  f.options.yolo = true;
+}
+
+/// Lines of Fixture::Sent(), each ended by a newline.
+std::string Join(const std::vector<std::string>& lines) {
+  std::string out;
+  for (const std::string& line : lines) out += line + "\n";
+  return out;
+}
+
+bool IsWaiting(Fixture& f, Session::Waiting waiting) { return f.Get().waiting() == waiting; }
+
+}  // namespace
+
+MINISWE_TEST(Session_LiveMessagesAreShownWhenTheAgentTakesThem) {
+  Fixture f;
+  Live(f);
+  f.model.script = {Text("beta")};
+  f.answers = {};
+  ASSERT_TRUE(f.Run("line one\nline two\n\nx\x1b[2Jy"));
+  // An empty line, "> " before the first line, two spaces before the others; the text of
+  // the user goes through SanitizeForTerminal() as well.
+  EXPECT_TRUE(Has(f.screen, "\n> line one\n  line two\n  \n  x\\u001b[2Jy\n"));
+  EXPECT_FALSE(Has(f.screen, "\x1b"));
+}
+
+MINISWE_TEST(Session_WithoutLiveInputNothingIsEchoed) {
+  Fixture f;
+  f.options.follow_up = true;
+  f.model.script = {Text("beta"), Text("delta")};
+  f.answers = {"again", ""};
+  ASSERT_TRUE(f.Run("hello"));
+  EXPECT_EQ(f.screen, std::string("\nbeta\n\ndelta\n"));
+  EXPECT_EQ(f.prompts, (std::vector<std::string>{"\n> ", "\n> "}));
+}
+
+MINISWE_TEST(Session_SteeringComesAfterTheToolsAndFollowUpAtTheEnd) {
+  Fixture f;
+  Live(f);
+  f.model.script = {Calls({Bash("touch started; sleep 0.3")}), Text("one"), Text("two")};
+  f.Start();
+  ASSERT_TRUE(RunUntil([&] { return f.Exists("started"); }));
+  EXPECT_TRUE(f.Get().busy());
+  EXPECT_TRUE(f.Get().Send("later", Session::Delivery::kFollowUp));
+  EXPECT_TRUE(f.Get().Send("now", Session::Delivery::kSteer));
+  EXPECT_EQ(f.Get().agent().steering().size(), size_t{1});
+  EXPECT_EQ(f.Get().agent().follow_up().size(), size_t{1});
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 1; }));
+  EXPECT_EQ(Join(f.Sent(2)),
+            std::string("user:do it\nassistant:\ntool:(no output)\nuser:now\nassistant:one\nuser:later\n"));
+  // Shown when taken, in the order of delivery.
+  const size_t now = f.screen.find("> now\n");
+  const size_t later = f.screen.find("> later\n");
+  ASSERT_TRUE(now != std::string::npos && later != std::string::npos);
+  EXPECT_TRUE(now < later);
+  EXPECT_TRUE(f.Get().agent().steering().empty());
+  EXPECT_TRUE(f.Get().agent().follow_up().empty());
+  EXPECT_EQ(f.prompts.size(), size_t{1});  // asked for a message once, at the very end
+  ASSERT_TRUE(f.Finish());
+}
+
+MINISWE_TEST(Session_SteeringDoesNotBreakTheLineThatIsArriving) {
+  Fixture f;
+  Live(f);
+  f.model.script = {{.text = "par", .hang = true}, Text("two")};
+  f.Start();
+  ASSERT_TRUE(RunUntil([&] { return Has(f.screen, "par"); }));
+  EXPECT_TRUE(f.Get().Send("now", Session::Delivery::kSteer));
+  const int connection = f.model.server.requests().back().connection;
+  f.model.Chunk(connection, base::DictValue().Set("content", "tial"), "stop");
+  f.model.server.SendChunk(connection, "data: [DONE]\n\n");
+  f.model.server.EndChunks(connection);
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 1; }));
+  EXPECT_TRUE(Has(f.screen, "\npartial\n\n> now\n\ntwo\n"));
+  ASSERT_TRUE(f.Finish());
+}
+
+MINISWE_TEST(Session_TakenMessagesAreGivenBackInOrderAndNeverSent) {
+  Fixture f;
+  Live(f);
+  f.model.script = {Calls({Bash("touch started; sleep 0.3")}), Text("one")};
+  f.Start();
+  ASSERT_TRUE(RunUntil([&] { return f.Exists("started"); }));
+  f.Get().Send("f1", Session::Delivery::kFollowUp);
+  f.Get().Send("s1", Session::Delivery::kSteer);
+  f.Get().Send("f2", Session::Delivery::kFollowUp);
+  EXPECT_EQ(f.Get().TakeQueued(), (std::vector<std::string>{"s1", "f1", "f2"}));
+  EXPECT_TRUE(f.Get().TakeQueued().empty());
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 1; }));
+  EXPECT_EQ(f.model.server.requests().size(), size_t{2});
+  EXPECT_FALSE(Has(f.screen, "> s1"));
+  ASSERT_TRUE(f.Finish());
+}
+
+MINISWE_TEST(Session_SendJustBeforeTheRunIsDoneIsDeliveredAfterANormalEnd) {
+  Fixture f;
+  Live(f);
+  f.model.script = {Text("one"), Text("two"), Text("three")};
+  // The agent has stopped and OnRunDone() has not run: the message must not wait for a
+  // prompt that never looks at it.
+  f.After(f.RunEnded(1), [&] { f.Get().Send("late", Session::Delivery::kSteer); });
+  f.After(f.RunEnded(2), [&] { f.Get().Send("later", Session::Delivery::kFollowUp); });
+  ASSERT_TRUE(f.Run("go"));
+  EXPECT_EQ(Join(f.Sent(2)),
+            std::string("user:go\nassistant:one\nuser:late\nassistant:two\nuser:later\n"));
+  EXPECT_EQ(f.prompts.size(), size_t{1});
+  EXPECT_TRUE(Has(f.screen, "\n> late\n"));
+  EXPECT_TRUE(f.Get().TakeQueued().empty());
+}
+
+MINISWE_TEST(Session_SendJustBeforeTheRunIsDoneStaysQueuedAfterAnError) {
+  Fixture f;
+  Live(f);
+  f.config.max_retries = 0;
+  f.model.script = {{.status = 400, .error = "broken"}};
+  f.After(f.RunEnded(1), [&] { f.Get().Send("late", Session::Delivery::kSteer); });
+  ASSERT_TRUE(f.Run("go"));
+  EXPECT_EQ(f.prompts.size(), size_t{1});  // it asked: the UI takes the queue back
+  EXPECT_EQ(f.model.server.requests().size(), size_t{1});
+  EXPECT_EQ(f.Get().TakeQueued(), (std::vector<std::string>{"late"}));
+}
+
+MINISWE_TEST(Session_SendJustBeforeTheRunIsDoneStaysQueuedAfterALimit) {
+  Fixture f;
+  Live(f);
+  f.options.follow_up = false;  // without a question about limits the session ends
+  f.config.step_limit = 1;
+  f.model.script = {Calls({Bash("true")})};
+  f.After(f.RunEnded(1), [&] { f.Get().Send("late", Session::Delivery::kFollowUp); });
+  ASSERT_TRUE(f.Run("go"));
+  EXPECT_TRUE(f.result->status == RunResult::Status::kLimitsExceeded);
+  EXPECT_EQ(f.model.server.requests().size(), size_t{1});
+  EXPECT_EQ(f.Get().TakeQueued(), (std::vector<std::string>{"late"}));
+}
+
+MINISWE_TEST(Session_AfterNewLimitsTheQueueGoesOnWorking) {
+  Fixture f;
+  Live(f);
+  f.options.prompt_for_new_limits = true;
+  f.config.step_limit = 1;
+  f.model.script = {Calls({Bash("touch started; sleep 0.3")}), Text("one")};
+  f.answers = {"5", "0"};
+  f.Start();
+  ASSERT_TRUE(RunUntil([&] { return f.Exists("started"); }));
+  f.Get().Send("steer", Session::Delivery::kSteer);
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 1; }));
+  EXPECT_EQ(f.prompts[0], std::string("New step limit: "));
+  EXPECT_EQ(f.asked_as[0], std::string("limit"));
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 3; }));
+  EXPECT_EQ(Join(f.Sent(1)), std::string("user:do it\nassistant:\ntool:(no output)\nuser:steer\n"));
+  EXPECT_EQ(f.prompts[2], std::string("\n> "));
+  ASSERT_TRUE(f.Finish());
+}
+
+MINISWE_TEST(Session_EnterWhileAQuestionIsOpenSteersAndDoesNotAnswerIt) {
+  Fixture f;
+  Live(f);
+  f.options.yolo = false;
+  f.hold = true;
+  f.model.script = {Calls({Bash("touch yes")}), Text("one")};
+  f.Start();
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 1; }));
+  EXPECT_TRUE(IsWaiting(f, Session::Waiting::kApproval));
+  EXPECT_TRUE(f.Get().Send("a message", Session::Delivery::kSteer));
+  EXPECT_TRUE(IsWaiting(f, Session::Waiting::kApproval));
+  Settle();
+  EXPECT_FALSE(f.Exists("yes"));
+  EXPECT_EQ(f.prompts.size(), size_t{1});
+  std::move(f.held).Run("");
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 2; }));
+  EXPECT_TRUE(f.Exists("yes"));
+  EXPECT_EQ(Join(f.Sent(1)), std::string("user:do it\nassistant:\ntool:(no output)\nuser:a message\n"));
+}
+
+MINISWE_TEST(Session_SendSwitchesModesAtOnceAndShowsTheLiveHelp) {
+  Fixture f;
+  Live(f);
+  f.options.yolo = false;
+  f.model.script = {Calls({Bash("touch a")}), Text("done")};
+  f.hold = true;
+  f.Start();
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 1; }));
+  EXPECT_FALSE(f.Get().yolo());
+  EXPECT_TRUE(f.Get().Send("/h", Session::Delivery::kSteer));
+  EXPECT_TRUE(Has(f.screen, "Esc"));
+  EXPECT_FALSE(Has(f.screen, "an empty line quits"));
+  EXPECT_TRUE(f.Get().Send("/y", Session::Delivery::kFollowUp));
+  EXPECT_TRUE(f.Get().yolo());
+  EXPECT_TRUE(Has(f.screen, "Switched to yolo mode."));
+  EXPECT_TRUE(f.Get().Send("/c", Session::Delivery::kSteer));
+  EXPECT_FALSE(f.Get().yolo());
+  EXPECT_TRUE(f.Get().agent().steering().empty());  // commands are not queued
+  EXPECT_TRUE(f.Get().agent().follow_up().empty());
+  EXPECT_TRUE(IsWaiting(f, Session::Waiting::kApproval));
+}
+
+MINISWE_TEST(Session_CompactAndNewAreRefusedWhileBusy) {
+  Fixture f;
+  Live(f);
+  f.model.script = {Calls({Bash("touch started; sleep 0.3")}), Text("one")};
+  f.Start();
+  ASSERT_TRUE(RunUntil([&] { return f.Exists("started"); }));
+  EXPECT_FALSE(f.Get().Send("/compact the parser", Session::Delivery::kSteer));
+  EXPECT_FALSE(f.Get().Send("/new", Session::Delivery::kFollowUp));
+  EXPECT_TRUE(Has(f.screen, "only when the agent is idle"));
+  EXPECT_TRUE(f.Get().agent().steering().empty());
+  EXPECT_TRUE(f.Get().agent().follow_up().empty());
+  EXPECT_TRUE(f.Get().Send("/compacting", Session::Delivery::kSteer));  // an ordinary message
+  ASSERT_TRUE(f.Finish());
+  EXPECT_EQ(Join(f.Sent(1)), std::string("user:do it\nassistant:\ntool:(no output)\nuser:/compacting\n"));
+}
+
+MINISWE_TEST(Session_SendIsRefusedAtThePromptAndAfterTheEnd) {
+  Fixture f;
+  Live(f);
+  f.hold = true;
+  f.model.script = {Text("one")};
+  f.Start();
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 1; }));
+  EXPECT_TRUE(IsWaiting(f, Session::Waiting::kMessage));
+  EXPECT_FALSE(f.Get().busy());
+  EXPECT_FALSE(f.Get().Send("typed", Session::Delivery::kSteer));  // that is an answer
+  EXPECT_TRUE(f.Get().agent().steering().empty());
+  std::move(f.held).Run(std::nullopt);
+  ASSERT_TRUE(f.Finish());
+  EXPECT_FALSE(f.Get().busy());
+  EXPECT_FALSE(f.Get().Send("typed", Session::Delivery::kSteer));
+  EXPECT_TRUE(f.Get().agent().steering().empty());
+}
+
+MINISWE_TEST(Session_StopWhileRequestingReturnsToThePrompt) {
+  Fixture f;
+  Live(f);
+  f.hold = true;
+  f.model.script = {{.text = "part", .hang = true}, Text("two")};
+  f.Start();
+  ASSERT_TRUE(RunUntil([&] { return Has(f.screen, "part"); }));
+  f.Get().Send("queued", Session::Delivery::kSteer);
+  f.Get().Stop();
+  f.Get().Stop();  // twice
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 1; }));
+  EXPECT_EQ(CountOf(f.screen, "Interrupted."), size_t{1});
+  EXPECT_EQ(f.model.server.requests().size(), size_t{1});  // the queued message was not sent
+  EXPECT_EQ(f.Get().TakeQueued(), (std::vector<std::string>{"queued"}));
+  std::move(f.held).Run("again");
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 2; }));
+  EXPECT_EQ(f.LastSent(1), std::string("again"));
+  std::move(f.held).Run(std::nullopt);
+  ASSERT_TRUE(f.Finish());
+  EXPECT_EQ(CountOf(f.screen, "Interrupted."), size_t{1});
+  EXPECT_EQ(f.done_calls, 1);
+}
+
+MINISWE_TEST(Session_StopInAToolKeepsTheQueueForTheUi) {
+  Fixture f;
+  Live(f);
+  f.model.script = {Calls({Bash("touch started; sleep 30")}), Text("two")};
+  f.hold = true;
+  f.Start();
+  ASSERT_TRUE(RunUntil([&] { return f.Exists("started"); }));
+  f.Get().Send("queued", Session::Delivery::kFollowUp);
+  f.Get().Stop();
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 1; }));
+  EXPECT_TRUE(Has(f.screen, "Interrupted."));
+  EXPECT_EQ(f.prompts[0], std::string("\n> "));
+  EXPECT_EQ(f.model.server.requests().size(), size_t{1});
+  EXPECT_EQ(f.Get().TakeQueued(), (std::vector<std::string>{"queued"}));
+  std::move(f.held).Run(std::nullopt);
+  ASSERT_TRUE(f.Finish());
+}
+
+MINISWE_TEST(Session_StopAtAnApprovalWithdrawsItAndTheCallDoesNotRun) {
+  Fixture f;
+  Live(f);
+  f.options.yolo = false;
+  f.hold = true;
+  f.model.script = {Calls({Bash("touch no")}), Text("two")};
+  f.Start();
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 1; }));
+  EXPECT_TRUE(IsWaiting(f, Session::Waiting::kApproval));
+  EXPECT_EQ(f.asked_as[0], std::string("approval"));
+  agent::UserIO::Answer old = std::move(f.held);
+  f.Get().Stop();
+  EXPECT_TRUE(IsWaiting(f, Session::Waiting::kNothing));
+  f.Get().Stop();  // twice
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 2; }));
+  EXPECT_EQ(f.prompts[1], std::string("\n> "));
+  EXPECT_EQ(f.asked_as[1], std::string("message"));
+  EXPECT_TRUE(IsWaiting(f, Session::Waiting::kMessage));
+  EXPECT_EQ(CountOf(f.screen, "Interrupted."), size_t{1});
+  // The answer of the withdrawn question arrives late. It is not consent, and when it
+  // reaches the open prompt it must not read as the empty line that quits.
+  std::move(old).Run("");
+  Settle();
+  EXPECT_FALSE(f.Exists("no"));
+  EXPECT_FALSE(f.result.has_value());
+  EXPECT_TRUE(IsWaiting(f, Session::Waiting::kMessage));
+  EXPECT_EQ(f.prompts.size(), size_t{2});
+  // The next message works.
+  std::move(f.held).Run("next");
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 3; }));
+  EXPECT_EQ(f.LastSent(1), std::string("next"));
+  EXPECT_EQ(f.model.server.requests().size(), size_t{2});
+  std::move(f.held).Run(std::nullopt);
+  ASSERT_TRUE(f.Finish());
+  EXPECT_FALSE(f.Exists("no"));
+}
+
+MINISWE_TEST(Session_StopWhileTheReadCheckIsStillRunning) {
+  Fixture f;
+  Live(f);
+  f.options.yolo = false;
+  ASSERT_TRUE(base::WriteFile(f.cwd.DirName().Append("out.txt"), "outside"));
+  f.model.script = {Calls({Read("../out.txt")}), Text("two")};
+  f.answers = {""};
+  // Posted from the event that announces the call: it runs before the answer of the
+  // check, which is only started afterwards.
+  f.After([&] { return Has(f.screen, "[read]"); }, [&] { f.Get().Stop(); });
+  f.Start();
+  ASSERT_TRUE(f.Finish());
+  Settle();
+  EXPECT_EQ(f.prompts, (std::vector<std::string>{"\n> "}));  // no question about the read
+  EXPECT_FALSE(Has(f.screen, "outside the working directory"));
+  EXPECT_EQ(CountOf(f.screen, "Interrupted."), size_t{1});
+  EXPECT_EQ(f.model.server.requests().size(), size_t{1});
+}
+
+MINISWE_TEST(Session_StopAtAQuestionAboutLimitsWithdrawsItAndAsksForAMessage) {
+  Fixture f;
+  Live(f);
+  f.options.prompt_for_new_limits = true;
+  f.config.step_limit = 1;
+  f.hold = true;
+  f.model.script = {Calls({Bash("true")}), Text("two")};
+  f.Start();
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 1; }));
+  EXPECT_EQ(f.prompts[0], std::string("New step limit: "));
+  EXPECT_TRUE(IsWaiting(f, Session::Waiting::kLimit));
+  agent::UserIO::Answer old = std::move(f.held);
+  f.Get().Stop();
+  ASSERT_TRUE(f.prompts.size() == 2);
+  EXPECT_EQ(f.prompts[1], std::string("\n> "));
+  EXPECT_TRUE(IsWaiting(f, Session::Waiting::kMessage));
+  std::move(old).Run("5");  // late: must not start a question about the cost
+  Settle();
+  EXPECT_EQ(f.prompts.size(), size_t{2});
+  EXPECT_TRUE(IsWaiting(f, Session::Waiting::kMessage));
+  EXPECT_EQ(f.model.server.requests().size(), size_t{1});
+  std::move(f.held).Run(std::nullopt);
+  ASSERT_TRUE(f.Finish());
+}
+
+MINISWE_TEST(Session_StopAtThePromptAndAfterTheEndDoesNothing) {
+  Fixture f;
+  Live(f);
+  f.hold = true;
+  f.model.script = {Text("one")};
+  f.Start();
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 1; }));
+  const std::string screen = f.screen;
+  const size_t changes = f.changes.size();
+  f.Get().Stop();
+  EXPECT_TRUE(IsWaiting(f, Session::Waiting::kMessage));
+  EXPECT_EQ(f.screen, screen);
+  EXPECT_EQ(f.changes.size(), changes);
+  std::move(f.held).Run("");  // still the question that was open
+  ASSERT_TRUE(f.Finish());
+  f.Get().Stop();
+  Settle();
+  EXPECT_EQ(f.done_calls, 1);
+  EXPECT_EQ(f.prompts.size(), size_t{1});
+}
+
+MINISWE_TEST(Session_StopJustBeforeTheRunIsDoneDoesNotDeliverTheQueue) {
+  Fixture f;
+  Live(f);
+  f.model.script = {Text("one"), Text("two")};
+  f.answers = {""};
+  f.After(f.RunEnded(1), [&] {
+    f.Get().Send("late", Session::Delivery::kSteer);
+    f.Get().Stop();
+  });
+  ASSERT_TRUE(f.Run("go"));
+  EXPECT_EQ(f.model.server.requests().size(), size_t{1});
+  EXPECT_EQ(f.prompts.size(), size_t{1});
+  EXPECT_FALSE(Has(f.screen, "Interrupted."));
+  EXPECT_EQ(f.Get().TakeQueued(), (std::vector<std::string>{"late"}));
+}
+
+MINISWE_TEST(Session_StopDuringACompactBehavesAsInterruptDoes) {
+  Fixture f;
+  Live(f);
+  f.config.compaction = kTight;
+  f.options.yolo = false;
+  f.model.script = {Text("beta"), Text("delta"), {.text = "part", .hang = true}, Text("epsilon")};
+  f.answers = {"gamma", "/compact"};
+  f.Start("alpha");
+  ASSERT_TRUE(RunUntil([&] { return f.model.server.requests().size() == 3; }));
+  f.hold = true;  // the next question is the one after the stop
+  EXPECT_TRUE(f.Get().compacting());
+  EXPECT_TRUE(f.Get().busy());
+  f.Get().Send("while it runs", Session::Delivery::kFollowUp);
+  EXPECT_EQ(f.Get().agent().steering().size(), size_t{1});  // both kinds steer
+  EXPECT_TRUE(f.Get().agent().follow_up().empty());
+  f.Get().Stop();
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 3; }));
+  EXPECT_EQ(CountOf(f.screen, "Interrupted."), size_t{1});
+  EXPECT_FALSE(Has(f.screen, "Compaction failed"));
+  EXPECT_FALSE(f.Get().compacting());
+  // Stopped: the message waits for the UI.
+  EXPECT_EQ(f.model.server.requests().size(), size_t{3});
+  EXPECT_EQ(f.Get().TakeQueued(), (std::vector<std::string>{"while it runs"}));
+  std::move(f.held).Run("again");
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 4; }));
+  EXPECT_EQ(f.LastSent(3), std::string("again"));
+  std::move(f.held).Run(std::nullopt);
+  ASSERT_TRUE(f.Finish());
+  EXPECT_EQ(f.done_calls, 1);
+}
+
+MINISWE_TEST(Session_MessagesSentDuringACompactGoOutWhenItEnds) {
+  Fixture f;
+  Live(f);
+  f.config.compaction = kTight;
+  f.model.script = {Text("beta"), Text("delta"), Text("SUMMARY"), Text("epsilon")};
+  f.answers = {"gamma", "/compact", ""};
+  f.After([&] { return f.Get().compacting(); },
+          [&] { EXPECT_TRUE(f.Get().Send("meanwhile", Session::Delivery::kFollowUp)); });
+  ASSERT_TRUE(f.Run("alpha"));
+  EXPECT_EQ(f.model.server.requests().size(), size_t{4});
+  EXPECT_EQ(f.LastSent(3), std::string("meanwhile"));
+  EXPECT_EQ(f.prompts.size(), size_t{3});  // no prompt between the compaction and the message
+  EXPECT_FALSE(f.Get().compacting());
+}
+
+MINISWE_TEST(Session_AnAutomaticCompactionCountsAsCompacting) {
+  Fixture f;
+  Live(f);
+  f.config.compaction = kTight;
+  f.model.script = {Text("beta"), Used(Text("delta"), 950), {.text = "part", .hang = true},
+                    Text("epsilon")};
+  f.answers = {"gamma", "omega", ""};
+  f.Start("alpha");
+  ASSERT_TRUE(RunUntil([&] { return f.model.server.requests().size() == 3; }));
+  EXPECT_TRUE(f.Get().compacting());
+  f.Get().Stop();
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 3; }));
+  EXPECT_FALSE(f.Get().compacting());
+  EXPECT_EQ(CountOf(f.screen, "Interrupted."), size_t{1});
+  ASSERT_TRUE(f.Finish());
+}
+
+MINISWE_TEST(Session_TheChangeCallbackSeesConsistentStateAtEveryStep) {
+  Fixture f;
+  Live(f);
+  f.options.yolo = false;
+  f.hold = true;
+  f.model.script = {Calls({Bash("touch yes")}), Text("one")};
+  f.Start();
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 1; }));
+  // Already set when io.ask ran; the callback came after the question was handed out.
+  EXPECT_EQ(f.asked_as[0], std::string("approval"));
+  EXPECT_TRUE(Has(f.Changes(), "w=approval busy=1"));
+  f.Get().Send("steer", Session::Delivery::kSteer);
+  EXPECT_TRUE(Has(f.Changes(), "w=approval busy=1 compacting=0 q=1/0\n"));
+  std::move(f.held).Run("");
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 2; }));
+  EXPECT_EQ(f.asked_as[1], std::string("message"));
+  // Answered: nothing is waited for until the next question; the queue was taken.
+  EXPECT_TRUE(Has(f.Changes(), "w=nothing busy=1 compacting=0 q=1/0\n"));
+  EXPECT_TRUE(Has(f.Changes(), "w=nothing busy=1 compacting=0 q=0/0\n"));
+  EXPECT_TRUE(Has(f.Changes(), "w=message busy=0 compacting=0 q=0/0\n"));
+  f.Get().TakeQueued();
+  std::move(f.held).Run(std::nullopt);
+  ASSERT_TRUE(f.Finish());
+  EXPECT_TRUE(Has(f.Changes(), "w=nothing busy=0"));
 }

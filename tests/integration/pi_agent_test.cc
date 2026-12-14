@@ -1400,3 +1400,63 @@ MINISWE_TEST(Agent_SetHistoryReplacesThePromptAndDropsWhatWaits) {
   f.Get().SetHistory(std::move(other));
   EXPECT_EQ(*f.Get().messages()[0].GetDict().FindString("content"), std::string("system"));
 }
+
+MINISWE_TEST(Agent_QueuesAreReadableAndTakenInOrder) {
+  Fixture f;
+  f.model.script = {Text("beta")};
+  f.Prompt("alpha");
+  ASSERT_TRUE(f.Finish());
+  EXPECT_TRUE(f.Get().steering().empty());
+  EXPECT_TRUE(f.Get().follow_up().empty());
+  EXPECT_TRUE(f.Get().TakeQueued().empty());
+  f.Get().FollowUp("f1");
+  f.Get().Steer("s1");
+  f.Get().FollowUp("f2");
+  f.Get().Steer("s2");
+  EXPECT_EQ(f.Get().steering().size(), size_t{2});
+  EXPECT_EQ(f.Get().follow_up().size(), size_t{2});
+  EXPECT_EQ(f.Get().steering().front(), std::string("s1"));
+  EXPECT_EQ(f.Get().follow_up().back(), std::string("f2"));
+  // Steering first, each queue in its own order; both are empty afterwards.
+  const std::vector<std::string> taken = f.Get().TakeQueued();
+  EXPECT_EQ(Join(taken), std::string("s1\ns2\nf1\nf2\n"));
+  EXPECT_TRUE(f.Get().steering().empty());
+  EXPECT_TRUE(f.Get().follow_up().empty());
+  EXPECT_TRUE(f.Get().TakeQueued().empty());
+}
+
+MINISWE_TEST(Agent_TakenMessagesAreNotSent) {
+  Fixture f;
+  f.model.script = {Calls({Wait("a")}), Text("one")};
+  f.Prompt("go");
+  ASSERT_TRUE(RunUntil([&] { return !f.waiting.running.empty(); }));
+  f.Get().Steer("take me back");
+  f.Get().FollowUp("and me");
+  EXPECT_EQ(f.Get().TakeQueued().size(), size_t{2});
+  f.waiting.Finish("a", "A");
+  ASSERT_TRUE(f.Finish());
+  EXPECT_EQ(Join(f.History()), std::string("user:go\nassistant:\ntool:A\nassistant:one\n"));
+}
+
+MINISWE_TEST(Agent_TokenTotalsAndContextEstimateAreReadable) {
+  Fixture f;
+  EXPECT_EQ(f.Get().prompt_tokens(), int64_t{0});
+  EXPECT_EQ(f.Get().completion_tokens(), int64_t{0});
+  const int64_t empty = f.Get().ContextTokens();
+  Reply first = Text("beta");
+  first.prompt_tokens = 120;
+  first.completion_tokens = 7;
+  Reply second = Text("delta");
+  second.prompt_tokens = 200;
+  second.completion_tokens = 5;
+  f.model.script = {first, second};
+  f.Prompt("alpha");
+  ASSERT_TRUE(f.Finish());
+  f.Prompt("gamma");
+  ASSERT_TRUE(f.Finish());
+  EXPECT_EQ(f.Get().prompt_tokens(), int64_t{320});
+  EXPECT_EQ(f.Get().completion_tokens(), int64_t{12});
+  // What the last reply reported, prompt and completion, as the compaction counts it.
+  EXPECT_EQ(f.Get().ContextTokens(), int64_t{205});
+  EXPECT_TRUE(empty < 205);
+}
