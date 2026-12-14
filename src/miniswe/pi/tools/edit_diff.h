@@ -36,10 +36,10 @@ struct AppliedEdits {
 
 std::string NormalizeToLF(std::string_view text);
 
-/// Trailing blanks of lines removed; typographic quotes, dashes and spaces and fullwidth
-/// ASCII forms replaced by their ASCII counterparts. The number of lines stays the same.
-/// pi applies Unicode NFKC here, for which the Foundation has no data.
-std::string NormalizeForFuzzyMatch(std::string_view text);
+/// Unicode NFKC, then trailing blanks of lines removed and typographic quotes, dashes and
+/// spaces replaced by their ASCII counterparts. The number of lines stays the same, and
+/// bytes that are not UTF-8 are kept.
+std::string NormalizeForFuzzyMatch(std::string_view original);
 
 /// Matches all |edits| against |content|, which has LF line ends only: exactly if
 /// possible, otherwise loosely. Every edit must match once and none may overlap. The error

@@ -4,10 +4,13 @@
 #include "miniswe/pi/tools/edit_diff.h"
 
 #include <algorithm>
+#include <limits>
 #include <utility>
 
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversion_utils.h"
+#include "third_party/icu/source/common/unicode/bytestream.h"
+#include "third_party/icu/source/common/unicode/normalizer2.h"
 
 namespace miniswe::pi {
 namespace {
@@ -32,8 +35,42 @@ base_icu::UChar32 Fold(base_icu::UChar32 c) {
   if ((c >= 0x2010 && c <= 0x2015) || c == 0x2212) return '-';
   if (c == 0xA0 || (c >= 0x2002 && c <= 0x200A) || c == 0x202F || c == 0x205F || c == 0x3000)
     return ' ';
-  if (c >= 0xFF01 && c <= 0xFF5E) return c - 0xFF01 + '!';  // fullwidth forms
   return c;
+}
+
+/// |text| in Unicode NFKC. Bytes that are not UTF-8 stay as they are, and nothing is joined
+/// across them.
+std::string ToNfkc(std::string_view text) {
+  if (base::IsStringASCII(text)) return std::string(text);
+  UErrorCode status = U_ZERO_ERROR;
+  const icu::Normalizer2* nfkc = icu::Normalizer2::getNFKCInstance(status);
+  if (U_FAILURE(status)) return std::string(text);
+  std::string out;
+  out.reserve(text.size());
+  auto append = [&](std::string_view valid) {
+    if (valid.empty()) return;
+    const size_t before = out.size();
+    UErrorCode error = U_ZERO_ERROR;
+    if (valid.size() <= static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+      icu::StringByteSink<std::string> sink(&out);
+      nfkc->normalizeUTF8(0, icu::StringPiece(valid.data(), static_cast<int32_t>(valid.size())),
+                          sink, nullptr, error);
+      if (U_SUCCESS(error)) return;
+      out.resize(before);
+    }
+    out += valid;
+  };
+  size_t start = 0;  // of the valid text that has not been appended yet
+  for (size_t i = 0; i < text.size(); ++i) {
+    const size_t at = i;
+    base_icu::UChar32 c = 0;
+    if (base::ReadUnicodeCharacter(text, &i, &c)) continue;
+    append(text.substr(start, at - start));
+    out += text.substr(at, i - at + 1);
+    start = i + 1;
+  }
+  append(text.substr(start));
+  return out;
 }
 
 std::vector<Span> LineSpans(std::string_view text) {
@@ -130,7 +167,9 @@ std::string NormalizeToLF(std::string_view text) {
   return out;
 }
 
-std::string NormalizeForFuzzyMatch(std::string_view text) {
+std::string NormalizeForFuzzyMatch(std::string_view original) {
+  const std::string normalized = ToNfkc(original);
+  const std::string_view text = normalized;
   std::string out;
   out.reserve(text.size());
   size_t line_start = 0;

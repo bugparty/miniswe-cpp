@@ -166,7 +166,6 @@ Only the core harness is ported: no session tree (`/tree`, `/fork`, `/clone`), s
 | Resizing the window | redraws the bottom lines; pi clears the scrollback and prints everything again. In a terminal that cuts lines instead of wrapping them, narrowing can lose a few of the last lines from the screen |
 | Token estimate for compaction | by kinds of characters; pi divides the length by 4 |
 | Compaction after an answer | waits for the next message; pi compacts at once |
-| Fuzzy matching in `edit` | of Unicode NFKC only the fullwidth ASCII forms, because the Foundation has no ICU |
 | An abort after a file was written | the result says it was written |
 | Command environment | the `LocalEnvironment` allowlist; no `PI_*` variables |
 | File names | no macOS screenshot-name variants, no `file://` URLs |

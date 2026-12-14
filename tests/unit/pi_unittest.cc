@@ -183,6 +183,31 @@ MINISWE_TEST(EditMatchesLoosely) {
             std::string("console.log('world');\nhello universe\n"));
 }
 
+// pi compares text in Unicode NFKC.
+MINISWE_TEST(EditMatchesCompatibleCharacters) {
+  // Composed and decomposed: "e" with U+0301, and Hangul.
+  EXPECT_EQ(Apply("cafe\xCC\x81 one\n", {{"caf\xC3\xA9 one", "tea"}}), std::string("tea\n"));
+  EXPECT_EQ(Apply("caf\xC3\xA9 one\n", {{"cafe\xCC\x81 one", "tea"}}), std::string("tea\n"));
+  EXPECT_EQ(Apply("\xE1\x84\x92\xE1\x85\xA1\xE1\x86\xAB\n", {{"한", "x"}}), std::string("x\n"));
+  // Ligatures, circled and superscript digits, units, halfwidth katakana, the ellipsis.
+  EXPECT_EQ(Apply("the ﬁrst ①\n", {{"the first 1", "x"}}), std::string("x\n"));
+  EXPECT_EQ(Apply("5 ㎏, 3 m²\n", {{"5 kg, 3 m2", "x"}}), std::string("x\n"));
+  EXPECT_EQ(Apply("ｶﾞｲﾄﾞ\n", {{"ガイド", "x"}}), std::string("x\n"));
+  EXPECT_EQ(Apply("wait…\n", {{"wait...", "x"}}), std::string("x\n"));
+  // An exact match changes nothing else, and lines that no edit touches keep their form.
+  EXPECT_EQ(Apply("ﬁ a\nﬁ b\n", {{"a", "c"}}), std::string("ﬁ c\nﬁ b\n"));
+  EXPECT_EQ(Apply("ﬁ a\nﬁ b\n", {{"fi a", "c"}}), std::string("c\nﬁ b\n"));
+  // The same text in two forms is not unique.
+  EXPECT_TRUE(Has(Apply("ﬁle\nfile\n", {{"file", "x"}}), "Found 2 occurrences"));
+}
+
+MINISWE_TEST(FuzzyNormalizationKeepsInvalidBytesAndLines) {
+  EXPECT_EQ(NormalizeForFuzzyMatch("ﬁ\xFF\xE4\xB8\nﬁ \xC3"), std::string("fi\xFF\xE4\xB8\nfi \xC3"));
+  // A mark at the start of a line does not join the line end before it.
+  EXPECT_EQ(NormalizeForFuzzyMatch("a \n\xCC\x81" "b\n"), std::string("a\n\xCC\x81" "b\n"));
+  EXPECT_EQ(NormalizeForFuzzyMatch(""), std::string());
+}
+
 MINISWE_TEST(LooseEditKeepsUntouchedLines) {
   EXPECT_EQ(Apply("replace me   \nafter   \n", {{"replace me\n", "after\n"}}),
             std::string("after\nafter   \n"));
