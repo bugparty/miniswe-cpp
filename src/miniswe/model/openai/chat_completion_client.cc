@@ -9,6 +9,7 @@
 #include "base/check.h"
 #include "base/environment.h"
 #include "base/functional/bind.h"
+#include "base/json/json_reader.h"
 #include "base/strings/string_util.h"
 #include "base/strings/strcat.h"
 #include "base/task/sequenced_task_runner.h"
@@ -550,6 +551,61 @@ class ChatCompletionClient::Call {
   base::WeakPtrFactory<Call> weak_factory_{this};
 };
 
+// Asks for the reasoning efforts; everything but an answer that tells is nullopt.
+class ChatCompletionClient::EffortsCall {
+ public:
+  EffortsCall(ChatCompletionClient* client, uint64_t id, ReasoningEffortsCallback done)
+      : client_(client), id_(id), done_(std::move(done)) {}
+
+  uint64_t id() const { return id_; }
+
+  void Start(const GURL& url) {
+    const ClientConfig& config = client_->config_;
+    HttpRequest request;
+    request.method = "GET";
+    request.url = url;
+    request.headers.emplace_back("Accept", "application/json");
+    request.headers.emplace_back("User-Agent", config.user_agent);
+    if (!config.api_key.empty()) {
+      request.headers.emplace_back("Authorization", "Bearer " + config.api_key);
+    }
+    for (const auto& header : config.extra_headers) request.headers.push_back(header);
+    request.total_timeout = config.reasoning_efforts_timeout;
+    request.max_response_bytes = kMaxBytes;
+    HttpCallbacks callbacks;
+    callbacks.on_head = base::BindOnce(&EffortsCall::OnHead, base::Unretained(this));
+    callbacks.on_data = base::BindRepeating(&EffortsCall::OnData, base::Unretained(this));
+    callbacks.on_complete =
+        base::BindOnce(&EffortsCall::OnComplete, base::Unretained(this));
+    transport_ = client_->http_client_->Start(std::move(request), std::move(callbacks));
+  }
+
+ private:
+  static constexpr size_t kMaxBytes = 1 << 20;
+
+  void OnHead(const HttpResponseHead& head) { status_ = head.status; }
+
+  void OnData(base::span<const uint8_t> bytes) {
+    body_.append(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+  }
+
+  void OnComplete(HttpResult result) {
+    std::optional<ReasoningEfforts> efforts;
+    if (result.failure == HttpFailure::kNone && status_ >= 200 && status_ < 300) {
+      std::optional<base::Value> reply = base::JSONReader::Read(body_, base::JSON_PARSE_RFC);
+      if (reply && reply->is_dict()) efforts = ParseReasoningEfforts(reply->GetDict());
+    }
+    client_->EffortsFinished(this, std::move(done_), std::move(efforts));
+  }
+
+  raw_ptr<ChatCompletionClient> client_;
+  uint64_t id_;
+  ReasoningEffortsCallback done_;
+  std::unique_ptr<HttpRequestHandle> transport_;
+  int status_ = 0;
+  std::string body_;
+};
+
 namespace {
 class CallHandle final : public RequestHandle {
  public:
@@ -592,6 +648,8 @@ ChatCompletionClient::~ChatCompletionClient() {
   for (base::OnceClosure& closure : ready) std::move(closure).Run();
   calls_.clear();
   retired_.clear();
+  efforts_calls_.clear();
+  retired_efforts_.clear();
 }
 
 std::unique_ptr<RequestHandle> ChatCompletionClient::CreateCompletion(
@@ -644,6 +702,30 @@ std::unique_ptr<RequestHandle> ChatCompletionClient::Begin(
   return handle;
 }
 
+void ChatCompletionClient::FetchReasoningEfforts(std::string model,
+                                                 ReasoningEffortsCallback done) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (config_error_ || model.empty()) {
+    EnqueueClosure(base::BindOnce(std::move(done), std::nullopt));
+    return;
+  }
+  const uint64_t id = next_call_id_++;
+  auto call = std::make_unique<EffortsCall>(this, id, std::move(done));
+  EffortsCall* raw = call.get();
+  efforts_calls_[id] = std::move(call);
+  raw->Start(ReasoningEffortsUrl(endpoint_, model));
+}
+
+void ChatCompletionClient::EffortsFinished(EffortsCall* call, ReasoningEffortsCallback done,
+                                           std::optional<ReasoningEfforts> result) {
+  auto it = efforts_calls_.find(call->id());
+  if (it != efforts_calls_.end()) {
+    retired_efforts_.push_back(std::move(it->second));
+    efforts_calls_.erase(it);
+  }
+  EnqueueClosure(base::BindOnce(std::move(done), std::move(result)));
+}
+
 void ChatCompletionClient::Finished(Call* call, CompletionCallback callback,
                                     CompletionResult result) {
   auto it = calls_.find(call->id());
@@ -656,11 +738,15 @@ void ChatCompletionClient::Finished(Call* call, CompletionCallback callback,
 
 void ChatCompletionClient::Enqueue(CompletionCallback callback,
                                    CompletionResult result) {
-  ready_.push_back(base::BindOnce(
+  EnqueueClosure(base::BindOnce(
       [](CompletionCallback cb, CompletionResult r) {
         if (cb) std::move(cb).Run(std::move(r));
       },
       std::move(callback), std::move(result)));
+}
+
+void ChatCompletionClient::EnqueueClosure(base::OnceClosure closure) {
+  ready_.push_back(std::move(closure));
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
       base::BindOnce(&ChatCompletionClient::DrainReady, weak_factory_.GetWeakPtr()));
@@ -673,7 +759,10 @@ void ChatCompletionClient::DrainReady() {
     ready_.pop_front();
     std::move(closure).Run();
   }
-  if (weak) retired_.clear();
+  if (weak) {
+    retired_.clear();
+    retired_efforts_.clear();
+  }
 }
 
 }  // namespace miniswe::openai

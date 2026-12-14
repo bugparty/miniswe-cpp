@@ -106,6 +106,7 @@ ChatCompletionRequest ChatCompletionRequest::Clone() const {
   for (const ToolDefinition& tool : tools) copy.tools.push_back(tool.Clone());
   copy.tool_choice = tool_choice;
   copy.parallel_tool_calls = parallel_tool_calls;
+  copy.reasoning_effort = reasoning_effort;
   copy.stream = stream;
   copy.stream_include_usage = stream_include_usage;
   copy.extra_body = extra_body.Clone();

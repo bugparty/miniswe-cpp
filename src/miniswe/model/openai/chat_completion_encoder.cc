@@ -180,6 +180,7 @@ base::expected<base::DictValue, ChatError> EncodeRequestValue(
   if (request.parallel_tool_calls) {
     body.Set("parallel_tool_calls", *request.parallel_tool_calls);
   }
+  if (request.reasoning_effort) body.Set("reasoning_effort", *request.reasoning_effort);
   if (request.stream && request.stream_include_usage) {
     base::DictValue options;
     options.Set("include_usage", true);

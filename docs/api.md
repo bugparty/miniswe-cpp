@@ -58,7 +58,7 @@ std::unique_ptr<RequestHandle> handle = client.StreamCompletion(
 
 | Type | Purpose |
 |---|---|
-| `ChatCompletionRequest` | `model`, `messages`, `temperature`, `top_p`, `max_completion_tokens`, `max_tokens`, `n`, `stop`, `tools`, `tool_choice`, `parallel_tool_calls`, `stream`, `stream_include_usage`, `extra_body` |
+| `ChatCompletionRequest` | `model`, `messages`, `temperature`, `top_p`, `max_completion_tokens`, `max_tokens`, `n`, `stop`, `tools`, `tool_choice`, `parallel_tool_calls`, `reasoning_effort`, `stream`, `stream_include_usage`, `extra_body` |
 | `ChatMessage` | `role` (system, developer, user, assistant, tool); `content` is `optional<vector<ContentPart>>` (null for tool-call-only assistant turns; only text parts exist, so image parts can be added later); `tool_calls`; `tool_call_id`; `reasoning_content`/`refusal` (read from responses, never sent); `extra` |
 | `ToolCall` | `id`, `type`, `name`, `arguments` (the exact string the model produced; never parsed by the client) |
 | `ToolDefinition`, `ToolChoice` | function name, description, JSON-Schema `parameters` (`base::DictValue`), `strict`; auto / none / required / a named function |
@@ -87,8 +87,10 @@ Error categories: `kInvalidConfig`, `kInvalidRequest`, `kNetwork`, `kDns`, `kTls
 ## Requests
 
 * `base_url` is joined with `/chat/completions` without duplicating it: `https://api.openai.com/v1` and `https://api.openai.com/v1/` both give `https://api.openai.com/v1/chat/completions`; a URL already ending in `/chat/completions` is used as is; a query (e.g. `?api-version=...`) is kept. Include `/v1` where the provider needs it (`http://localhost:8080` gives `http://localhost:8080/chat/completions`). Credentials and fragments in the URL are rejected.
-* `extra_body` is merged into the JSON body. Keys the client writes for this request are a conflict and the request fails with `kInvalidRequest`: `model`, `messages`, `stream` always, and `temperature`, `top_p`, `max_completion_tokens`, `max_tokens`, `n`, `stop`, `tools`, `tool_choice`, `parallel_tool_calls`, `stream_options` when the matching typed field is set. An extension for a typed field you did not set is allowed. `ChatMessage::extra` follows the same rule inside a message.
+* `extra_body` is merged into the JSON body. Keys the client writes for this request are a conflict and the request fails with `kInvalidRequest`: `model`, `messages`, `stream` always, and `temperature`, `top_p`, `max_completion_tokens`, `max_tokens`, `n`, `stop`, `tools`, `tool_choice`, `parallel_tool_calls`, `reasoning_effort`, `stream_options` when the matching typed field is set. An extension for a typed field you did not set is allowed. `ChatMessage::extra` follows the same rule inside a message.
 * `stream_include_usage` sends `stream_options.include_usage`; providers that ignore it simply report no usage (`Usage` stays unset).
+* `reasoning_effort` is sent as given (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`); unset, nothing is sent and the server decides.
+* `FetchReasoningEfforts(model, done)` asks the server which of these it takes, with the key and headers of a chat request and no redirects. For OpenRouter (`openrouter.ai` and its subdomains) it reads `GET <base>/model/<model>`, for any other server `GET /props` at its root (llama-server). `done` gets a `ReasoningEfforts` (`none` first when the model can do without thinking, then rising; possibly empty), or `nullopt` after `reasoning_efforts_timeout` (3 s), an error, a redirect, a body over 1 MB or a reply that does not tell. It runs once, from a later task or from the destructor, and does not count in `active_requests()`. `ReasoningEffortsUrl()` and `ParseReasoningEfforts()` are the two halves without I/O.
 * Not supported yet: multimodal content parts, automatic retries (a retry can bill twice and cannot resume a stream, so it is left to the caller), HTTP proxies other than direct connections in the client-owned context.
 
 ## Security behavior

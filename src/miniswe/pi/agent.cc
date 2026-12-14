@@ -87,6 +87,7 @@ Agent::Agent(openai::ChatCompletionClient* client,
       model_(std::move(model)),
       tools_(std::move(tools)),
       config_(std::move(config)),
+      reasoning_effort_(model_.reasoning_effort),
       approve_(std::move(approve)),
       events_(std::move(events)) {}
 
@@ -268,6 +269,7 @@ void Agent::EndAbortedTurn() {
 void Agent::SendRequest() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   openai::ChatCompletionRequest request = model_.Clone();
+  request.reasoning_effort = reasoning_effort_;
   request.messages = MessagesToSend(messages_);
   request.tools.clear();
   for (const auto& tool : tools_) request.tools.push_back(tool->definition().Clone());
@@ -531,6 +533,7 @@ void Agent::SendSummary() {
     return;
   }
   openai::ChatCompletionRequest request = model_.Clone();
+  request.reasoning_effort = reasoning_effort_;
   request.messages.clear();
   request.messages.push_back(openai::ChatMessage::System(kSummarySystemPrompt));
   request.messages.push_back(
@@ -874,6 +877,8 @@ void Agent::Emit(Event::Type type) {
 
 void Agent::Save(const char* exit_status) {
   if (config_.output_path.empty()) return;
+  base::DictValue model_info = base::DictValue().Set("model_name", model_.model);
+  if (reasoning_effort_) model_info.Set("reasoning_effort", *reasoning_effort_);
   base::ListValue names;
   for (const auto& tool : tools_) names.Append(tool->name());
   const base::DictValue info =
@@ -893,7 +898,7 @@ void Agent::Save(const char* exit_status) {
                                      .Set("cost_limit", config_.cost_limit)
                                      .Set("compaction", CompactionConfig(config_.compaction))
                                      .Set("output_path", config_.output_path.value()))
-                   .Set("model", base::DictValue().Set("model_name", model_.model))
+                   .Set("model", std::move(model_info))
                    .Set("tools", std::move(names)))
           .Set("mini_version", kVersion)
           .Set("exit_status", exit_status);

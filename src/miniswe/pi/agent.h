@@ -161,6 +161,12 @@ class Agent {
   void SetEntryCallback(EntryCallback callback) { entry_callback_ = std::move(callback); }
 
   void SetLimits(int step_limit, double cost_limit);
+  /// From the next request on, also in a run and for summaries. nullopt: the server's
+  /// default.
+  void SetReasoningEffort(std::optional<std::string> effort) {
+    reasoning_effort_ = std::move(effort);
+  }
+  const std::optional<std::string>& reasoning_effort() const { return reasoning_effort_; }
   const AgentConfig& config() const { return config_; }
 
   bool running() const { return running_; }
@@ -245,6 +251,7 @@ class Agent {
   const openai::ChatCompletionRequest model_;
   const std::vector<std::unique_ptr<Tool>> tools_;
   AgentConfig config_;
+  std::optional<std::string> reasoning_effort_;  ///< starts as the one of |model_|
   const ApproveCallback approve_;
   const EventCallback events_;
   EntryCallback entry_callback_;

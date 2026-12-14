@@ -279,6 +279,48 @@ MINISWE_TEST(Agent_ResultsKeepCallOrderWhateverFinishesFirst) {
   EXPECT_EQ(f.Get().n_calls(), 2);
 }
 
+MINISWE_TEST(Agent_ReasoningEffortCountsFromTheNextRequest) {
+  base::ScopedTempDir dir;
+  ASSERT_TRUE(dir.CreateUniqueTempDir());
+  Fixture f;
+  f.Tight();
+  f.config.output_path = dir.GetPath().Append("run.json");
+  f.model.script = {Calls({Wait("a")}), Text("beta"), Text("delta"), Text("SUMMARY"),
+                    Text("epsilon")};
+  f.Prompt("alpha");
+  ASSERT_TRUE(RunUntil([&] { return f.waiting.running.size() == 1; }));
+  EXPECT_FALSE(f.Get().reasoning_effort().has_value());
+  EXPECT_FALSE(f.Body(0).contains("reasoning_effort"));
+  // Changed while a tool runs: the request that follows the tool has it.
+  f.Get().SetReasoningEffort("high");
+  EXPECT_EQ(f.Get().reasoning_effort(), std::optional<std::string>("high"));
+  f.waiting.Finish("a", "A");
+  ASSERT_TRUE(f.Finish());
+  EXPECT_EQ(*f.Body(1).FindString("reasoning_effort"), std::string("high"));
+  std::string json;
+  ASSERT_TRUE(base::ReadFileToString(f.config.output_path, &json));
+  EXPECT_EQ(*base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC)
+                 ->FindStringByDottedPath("info.config.model.reasoning_effort"),
+            std::string("high"));
+  f.Prompt("gamma");
+  ASSERT_TRUE(f.Finish());
+  EXPECT_EQ(*f.Body(2).FindString("reasoning_effort"), std::string("high"));
+
+  // A compaction asks for its summary with it too.
+  f.Get().SetReasoningEffort("low");
+  bool done = false;
+  f.Get().Compact("", base::BindOnce([](bool* done) { *done = true; }, &done));
+  ASSERT_TRUE(RunUntil([&] { return done; }));
+  ASSERT_TRUE(f.model.server.requests().size() == 4);
+  EXPECT_EQ(*f.Body(3).FindString("reasoning_effort"), std::string("low"));
+
+  // Back to the server's default: the field is gone.
+  f.Get().SetReasoningEffort(std::nullopt);
+  f.Prompt("omega");
+  ASSERT_TRUE(f.Finish());
+  EXPECT_FALSE(f.Body(4).contains("reasoning_effort"));
+}
+
 MINISWE_TEST(Agent_BadCallsFailAloneAndTheOthersRun) {
   Fixture f;
   f.model.script = {Calls({{"nothing", "{}"}, {"wait", "{}"}, Wait("ok")}), Text("done")};
