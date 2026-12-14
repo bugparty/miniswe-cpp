@@ -130,6 +130,7 @@ add_library(pi STATIC
   src/miniswe/pi/agent.cc
   src/miniswe/pi/compaction.cc
   src/miniswe/pi/session.cc
+  src/miniswe/pi/session_store.cc
   src/miniswe/pi/system_prompt.cc
   src/miniswe/pi/tool.cc
   src/miniswe/pi/tools/bash_tool.cc

@@ -4,14 +4,25 @@
 /// @file
 /// The text functions of the pi port. Cases marked "upstream" are from pi's tools.test.ts.
 
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <string>
 #include <vector>
 
+#include "base/files/file_enumerator.h"
+#include "base/files/file_util.h"
+#include "base/files/scoped_temp_dir.h"
+#include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/values.h"
 #include "miniswe/model/openai/chat_completion_result.h"
 #include "miniswe/pi/compaction.h"
+#include "miniswe/pi/session_store.h"
 #include "miniswe/pi/tools/edit_diff.h"
 #include "miniswe/pi/tools/output_accumulator.h"
 #include "miniswe/pi/tools/path_utils.h"
@@ -716,4 +727,595 @@ MINISWE_TEST(OverflowExclusionsAndLimits) {
   // Only the first 10000 characters are looked at.
   EXPECT_TRUE(IsContextOverflow(Error("prompt too long" + std::string(20000, 'x'))));
   EXPECT_FALSE(IsContextOverflow(Error(std::string(20000, 'x') + "prompt too long")));
+}
+
+// ---- Session store ----
+
+namespace {
+
+/// A directory of sessions and a working directory, in a temporary place.
+struct Dirs {
+  Dirs() {
+    CHECK(dir.CreateUniqueTempDir());
+    const base::FilePath base = base::MakeAbsoluteFilePath(dir.GetPath());
+    root = base.Append("sessions");
+    cwd = base.Append("work");
+    other = base.Append("x.jsonl");
+  }
+  base::ScopedTempDir dir;
+  base::FilePath root;
+  base::FilePath cwd;
+  base::FilePath other;  ///< a file that is not under |root|, for damaged ones
+};
+
+std::string Read(const base::FilePath& path) {
+  std::string text;
+  CHECK(base::ReadFileToString(path, &text));
+  return text;
+}
+
+std::vector<std::string> LinesOf(const base::FilePath& path) {
+  std::vector<std::string> lines;
+  const std::string text = Read(path);
+  for (size_t at = 0; at < text.size();) {
+    const size_t end = text.find('\n', at);
+    lines.push_back(text.substr(at, end - at));
+    at = end == std::string::npos ? text.size() : end + 1;
+  }
+  return lines;
+}
+
+base::DictValue Parsed(const std::string& json) {
+  return std::move(*base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC));
+}
+
+base::FilePath PathOf(const Dirs& d, const SessionStore& store) {
+  auto path = FindSession(d.root, store.id());
+  CHECK(path.has_value());
+  return *path;
+}
+
+int Mode(const base::FilePath& path) {
+  int mode = 0;
+  CHECK(base::GetPosixFilePermissions(path, &mode));
+  return mode;
+}
+
+base::DictValue SystemMessage() {
+  return base::DictValue().Set("role", "system").Set("content", "");
+}
+
+base::DictValue CallWithId(const std::string& id) {
+  return base::DictValue()
+      .Set("id", id)
+      .Set("type", "function")
+      .Set("function", base::DictValue().Set("name", "bash").Set("arguments", "{}"));
+}
+base::DictValue ResultOf(const std::string& id, const std::string& text = "ok") {
+  return base::DictValue().Set("role", "tool").Set("tool_call_id", id).Set("content", text);
+}
+/// A reply with calls of the given ids.
+base::DictValue Asking(std::initializer_list<const char*> ids) {
+  base::ListValue calls;
+  for (const char* id : ids) calls.Append(CallWithId(id));
+  return base::DictValue()
+      .Set("role", "assistant")
+      .Set("content", base::Value())
+      .Set("tool_calls", std::move(calls));
+}
+
+std::string Head(const std::string& version = "1") {
+  return R"({"type":"session","format":"miniswe-pi-session","version":)" + version +
+         R"(,"id":"0123abcd-0000-4000-8000-000000000000","timestamp":"t","cwd":"/work"})";
+}
+/// An entry line; |parent| empty means null.
+std::string Msg(const std::string& id, const std::string& parent, const std::string& message,
+                const std::string& type = "message") {
+  return R"({"type":")" + type + R"(","id":")" + id + R"(","parentId":)" +
+         (parent.empty() ? "null" : "\"" + parent + "\"") + R"(,"timestamp":"t","message":)" +
+         message + "}";
+}
+const char kUserJson[] = R"({"role":"user","content":"hi"})";
+const char kCallJson[] =
+    R"({"role":"assistant","content":null,"tool_calls":[{"id":"c","type":"function",)"
+    R"("function":{"name":"bash","arguments":"{}"}}]})";
+const char kResultJson[] = R"({"role":"tool","tool_call_id":"c","content":"ok"})";
+
+void WriteLines(const base::FilePath& path, const std::vector<std::string>& lines,
+                bool final_newline = true) {
+  std::string text;
+  for (size_t i = 0; i < lines.size(); ++i)
+    text += lines[i] + (i + 1 < lines.size() || final_newline ? "\n" : "");
+  CHECK(base::WriteFile(path, text));
+}
+
+/// The error of opening a file with |lines|; the file must stay as it was.
+std::string OpenFailure(const Dirs& d, const std::vector<std::string>& lines,
+                        bool final_newline = true) {
+  WriteLines(d.other, lines, final_newline);
+  const std::string before = Read(d.other);
+  auto store = SessionStore::Open(d.other);
+  EXPECT_FALSE(store.has_value());
+  EXPECT_EQ(Read(d.other), before);
+  return store.has_value() ? "" : store.error();
+}
+
+}  // namespace
+
+MINISWE_TEST(Store_EveryKindOfMessageComesBack) {
+  Dirs d;
+  base::ListValue expected = History({SystemMessage(), User("fix it"),
+                                      Reply("", 0, {Call("read", R"({"path":"f"})")}),
+                                      ToolResult("done"), Partial("cut"), Reply("ok", 1000),
+                                      User("more"), Record("S", 5, {"a"}, {"b"}), User("next")});
+  auto store = SessionStore::Create(d.root, d.cwd);
+  EXPECT_FALSE(store->saved());
+  EXPECT_FALSE(base::PathExists(d.root));  // nothing before the first message
+  for (size_t i = 1; i < expected.size(); ++i) store->Append(expected[i].GetDict());
+  EXPECT_EQ(store->error(), std::string());
+  EXPECT_TRUE(store->saved());
+  const std::string id = store->id();
+  store.reset();
+
+  const std::vector<std::string> lines = LinesOf(*FindSession(d.root, id));
+  ASSERT_TRUE(lines.size() == 9);
+  const base::DictValue header = Parsed(lines[0]);
+  EXPECT_EQ(*header.FindString("type"), std::string("session"));
+  EXPECT_EQ(*header.FindString("format"), std::string("miniswe-pi-session"));
+  EXPECT_EQ(*header.FindInt("version"), 1);
+  EXPECT_EQ(*header.FindString("id"), id);
+  EXPECT_EQ(*header.FindString("cwd"), d.cwd.value());
+  const base::DictValue first = Parsed(lines[1]);
+  EXPECT_TRUE(first.Find("parentId")->is_none());
+  EXPECT_EQ(*Parsed(lines[2]).FindString("parentId"), *first.FindString("id"));
+  // The record names the first message that it keeps; the index is not stored.
+  const base::DictValue record = Parsed(lines[7]);
+  EXPECT_EQ(*record.FindString("type"), std::string("compaction"));
+  EXPECT_EQ(*record.FindString("firstKeptEntryId"), *Parsed(lines[5]).FindString("id"));
+  EXPECT_EQ(record.FindDict("message")->FindDict("extra")->Find("first_kept"), nullptr);
+  EXPECT_EQ(*record.FindDict("message")->FindString("role"), std::string("compaction"));
+
+  auto reopened = SessionStore::Open(*FindSession(d.root, id));
+  ASSERT_TRUE(reopened.has_value());
+  EXPECT_EQ((*reopened)->id(), id);
+  EXPECT_EQ((*reopened)->cwd(), d.cwd);
+  const base::ListValue history = (*reopened)->TakeHistory();
+  EXPECT_TRUE(history == expected);
+  EXPECT_EQ(*history[7].GetDict().FindDict("extra")->FindInt("first_kept"), 5);
+}
+
+MINISWE_TEST(Store_AFirstKeptPastTheLastMessageIsTheRecordItself) {
+  // A reply failed after the cut: the record keeps nothing, and its index is its own.
+  Dirs d;
+  const base::ListValue expected =
+      History({SystemMessage(), User("q"), Partial("failed"), Record("S", 3), User("again")});
+  auto store = SessionStore::Create(d.root, d.cwd);
+  for (size_t i = 1; i < expected.size(); ++i) store->Append(expected[i].GetDict());
+  EXPECT_EQ(store->error(), std::string());
+  const base::FilePath path = PathOf(d, *store);
+  store.reset();
+  const std::vector<std::string> lines = LinesOf(path);
+  const base::DictValue record = Parsed(lines[3]);
+  EXPECT_EQ(*record.FindString("firstKeptEntryId"), *record.FindString("id"));
+  auto reopened = SessionStore::Open(path);
+  ASSERT_TRUE(reopened.has_value());
+  EXPECT_TRUE((*reopened)->TakeHistory() == expected);
+}
+
+MINISWE_TEST(Store_ARecordThatCannotBeStoredIsAFailure) {
+  Dirs d;
+  for (int first_kept : {0, 3, -1}) {
+    auto store = SessionStore::Create(d.root, d.cwd);
+    store->Append(User("q"));
+    store->Append(Record("S", first_kept));  // the record is at 2: 1 and 2 would do
+    EXPECT_NE(store->error(), std::string());
+  }
+  auto store = SessionStore::Create(d.root, d.cwd);
+  store->Append(User("q"));
+  store->Append(base::DictValue().Set("role", "compaction").Set("content", "no extra"));
+  EXPECT_NE(store->error(), std::string());
+}
+
+MINISWE_TEST(Store_FilesAndDirectoriesArePrivate) {
+  Dirs d;
+  ASSERT_TRUE(base::CreateDirectory(d.root));
+  ASSERT_TRUE(base::SetPosixFilePermissions(d.root, 0755));
+  auto store = SessionStore::Create(d.root, d.cwd);
+  store->Append(User("q"));
+  const base::FilePath path = PathOf(d, *store);
+  EXPECT_EQ(Mode(path), 0600);
+  EXPECT_EQ(Mode(path.DirName()), 0700);
+  EXPECT_EQ(Mode(d.root), 0755);  // not ours to change
+  // Missing parents are private too.
+  Dirs fresh;
+  auto deep = SessionStore::Create(fresh.root.Append("a").Append("b"), fresh.cwd);
+  deep->Append(User("q"));
+  EXPECT_EQ(Mode(fresh.root), 0700);
+  EXPECT_EQ(Mode(fresh.root.Append("a").Append("b")), 0700);
+}
+
+MINISWE_TEST(Store_AnIncompleteLastLineIsRemovedAndACompleteOneKept) {
+  Dirs d;
+  const std::string good = Msg("e1", "", kUserJson);
+  // Cut off in the middle.
+  WriteLines(d.other, {Head(), good, Msg("e2", "e1", kUserJson).substr(0, 40)}, false);
+  {
+    auto store = SessionStore::Open(d.other);
+    ASSERT_TRUE(store.has_value());
+    EXPECT_EQ((*store)->TakeHistory().size(), size_t{2});
+  }
+  EXPECT_EQ(Read(d.other), Head() + "\n" + good + "\n");
+  // Whole, but without its newline: kept, and the next line starts on a line of its own.
+  WriteLines(d.other, {Head(), good, Msg("e2", "e1", kUserJson)}, false);
+  {
+    auto store = SessionStore::Open(d.other);
+    ASSERT_TRUE(store.has_value());
+    EXPECT_EQ((*store)->TakeHistory().size(), size_t{3});
+    (*store)->Append(User("next"));
+  }
+  const std::vector<std::string> lines = LinesOf(d.other);
+  ASSERT_TRUE(lines.size() == 4);
+  EXPECT_EQ(lines[2], Msg("e2", "e1", kUserJson));
+  EXPECT_EQ(*Parsed(lines[3]).FindString("parentId"), std::string("e2"));
+  // A line cut off at the header leaves nothing to resume.
+  WriteLines(d.other, {Head().substr(0, 30)}, false);
+  EXPECT_FALSE(SessionStore::Open(d.other).has_value());
+  EXPECT_EQ(Read(d.other), Head().substr(0, 30));
+}
+
+MINISWE_TEST(Store_DamageIsAnErrorThatNamesTheLineAndChangesNothing) {
+  Dirs d;
+  struct Case {
+    const char* name;
+    std::vector<std::string> lines;
+    const char* line;  ///< the line that the error names
+  };
+  const std::string tool_calls_of_partial =
+      R"({"role":"assistant","content":"","extra":{"partial":true},"tool_calls":[{"id":"c","type":)"
+      R"("function","function":{"name":"bash","arguments":"{}"}}]})";
+  const Case cases[] = {
+      {"not JSON", {Head(), Msg("e1", "", kUserJson), "this is not json", Msg("e3", "e2", kUserJson)}, "line 3"},
+      {"wrong parent", {Head(), Msg("e1", "", kUserJson), Msg("e2", "zzz", kUserJson)}, "line 3"},
+      {"a parent for the first", {Head(), Msg("e1", "e0", kUserJson)}, "line 2"},
+      {"a branch", {Head(), Msg("e1", "", kUserJson), Msg("e2", "e1", kUserJson), Msg("e3", "e1", kUserJson)}, "line 4"},
+      {"a newer version", {Head("2"), Msg("e1", "", kUserJson)}, "line 1"},
+      {"a result without its call", {Head(), Msg("e1", "", kUserJson), Msg("e2", "e1", kResultJson)}, "line 3"},
+      {"a result of another call",
+       {Head(), Msg("e1", "", kCallJson), Msg("e2", "e1", R"({"role":"tool","tool_call_id":"x","content":""})")}, "line 3"},
+      {"a result of a partial reply",
+       {Head(), Msg("e1", "", tool_calls_of_partial), Msg("e2", "e1", kResultJson)}, "line 3"},
+      {"a call without a result, then a user message",
+       {Head(), Msg("e1", "", kCallJson), Msg("e2", "e1", kUserJson)}, "line 3"},
+      {"a call without a result, then a partial reply",
+       {Head(), Msg("e1", "", kCallJson), Msg("e2", "e1", tool_calls_of_partial)}, "line 3"},
+      {"results out of order",
+       {Head(), Msg("e1", "", R"({"role":"assistant","tool_calls":[{"id":"a","function":{"name":"n","arguments":""}},{"id":"b","function":{"name":"n","arguments":""}}]})"),
+        Msg("e2", "e1", R"({"role":"tool","tool_call_id":"b","content":""})")}, "line 3"},
+      {"an unknown first kept message",
+       {Head(), Msg("e1", "", kUserJson),
+        R"({"type":"compaction","id":"e2","parentId":"e1","timestamp":"t","firstKeptEntryId":"nope","message":{"role":"compaction","content":"S"}})"}, "line 3"},
+      {"a record without a first kept message",
+       {Head(), Msg("e1", "", kUserJson), Msg("e2", "e1", R"({"role":"compaction","content":"S"})", "compaction")}, "line 3"},
+      {"a record that is a message", {Head(), Msg("e1", "", R"({"role":"compaction","content":"S"})")}, "line 2"},
+      {"a message that is a record",
+       {Head(), R"({"type":"compaction","id":"e1","parentId":null,"timestamp":"t","firstKeptEntryId":"e1","message":{"role":"user","content":""}})"}, "line 2"},
+      {"not a session", {Msg("e1", "", kUserJson)}, "line 1"},
+      {"another format", {R"({"type":"session","format":"pi","version":1,"id":"x","cwd":"/"})"}, "line 1"},
+      {"a header without id", {R"({"type":"session","format":"miniswe-pi-session","version":1,"cwd":"/work"})"}, "line 1"},
+      {"a header without a directory", {R"({"type":"session","format":"miniswe-pi-session","version":1,"id":"x"})"}, "line 1"},
+      {"text", {"hello"}, "line 1"},
+      {"an empty line", {Head(), "", Msg("e1", "", kUserJson)}, "line 2"},
+      {"no id", {Head(), R"({"type":"message","parentId":null,"message":{"role":"user","content":""}})"}, "line 2"},
+      {"an id that is not text", {Head(), R"({"type":"message","id":5,"parentId":null,"message":{"role":"user","content":""}})"}, "line 2"},
+      {"an empty id", {Head(), Msg("", "", kUserJson)}, "line 2"},
+      {"the same id twice", {Head(), Msg("e1", "", kUserJson), Msg("e1", "e1", kUserJson)}, "line 3"},
+      {"a parent that is not text", {Head(), R"({"type":"message","id":"e1","parentId":5,"message":{"role":"user","content":""}})"}, "line 2"},
+      {"an unknown type", {Head(), Msg("e1", "", kUserJson, "label")}, "line 2"},
+      {"no message", {Head(), R"({"type":"message","id":"e1","parentId":null})"}, "line 2"},
+      {"a message that is a list", {Head(), Msg("e1", "", "[1]")}, "line 2"},
+      {"no role", {Head(), Msg("e1", "", R"({"content":"hi"})")}, "line 2"},
+      {"a role that is a number", {Head(), Msg("e1", "", R"({"role":5,"content":"hi"})")}, "line 2"},
+      {"a system message", {Head(), Msg("e1", "", R"({"role":"system","content":"hi"})")}, "line 2"},
+      {"content that is a number", {Head(), Msg("e1", "", R"({"role":"user","content":5})")}, "line 2"},
+      {"content that is a list", {Head(), Msg("e1", "", R"({"role":"user","content":[{"type":"text"}]})")}, "line 2"},
+      {"calls that are no list", {Head(), Msg("e1", "", R"({"role":"assistant","content":"","tool_calls":"x"})")}, "line 2"},
+      {"calls that are a dictionary", {Head(), Msg("e1", "", R"({"role":"assistant","content":"","tool_calls":{}})")}, "line 2"},
+      {"a call that is a number", {Head(), Msg("e1", "", R"({"role":"assistant","content":"","tool_calls":[5]})")}, "line 2"},
+      {"a call without a function", {Head(), Msg("e1", "", R"({"role":"assistant","content":"","tool_calls":[{"id":"c"}]})")}, "line 2"},
+      {"a call without an id", {Head(), Msg("e1", "", R"({"role":"assistant","content":"","tool_calls":[{"function":{"name":"n","arguments":""}}]})")}, "line 2"},
+      {"a call with an empty id", {Head(), Msg("e1", "", R"({"role":"assistant","content":"","tool_calls":[{"id":"","function":{"name":"n","arguments":""}}]})")}, "line 2"},
+      {"a call whose name is a number", {Head(), Msg("e1", "", R"({"role":"assistant","content":"","tool_calls":[{"id":"c","function":{"name":5,"arguments":""}}]})")}, "line 2"},
+      {"a call without arguments", {Head(), Msg("e1", "", R"({"role":"assistant","content":"","tool_calls":[{"id":"c","function":{"name":"n"}}]})")}, "line 2"},
+      {"calls of a user", {Head(), Msg("e1", "", R"({"role":"user","content":"","tool_calls":[]})")}, "line 2"},
+      {"a result without an id", {Head(), Msg("e1", "", R"({"role":"tool","content":"x"})")}, "line 2"},
+      {"extra that is a list", {Head(), Msg("e1", "", R"({"role":"user","content":"","extra":[]})")}, "line 2"},
+      {"a huge token count",
+       {Head(), Msg("e1", "", R"({"role":"assistant","content":"","extra":{"response":{"usage":{"total_tokens":1e300}}}})")}, "line 2"},
+  };
+  for (const Case& c : cases) {
+    const std::string error = OpenFailure(d, c.lines);
+    if (!Has(error, "x.jsonl") || !Has(error, c.line))
+      EXPECT_EQ(std::string(c.name) + ": " + error, std::string("an error that names the file and ") + c.line);
+  }
+  // The last line is incomplete, but an earlier one is damaged: nothing is removed.
+  const std::string error =
+      OpenFailure(d, {Head(), Msg("e1", "", kUserJson), Msg("e2", "zzz", kUserJson), "{\"type\""}, false);
+  EXPECT_TRUE(Has(error, "line 3"));
+  // The file is not there.
+  EXPECT_FALSE(SessionStore::Open(d.dir.GetPath().Append("missing.jsonl")).has_value());
+  EXPECT_NE(OpenFailure(d, {}), std::string());  // an empty file
+  // What a provider may report must not make its session unreadable.
+  WriteLines(d.other, {Head(), Msg("e1", "", R"({"role":"assistant","content":"","extra":{"response":{"usage":{"prompt_tokens":-5}}}})")});
+  EXPECT_TRUE(SessionStore::Open(d.other).has_value());
+  // Valid, however odd: nothing but nulls and unknown members.
+  WriteLines(d.other, {Head(), Msg("e1", "", R"({"role":"assistant","content":null,"reasoning":5,"extra":{"x":[1]},"tool_calls":null})")});
+  EXPECT_TRUE(SessionStore::Open(d.other).has_value());
+}
+
+MINISWE_TEST(Store_CallsWithoutAResultGetOneThatSaysSo) {
+  Dirs d;
+  const std::string three =
+      R"({"role":"assistant","content":null,"tool_calls":[{"id":"a","function":{"name":"n","arguments":""}},{"id":"b","function":{"name":"n","arguments":""}},{"id":"c","function":{"name":"n","arguments":""}}]})";
+  // The program died while writing the results: the first is there.
+  WriteLines(d.other, {Head(), Msg("e1", "", kUserJson), Msg("e2", "e1", three),
+                       Msg("e3", "e2", R"({"role":"tool","tool_call_id":"a","content":"first"})")});
+  {
+    auto store = SessionStore::Open(d.other);
+    ASSERT_TRUE(store.has_value());
+    const base::ListValue history = (*store)->TakeHistory();
+    ASSERT_TRUE(history.size() == 6);
+    EXPECT_EQ(*history[3].GetDict().FindString("content"), std::string("first"));
+    for (size_t i : {4u, 5u}) {
+      const base::DictValue& result = history[i].GetDict();
+      EXPECT_EQ(*result.FindString("role"), std::string("tool"));
+      EXPECT_EQ(*result.FindString("tool_call_id"), std::string(i == 4 ? "b" : "c"));
+      EXPECT_EQ(*result.FindString("content"), std::string(kInterruptedCall));
+      EXPECT_EQ(result.FindDict("extra")->FindBool("is_error"), std::optional<bool>(true));
+      EXPECT_TRUE(result.FindDict("extra")->FindDouble("timestamp").has_value());
+    }
+  }
+  // They are on disk now, once.
+  std::vector<std::string> lines = LinesOf(d.other);
+  ASSERT_TRUE(lines.size() == 6);
+  EXPECT_EQ(*Parsed(lines[5]).FindString("parentId"), *Parsed(lines[4]).FindString("id"));
+  const std::string after_first = Read(d.other);
+  {
+    auto store = SessionStore::Open(d.other);
+    ASSERT_TRUE(store.has_value());
+    EXPECT_EQ((*store)->TakeHistory().size(), size_t{6});
+  }
+  EXPECT_EQ(Read(d.other), after_first);
+
+  // None of them has one, and the file does not end with a newline after the call.
+  WriteLines(d.other, {Head(), Msg("e1", "", three)}, false);
+  {
+    auto store = SessionStore::Open(d.other);
+    ASSERT_TRUE(store.has_value());
+    EXPECT_EQ((*store)->TakeHistory().size(), size_t{5});
+  }
+  EXPECT_EQ(LinesOf(d.other).size(), size_t{5});
+
+  // A reply that did not arrive whole is never sent, so its calls need nothing.
+  const std::string partial =
+      R"({"role":"assistant","content":"","extra":{"partial":true},"tool_calls":[{"id":"c","function":{"name":"n","arguments":""}}]})";
+  WriteLines(d.other, {Head(), Msg("e1", "", kUserJson), Msg("e2", "e1", partial)});
+  const std::string before = Read(d.other);
+  {
+    auto store = SessionStore::Open(d.other);
+    ASSERT_TRUE(store.has_value());
+    EXPECT_EQ((*store)->TakeHistory().size(), size_t{3});
+  }
+  EXPECT_EQ(Read(d.other), before);
+}
+
+MINISWE_TEST(Store_WhatIsAppendedAfterRepairsFollowsTheLastEntry) {
+  Dirs d;
+  auto store = SessionStore::Create(d.root, d.cwd);
+  store->Append(User("q"));
+  store->Append(Asking({"a", "b"}));
+  store->Append(ResultOf("a"));
+  const base::FilePath path = PathOf(d, *store);
+  store.reset();
+  {
+    auto reopened = SessionStore::Open(path);
+    ASSERT_TRUE(reopened.has_value());
+    (*reopened)->Append(User("after"));
+    EXPECT_EQ((*reopened)->error(), std::string());
+    EXPECT_FALSE((*reopened)->TakeHistory().empty());
+  }
+  auto again = SessionStore::Open(path);
+  ASSERT_TRUE(again.has_value());
+  const base::ListValue history = (*again)->TakeHistory();
+  ASSERT_TRUE(history.size() == 6);
+  EXPECT_EQ(*history[4].GetDict().FindString("content"), std::string(kInterruptedCall));
+  EXPECT_EQ(*history[5].GetDict().FindString("content"), std::string("after"));
+}
+
+MINISWE_TEST(Store_ADirectoryNameCanBeShared) {
+  Dirs d;
+  const base::FilePath slash = d.dir.GetPath().Append("a").Append("b");
+  const base::FilePath dash = d.dir.GetPath().Append("a-b");
+  for (const auto& [cwd, text] : {std::pair(slash, "in a/b"), std::pair(dash, "in a-b")}) {
+    auto store = SessionStore::Create(d.root, cwd);
+    store->Append(User(text));
+  }
+  for (const auto& [cwd, text] : {std::pair(slash, "in a/b"), std::pair(dash, "in a-b")}) {
+    const auto found = ListSessions(d.root, cwd, 10);
+    ASSERT_TRUE(found.size() == 1);
+    EXPECT_EQ(found[0].title, std::string(text));
+    EXPECT_EQ(found[0].cwd, cwd);
+  }
+  EXPECT_TRUE(ListSessions(d.root, d.dir.GetPath().Append("c"), 10).empty());
+}
+
+MINISWE_TEST(Store_ListIsNewestFirstAndSkipsWhatIsNoSession) {
+  Dirs d;
+  std::vector<std::string> ids;
+  for (const char* text : {"old\nsecond line", "middle", "new", ""}) {
+    auto store = SessionStore::Create(d.root, d.cwd);
+    if (*text) store->Append(User(text));
+    else store->Append(Reply("no user message yet"));
+    ids.push_back(store->id());
+  }
+  const base::Time now = base::Time::Now();
+  for (size_t i = 0; i < ids.size(); ++i) {
+    const base::Time when = now - base::Hours(10 - static_cast<int>(i));
+    ASSERT_TRUE(base::TouchFile(*FindSession(d.root, ids[i]), when, when));
+  }
+  const base::FilePath dir = FindSession(d.root, ids[0])->DirName();
+  ASSERT_TRUE(base::WriteFile(dir.Append("junk.jsonl"), "not json\n"));
+  ASSERT_TRUE(base::WriteFile(dir.Append("notes.txt"), "hello"));
+  const auto all = ListSessions(d.root, d.cwd, 20);
+  ASSERT_TRUE(all.size() == 4);
+  EXPECT_EQ(all[0].id, ids[3]);
+  EXPECT_EQ(all[1].id, ids[2]);
+  EXPECT_EQ(all[3].id, ids[0]);
+  EXPECT_EQ(all[3].title, std::string("old"));  // the first line only
+  EXPECT_EQ(all[2].title, std::string("middle"));
+  EXPECT_EQ(all[0].title, std::string());
+  EXPECT_EQ(all[1].cwd, d.cwd);
+  EXPECT_EQ(all[1].path, *FindSession(d.root, ids[2]));
+  EXPECT_TRUE(all[1].modified > all[2].modified);
+  EXPECT_EQ(ListSessions(d.root, d.cwd, 2).size(), size_t{2});
+  EXPECT_TRUE(ListSessions(d.root.Append("nothing"), d.cwd, 20).empty());
+}
+
+MINISWE_TEST(Store_ADirectoryIsTheSameHoweverItIsWritten) {
+  Dirs d;
+  ASSERT_TRUE(base::CreateDirectory(d.cwd));
+  const base::FilePath link = d.cwd.DirName().Append("link");
+  ASSERT_TRUE(base::CreateSymbolicLink(d.cwd, link));
+  auto store = SessionStore::Create(d.root, link.Append("."));
+  EXPECT_EQ(store->cwd(), d.cwd);
+  store->Append(User("q"));
+  EXPECT_EQ(ListSessions(d.root, d.cwd, 20).size(), size_t{1});
+  EXPECT_EQ(ListSessions(d.root, link, 20).size(), size_t{1});
+}
+
+MINISWE_TEST(Store_ADamagedSessionIsListedSoThatOpeningItTells) {
+  Dirs d;
+  auto store = SessionStore::Create(d.root, d.cwd);
+  store->Append(User("q"));
+  const base::FilePath path = PathOf(d, *store);
+  store.reset();
+  WriteLines(path, {LinesOf(path)[0], "garbage", Msg("e1", "", kUserJson)});
+  EXPECT_EQ(ListSessions(d.root, d.cwd, 20).size(), size_t{1});
+  EXPECT_FALSE(SessionStore::Open(path).has_value());
+}
+
+MINISWE_TEST(Store_FindSessionByIdOrPrefix) {
+  Dirs d;
+  for (const char* dir : {"--a--", "--b--"}) ASSERT_TRUE(base::CreateDirectory(d.root.Append(dir)));
+  for (const auto& [dir, name] :
+       {std::pair("--a--", "2026-12-01T10-00-00-000Z_abc1.jsonl"),
+        std::pair("--b--", "2026-12-02T10-00-00-000Z_abc2.jsonl"),
+        std::pair("--b--", "2026-12-02T10-00-00-000Z_ab.jsonl"),
+        std::pair("--b--", "2026-12-03T10-00-00-000Z_xyz.jsonl")})
+    ASSERT_TRUE(base::WriteFile(d.root.Append(dir).Append(name), ""));
+  const auto found = FindSession(d.root, "abc1");
+  ASSERT_TRUE(found.has_value());  // exact, in any directory
+  EXPECT_EQ(found->BaseName().value(), std::string("2026-12-01T10-00-00-000Z_abc1.jsonl"));
+  EXPECT_EQ(FindSession(d.root, "xy")->BaseName().value(),
+            std::string("2026-12-03T10-00-00-000Z_xyz.jsonl"));
+  EXPECT_EQ(FindSession(d.root, "ab")->BaseName().value(),
+            std::string("2026-12-02T10-00-00-000Z_ab.jsonl"));  // exact wins over a prefix
+  const auto ambiguous = FindSession(d.root, "abc");
+  ASSERT_TRUE(!ambiguous.has_value());
+  EXPECT_TRUE(Has(ambiguous.error(), "abc"));
+  EXPECT_TRUE(Has(ambiguous.error(), "more than one"));
+  EXPECT_TRUE(Has(FindSession(d.root, "nope").error(), "nope"));
+  EXPECT_FALSE(FindSession(d.root, "").has_value());
+  EXPECT_FALSE(FindSession(d.root, "../x").has_value());
+  EXPECT_FALSE(FindSession(d.root.Append("nothing"), "abc1").has_value());
+}
+
+MINISWE_TEST(Store_TheFileStaysLockedAgainstOtherProcesses) {
+  Dirs d;
+  auto store = SessionStore::Create(d.root, d.cwd);
+  store->Append(User("q"));
+  const base::FilePath file = PathOf(d, *store);
+  const std::string path = file.value();
+  // A child process, which holds no lock of ours: can it lock the file?
+  const auto can_lock = [&] {
+    const pid_t child = fork();
+    if (child == 0) {
+      const int fd = open(path.c_str(), O_RDWR);
+      struct flock lock = {};
+      lock.l_type = F_WRLCK;
+      lock.l_whence = SEEK_SET;
+      _exit(fd >= 0 && fcntl(fd, F_SETLK, &lock) == 0 ? 0 : 3);
+    }
+    int status = 0;
+    waitpid(child, &status, 0);
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+  };
+  EXPECT_FALSE(can_lock());
+  store.reset();
+  EXPECT_TRUE(can_lock());  // and it is let go
+
+  // A child that holds the lock: Open() is refused and changes nothing.
+  int ready[2];
+  ASSERT_TRUE(pipe(ready) == 0);
+  const pid_t holder = fork();
+  if (holder == 0) {
+    const int fd = open(path.c_str(), O_RDWR);
+    struct flock lock = {};
+    lock.l_type = F_WRLCK;
+    lock.l_whence = SEEK_SET;
+    const char result = fd >= 0 && fcntl(fd, F_SETLK, &lock) == 0 ? 'y' : 'n';
+    const ssize_t ignored = write(ready[1], &result, 1);
+    (void)ignored;
+    pause();
+    _exit(0);
+  }
+  char result = 0;
+  EXPECT_EQ(read(ready[0], &result, 1), ssize_t{1});
+  EXPECT_EQ(result, 'y');
+  const std::string before = Read(file);
+  auto refused = SessionStore::Open(file);
+  EXPECT_FALSE(refused.has_value());
+  if (!refused.has_value()) EXPECT_TRUE(Has(refused.error(), path));
+  kill(holder, SIGKILL);
+  waitpid(holder, nullptr, 0);
+  close(ready[0]);
+  close(ready[1]);
+  EXPECT_EQ(Read(file), before);
+  EXPECT_TRUE(SessionStore::Open(file).has_value());
+}
+
+MINISWE_TEST(Store_AFailedWriteIsReportedAndNothingMoreIsWritten) {
+  Dirs d;
+  // No directory can be made below a file.
+  ASSERT_TRUE(base::WriteFile(d.other, "x"));
+  auto blocked = SessionStore::Create(d.other.Append("sessions"), d.cwd);
+  blocked->Append(User("q"));
+  EXPECT_NE(blocked->error(), std::string());
+  EXPECT_FALSE(blocked->saved());
+  blocked->Append(User("more"));  // nothing happens
+
+  // A write that fails halfway: the file is too large for the process.
+  auto store = SessionStore::Create(d.root, d.cwd);
+  store->Append(User("q"));
+  ASSERT_TRUE(store->error().empty());
+  const base::FilePath path = PathOf(d, *store);
+  const int64_t size = *base::GetFileSize(path);
+  struct rlimit old = {};
+  getrlimit(RLIMIT_FSIZE, &old);
+  signal(SIGXFSZ, SIG_IGN);
+  struct rlimit small = old;
+  small.rlim_cur = static_cast<rlim_t>(size + 100);
+  setrlimit(RLIMIT_FSIZE, &small);
+  store->Append(User(std::string(1000, 'x')));
+  setrlimit(RLIMIT_FSIZE, &old);
+  signal(SIGXFSZ, SIG_DFL);
+  EXPECT_NE(store->error(), std::string());
+  const int64_t damaged = *base::GetFileSize(path);
+  EXPECT_TRUE(damaged > size);  // part of the line
+  store->Append(User("after the failure"));
+  EXPECT_EQ(*base::GetFileSize(path), damaged);
+  store.reset();
+  // What is left is an incomplete last line, which the next start removes.
+  auto reopened = SessionStore::Open(path);
+  ASSERT_TRUE(reopened.has_value());
+  EXPECT_EQ((*reopened)->TakeHistory().size(), size_t{2});
 }
