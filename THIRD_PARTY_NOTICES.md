@@ -1,6 +1,6 @@
 # Third-party notices
 
-`src/miniswe/agent/` is a C++ port of [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent); its default prompts are copied from that project. Its license:
+`src/miniswe/harness/mini/` is a C++ port of [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent); its default prompts are copied from that project. Its license:
 
 ```
 MIT License
@@ -27,7 +27,7 @@ SOFTWARE.```
 
 ## pi
 
-`src/miniswe/pi/` is a C++ port of parts of [pi](https://github.com/earendil-works/pi); its tool descriptions, result texts and system prompt are taken from that project. Its license:
+`src/miniswe/harness/pi/` is a C++ port of parts of [pi](https://github.com/earendil-works/pi); its tool descriptions, result texts and system prompt are taken from that project. Its license:
 
 ```
 MIT License

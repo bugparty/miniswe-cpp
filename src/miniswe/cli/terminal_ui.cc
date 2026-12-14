@@ -20,8 +20,9 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "miniswe/cli/view.h"
-#include "miniswe/pi/commands.h"
-#include "miniswe/pi/tools/truncate.h"
+#include "miniswe/harness/common/sanitize.h"
+#include "miniswe/harness/pi/commands.h"
+#include "miniswe/harness/pi/tools/truncate.h"
 #include "miniswe/terminal/width.h"
 
 namespace miniswe::cli {
@@ -56,7 +57,7 @@ constexpr int kRowsBesideMenu = 4;
 
 /// Text of the session or the user for the block: no control characters, no line end.
 std::string OneLine(const std::string& text) {
-  std::string out = agent::SanitizeForTerminal(text);
+  std::string out = harness::SanitizeForTerminal(text);
   std::replace(out.begin(), out.end(), '\n', ' ');
   std::replace(out.begin(), out.end(), '\t', ' ');
   return out;
@@ -95,8 +96,8 @@ bool TerminalUi::IsUsable(int in, int out) {
   return ioctl(out, TIOCGWINSZ, &size) == 0 && size.ws_col >= 40 && size.ws_row >= 10;
 }
 
-agent::UserIO TerminalUi::io() {
-  agent::UserIO io;
+harness::UserIO TerminalUi::io() {
+  harness::UserIO io;
   io.ask = base::BindRepeating(&TerminalUi::Ask, weak_factory_.GetWeakPtr());
   io.print = base::BindRepeating(&TerminalUi::Print, weak_factory_.GetWeakPtr());
   return io;
@@ -713,7 +714,7 @@ void TerminalUi::SyncWorkTimer() {
 // ---------------------------------------------------------------------------------------
 // Drawing
 
-void TerminalUi::Print(const agent::Display& display) {
+void TerminalUi::Print(const harness::Display& display) {
   const std::string text = View(display, style_, columns_);
   if (!active_) {
     WriteAll(out_, text);  // after Leave(): the terminal is in its normal state

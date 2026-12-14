@@ -2,7 +2,7 @@
 
 A C++ port of [mini-SWE-agent](https://github.com/SWE-agent/mini-swe-agent) 2.4.6 (commit `04d809ceab9df28f9adaed044884180159172930`). **Commands run on your machine with your permissions; nothing here is a sandbox.**
 
-| File in `src/miniswe/agent/` | Ported from |
+| File in `src/miniswe/harness/mini/` | Ported from |
 | --- | --- |
 | `default_agent` | `agents/default.py` (`Run`, `Step`, `Query`, `ExecuteActions`, `AddMessages`, `Serialize`, `Save`) |
 | `interactive_agent` | `agents/interactive.py` (modes `confirm` default, `yolo`, `human`) |
@@ -15,7 +15,7 @@ Output is split in three, so that the loop knows nothing about colors:
 
 | Part | Role |
 | --- | --- |
-| `agent::Display` | what is shown: a model step, another message, or a notice; untrusted text already sanitized |
+| `harness::Display` | what is shown: a model step, another message, or a notice; untrusted text already sanitized |
 | `terminal/style.h` | colors and horizontal rules; knows nothing about the agent |
 | `cli/view.h` | maps the first onto the second |
 

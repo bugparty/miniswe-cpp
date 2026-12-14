@@ -10,13 +10,13 @@
 
 #include <string>
 
-#include "miniswe/agent/interactive_agent.h"
+#include "miniswe/harness/common/user_io.h"
 #include "miniswe/terminal/style.h"
 
 namespace miniswe::cli {
 
-inline std::string View(const agent::Display& display, const terminal::Style& style, int width) {
-  using Kind = agent::Display::Kind;
+inline std::string View(const harness::Display& display, const terminal::Style& style, int width) {
+  using Kind = harness::Display::Kind;
   switch (display.kind) {
     case Kind::kStep:
       return "\n" + style.Rule(width) + style.Bold(display.title, terminal::Color::kRed) + "\n" +

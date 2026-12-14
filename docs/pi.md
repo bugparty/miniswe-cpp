@@ -149,7 +149,7 @@ A conversation that another program has open is refused. A damaged file is refus
 
 ## Using it from C++
 
-The library is `pi`. `pi::Agent` (`pi/agent.h`) is the loop: `Prompt`, `Continue`, `Steer`, `FollowUp`, `Compact`, `Abort`, with events like pi's and more for retries and compaction. It runs no tool unless its approval callback allows it. `pi::Tool` (`pi/tool.h`) is the interface for further tools, and `pi::Session` (`pi/session.h`) is the conversation the program uses. `pi::SessionStore` (`pi/session_store.h`) reads and writes the saved ones.
+The library is `pi`. `pi::Agent` (`harness/pi/agent.h`) is the loop: `Prompt`, `Continue`, `Steer`, `FollowUp`, `Compact`, `Abort`, with events like pi's and more for retries and compaction. It runs no tool unless its approval callback allows it. `pi::Tool` (`harness/pi/tool.h`) is the interface for further tools, and `pi::Session` (`harness/pi/session.h`) is the conversation the program uses. `pi::SessionStore` (`harness/pi/session_store.h`) reads and writes the saved ones.
 
 ## Differences from pi
 

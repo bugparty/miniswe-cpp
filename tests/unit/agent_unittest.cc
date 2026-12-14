@@ -8,15 +8,19 @@
 #include <map>
 #include <string>
 
-#include "miniswe/agent/interactive_agent.h"
 #include "miniswe/cli/dotenv.h"
 #include "miniswe/cli/line_editor.h"
 #include "miniswe/cli/view.h"
+#include "miniswe/harness/common/sanitize.h"
+#include "miniswe/harness/common/shell_command.h"
+#include "miniswe/harness/common/user_io.h"
+#include "miniswe/harness/mini/interactive_agent.h"
 #include "miniswe/terminal/style.h"
 #include "tests/test_util.h"
 
 using namespace miniswe;
-using namespace miniswe::agent;
+using namespace miniswe::harness;
+using namespace miniswe::mini;
 
 namespace {
 CommandOutput Output(std::string text, int code, std::string info = "") {

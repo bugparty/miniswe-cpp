@@ -17,8 +17,8 @@
 #include "base/functional/bind.h"
 #include "base/json/json_writer.h"
 #include "miniswe/environment/local/local_environment.h"
-#include "miniswe/pi/tool.h"
-#include "miniswe/pi/tools/bash_tool.h"
+#include "miniswe/harness/pi/tool.h"
+#include "miniswe/harness/pi/tools/bash_tool.h"
 #include "tests/loop_util.h"
 #include "tests/test_util.h"
 

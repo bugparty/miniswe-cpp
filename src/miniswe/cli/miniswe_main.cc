@@ -33,16 +33,18 @@
 #include "base/task/thread_pool.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
 #include "foundation/allocator/foundation_allocator.h"
-#include "miniswe/agent/interactive_agent.h"
 #include "miniswe/cli/dotenv.h"
 #include "miniswe/cli/line_editor.h"
 #include "miniswe/cli/terminal_ui.h"
 #include "miniswe/cli/view.h"
 #include "miniswe/environment/local/local_environment.h"
-#include "miniswe/pi/commands.h"
-#include "miniswe/pi/session.h"
-#include "miniswe/pi/session_store.h"
-#include "miniswe/pi/tools/truncate.h"
+#include "miniswe/harness/common/sanitize.h"
+#include "miniswe/harness/common/user_io.h"
+#include "miniswe/harness/mini/interactive_agent.h"
+#include "miniswe/harness/pi/commands.h"
+#include "miniswe/harness/pi/session.h"
+#include "miniswe/harness/pi/session_store.h"
+#include "miniswe/harness/pi/tools/truncate.h"
 
 namespace {
 
@@ -133,7 +135,7 @@ miniswe::terminal::Style OutputStyle() {
       isatty(STDOUT_FILENO), std::getenv("NO_COLOR"), std::getenv("TERM")));
 }
 
-void Show(const miniswe::agent::Display& display) {
+void Show(const miniswe::harness::Display& display) {
   Print(miniswe::cli::View(display, OutputStyle(), miniswe::terminal::Width(STDOUT_FILENO)));
 }
 
@@ -207,7 +209,7 @@ std::optional<std::string> BlockingReadLine(Prompt prompt) {
   return result;
 }
 
-void Ask(const std::string& text, agent::UserIO::Answer answer) {
+void Ask(const std::string& text, harness::UserIO::Answer answer) {
   const Prompt prompt = ShowPrompt(text, /*signals=*/true);
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::MayBlock(), base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
@@ -267,7 +269,7 @@ void PrintSummary(const std::string& status, int calls, bool cost_reported, doub
 
 /// A message for the user, for a failure that is no usage error. Text from files is cleaned.
 int Fail(const std::string& message, int code) {
-  std::fprintf(stderr, "miniswe: %s\n", agent::SanitizeForTerminal(message).c_str());
+  std::fprintf(stderr, "miniswe: %s\n", harness::SanitizeForTerminal(message).c_str());
   return code;
 }
 
@@ -281,7 +283,7 @@ std::optional<base::FilePath> AskForSession(const std::vector<pi::SessionInfo>& 
     const std::string prefix =
         base::StringPrintf("%3zu  %04d-%02d-%02d %02d:%02d  ", i + 1, time.year, time.month,
                            time.day_of_month, time.hour, time.minute);
-    std::string title = agent::SanitizeForTerminal(sessions[i].title);
+    std::string title = harness::SanitizeForTerminal(sessions[i].title);
     if (prefix.size() + title.size() >= width)
       title.resize(pi::NextCharacterStart(title, width - prefix.size() - 1));
     Print(prefix + title + "\n");
@@ -320,7 +322,7 @@ int ChooseSession(const base::CommandLine& cl,
     const std::vector<pi::SessionInfo> sessions = pi::ListSessions(root, cwd, resume ? 20 : 1);
     if (sessions.empty()) {
       std::fprintf(stderr, "miniswe: no earlier session in %s; starting a new one.\n",
-                   agent::SanitizeForTerminal(cwd.value()).c_str());
+                   harness::SanitizeForTerminal(cwd.value()).c_str());
     } else if (!resume) {
       path = sessions[0].path;
     } else if (const auto picked = AskForSession(sessions)) {
@@ -446,13 +448,13 @@ int main(int argc, char** argv) {
   const bool use_ui = pi_harness && !cl.HasSwitch("plain") && !cl.HasSwitch("exit-immediately") &&
                       cli::TerminalUi::IsUsable(STDIN_FILENO, STDOUT_FILENO);
 
-  agent::AgentConfig config;
-  agent::InteractiveOptions options;
+  mini::AgentConfig config;
+  mini::InteractiveOptions options;
   const std::string mode = cl.HasSwitch("mode") ? cl.GetSwitchValueASCII("mode") : "";
-  if (cl.HasSwitch("yolo") || mode == "yolo") options.mode = agent::Mode::kYolo;
-  else if (mode == "human") options.mode = agent::Mode::kHuman;
+  if (cl.HasSwitch("yolo") || mode == "yolo") options.mode = mini::Mode::kYolo;
+  else if (mode == "human") options.mode = mini::Mode::kHuman;
   else if (!mode.empty() && mode != "confirm") return Usage("unknown --mode");
-  if (pi_harness && options.mode == agent::Mode::kHuman)
+  if (pi_harness && options.mode == mini::Mode::kHuman)
     return Usage("--harness=pi has no human mode");
   options.confirm_exit = !cl.HasSwitch("exit-immediately");
   options.prompt_for_new_limits = isatty(STDIN_FILENO);
@@ -579,7 +581,7 @@ int main(int argc, char** argv) {
     for (int number : {SIGWINCH, SIGCONT, SIGTSTP}) sigaction(number, &action, nullptr);
   }
 
-  if (options.mode == agent::Mode::kYolo) {
+  if (options.mode == mini::Mode::kYolo) {
     Print(OutputStyle().Bold("WARNING: yolo mode runs the model's commands with your "
                              "permissions, unasked. This is not a sandbox.",
                              miniswe::terminal::Color::kRed) + "\n");
@@ -594,11 +596,11 @@ int main(int argc, char** argv) {
     std::optional<cli::TerminalUi> ui;
     if (use_ui) {
       cli::TerminalUi::Info info;
-      info.directory = agent::SanitizeForTerminal(command.working_directory->value());
+      info.directory = harness::SanitizeForTerminal(command.working_directory->value());
       info.model = model.model;
       ui.emplace(STDIN_FILENO, STDOUT_FILENO, OutputStyle(), std::move(info));
     }
-    agent::UserIO io;
+    harness::UserIO io;
     io.ask = base::BindRepeating(&Ask);
     io.print = base::BindRepeating(&Show);
     if (ui) io = ui->io();
@@ -612,7 +614,7 @@ int main(int argc, char** argv) {
       pi_config.output_path = config.output_path;
       pi_config.compaction = compaction;
       miniswe::pi::SessionOptions pi_options;
-      pi_options.yolo = options.mode == agent::Mode::kYolo;
+      pi_options.yolo = options.mode == mini::Mode::kYolo;
       pi_options.follow_up = options.confirm_exit && isatty(STDIN_FILENO);
       pi_options.prompt_for_new_limits = options.prompt_for_new_limits;
       pi_options.sessions = sessions_root;
@@ -629,14 +631,14 @@ int main(int argc, char** argv) {
                      id.c_str());
       }
     } else {
-      agent::InteractiveAgent agent(&client, &environment, std::move(model), std::move(command),
+      mini::InteractiveAgent agent(&client, &environment, std::move(model), std::move(command),
                                     config, options, io);
       base::RunLoop run_loop;
       auto controller = WatchSignals(
-          base::BindRepeating(&agent::InteractiveAgent::Interrupt, base::Unretained(&agent)),
-          base::BindRepeating(&agent::InteractiveAgent::Cancel, base::Unretained(&agent)));
+          base::BindRepeating(&mini::InteractiveAgent::Interrupt, base::Unretained(&agent)),
+          base::BindRepeating(&mini::InteractiveAgent::Cancel, base::Unretained(&agent)));
       agent.Run(task, base::BindOnce(
-                          [](int* exit_code, agent::InteractiveAgent* agent,
+                          [](int* exit_code, mini::InteractiveAgent* agent,
                              base::OnceClosure quit, base::DictValue extra) {
                             const std::string* status = extra.FindString("exit_status");
                             const std::string s = status ? *status : "";

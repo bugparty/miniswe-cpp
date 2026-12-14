@@ -29,9 +29,10 @@
 #include "base/strings/string_split.h"
 #include "base/task/single_thread_task_runner.h"
 #include "miniswe/environment/local/local_environment.h"
-#include "miniswe/pi/commands.h"
-#include "miniswe/pi/session.h"
-#include "miniswe/pi/session_store.h"
+#include "miniswe/harness/common/user_io.h"
+#include "miniswe/harness/pi/commands.h"
+#include "miniswe/harness/pi/session.h"
+#include "miniswe/harness/pi/session_store.h"
 #include "tests/integration/mock_model.h"
 #include "tests/loop_util.h"
 #include "tests/test_util.h"
@@ -85,9 +86,9 @@ struct Fixture {
 
   Session& Get() {
     if (session) return *session;
-    agent::UserIO io;
+    harness::UserIO io;
     io.ask = base::BindRepeating(
-        [](Fixture* f, const std::string& prompt, agent::UserIO::Answer answer) {
+        [](Fixture* f, const std::string& prompt, harness::UserIO::Answer answer) {
           f->prompts.push_back(prompt);
           f->screen_at_ask.push_back(f->screen.size());
           f->asked_as.push_back(WaitingName(f->session->waiting()));
@@ -106,7 +107,7 @@ struct Fixture {
         },
         this);
     io.print = base::BindRepeating(
-        [](std::string* screen, const agent::Display& display) {
+        [](std::string* screen, const harness::Display& display) {
           *screen += display.title + display.text;
         },
         &screen);
@@ -246,7 +247,7 @@ struct Fixture {
   std::vector<std::string> asked_as;  ///< waiting() while each question was asked
   std::string screen;
   bool hold = false;
-  agent::UserIO::Answer held;
+  harness::UserIO::Answer held;
   struct Hook {
     std::function<bool()> when;
     std::function<void()> then;
@@ -1123,7 +1124,7 @@ MINISWE_TEST(Session_StopAtAnApprovalWithdrawsItAndTheCallDoesNotRun) {
   ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 1; }));
   EXPECT_TRUE(IsWaiting(f, Session::Waiting::kApproval));
   EXPECT_EQ(f.asked_as[0], std::string("approval"));
-  agent::UserIO::Answer old = std::move(f.held);
+  harness::UserIO::Answer old = std::move(f.held);
   f.Get().Stop();
   EXPECT_TRUE(IsWaiting(f, Session::Waiting::kNothing));
   f.Get().Stop();  // twice
@@ -1180,7 +1181,7 @@ MINISWE_TEST(Session_StopAtAQuestionAboutLimitsWithdrawsItAndAsksForAMessage) {
   ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 1; }));
   EXPECT_EQ(f.prompts[0], std::string("New step limit: "));
   EXPECT_TRUE(IsWaiting(f, Session::Waiting::kLimit));
-  agent::UserIO::Answer old = std::move(f.held);
+  harness::UserIO::Answer old = std::move(f.held);
   f.Get().Stop();
   ASSERT_TRUE(f.prompts.size() == 2);
   EXPECT_EQ(f.prompts[1], std::string("\n> "));

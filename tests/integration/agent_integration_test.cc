@@ -17,14 +17,16 @@
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/task/single_thread_task_runner.h"
-#include "miniswe/agent/interactive_agent.h"
 #include "miniswe/environment/local/local_environment.h"
+#include "miniswe/harness/common/user_io.h"
+#include "miniswe/harness/mini/interactive_agent.h"
 #include "tests/integration/mock_server.h"
 #include "tests/loop_util.h"
 #include "tests/test_util.h"
 
 using namespace miniswe;
-using namespace miniswe::agent;
+using namespace miniswe::harness;
+using namespace miniswe::mini;
 using miniswe::testing::MockServer;
 using miniswe::testing::Poke;
 using miniswe::testing::RunUntil;

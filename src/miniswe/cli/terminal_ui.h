@@ -23,9 +23,9 @@
 #include "base/sequence_checker.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
-#include "miniswe/agent/interactive_agent.h"
 #include "miniswe/cli/terminal_mode.h"
-#include "miniswe/pi/session.h"
+#include "miniswe/harness/common/user_io.h"
+#include "miniswe/harness/pi/session.h"
 #include "miniswe/terminal/editor.h"
 #include "miniswe/terminal/key_decoder.h"
 #include "miniswe/terminal/live_screen.h"
@@ -50,7 +50,7 @@ class TerminalUi {
   TerminalUi& operator=(const TerminalUi&) = delete;
 
   /// For the session. Valid while this lives.
-  agent::UserIO io();
+  harness::UserIO io();
   /// Takes the terminal. |session| was made with io(), must outlive Leave() and must not
   /// have run yet. False, with nothing changed, if the terminal cannot be set.
   bool Enter(pi::Session* session);
@@ -66,7 +66,7 @@ class TerminalUi {
   static bool IsUsable(int in, int out);
 
  private:
-  using Answer = agent::UserIO::Answer;
+  using Answer = harness::UserIO::Answer;
 
   /// What the menu under the box completes: a command's name, or the argument of one.
   enum class MenuContext { kNone, kName, kResume, kThinking };
@@ -130,7 +130,7 @@ class TerminalUi {
   bool QuestionOpen() const { return !pending_answer_.is_null(); }
 
   // Drawing.
-  void Print(const agent::Display& display);
+  void Print(const harness::Display& display);
   void ScheduleDraw();
   void Draw();
   terminal::LiveScreen::Block BuildBlock();

@@ -109,11 +109,11 @@ if(NOT EXISTS "${_third}/nlohmann/json.hpp")
   _miniswe_fetch("https://github.com/nlohmann/json/releases/download/v3.12.0/json.hpp"
     "${_third}/nlohmann/json.hpp" aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63)
 endif()
-add_library(template_renderer STATIC src/miniswe/agent/template_renderer.cc)
+add_library(template_renderer STATIC src/miniswe/harness/mini/template_renderer.cc)
 target_include_directories(template_renderer SYSTEM PRIVATE "${_third}")
 target_include_directories(template_renderer PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_include_directories(template_renderer PRIVATE "${CMAKE_SOURCE_DIR}/src")
-set_source_files_properties(src/miniswe/agent/template_renderer.cc
+set_source_files_properties(src/miniswe/harness/mini/template_renderer.cc
   PROPERTIES COMPILE_OPTIONS "-fexceptions;-frtti")
 target_link_libraries(template_renderer PRIVATE foundation::foundation)
 
@@ -126,31 +126,37 @@ add_library(terminal STATIC
 target_include_directories(terminal PUBLIC "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}")
 target_link_libraries(terminal PUBLIC foundation::foundation)
 
-# The agent: a port of mini-swe-agent on top of the client and the environment.
-add_library(agent STATIC
-  src/miniswe/agent/chat_history.cc
-  src/miniswe/agent/default_agent.cc
-  src/miniswe/agent/interactive_agent.cc
-  src/miniswe/agent/toolcall.cc)
-target_link_libraries(agent PUBLIC chat_completion_client environment
+# What the two agent harnesses share. They do not depend on each other.
+add_library(harness_common STATIC
+  src/miniswe/harness/common/chat_history.cc
+  src/miniswe/harness/common/sanitize.cc
+  src/miniswe/harness/common/shell_command.cc)
+target_link_libraries(harness_common PUBLIC chat_completion_client environment)
+
+# A port of mini-swe-agent.
+add_library(mini STATIC
+  src/miniswe/harness/mini/default_agent.cc
+  src/miniswe/harness/mini/interactive_agent.cc
+  src/miniswe/harness/mini/toolcall.cc)
+target_link_libraries(mini PUBLIC harness_common
                       PRIVATE template_renderer)
 
-# A port of pi's agent harness, beside the one above.
+# A port of pi's agent harness.
 add_library(pi STATIC
-  src/miniswe/pi/agent.cc
-  src/miniswe/pi/commands.cc
-  src/miniswe/pi/compaction.cc
-  src/miniswe/pi/session.cc
-  src/miniswe/pi/session_store.cc
-  src/miniswe/pi/system_prompt.cc
-  src/miniswe/pi/tool.cc
-  src/miniswe/pi/tools/bash_tool.cc
-  src/miniswe/pi/tools/edit_diff.cc
-  src/miniswe/pi/tools/file_tools.cc
-  src/miniswe/pi/tools/output_accumulator.cc
-  src/miniswe/pi/tools/path_utils.cc
-  src/miniswe/pi/tools/truncate.cc)
-target_link_libraries(pi PUBLIC agent)
+  src/miniswe/harness/pi/agent.cc
+  src/miniswe/harness/pi/commands.cc
+  src/miniswe/harness/pi/compaction.cc
+  src/miniswe/harness/pi/session.cc
+  src/miniswe/harness/pi/session_store.cc
+  src/miniswe/harness/pi/system_prompt.cc
+  src/miniswe/harness/pi/tool.cc
+  src/miniswe/harness/pi/tools/bash_tool.cc
+  src/miniswe/harness/pi/tools/edit_diff.cc
+  src/miniswe/harness/pi/tools/file_tools.cc
+  src/miniswe/harness/pi/tools/output_accumulator.cc
+  src/miniswe/harness/pi/tools/path_utils.cc
+  src/miniswe/harness/pi/tools/truncate.cc)
+target_link_libraries(pi PUBLIC harness_common)
 # The package's ICU. Its headers include "unicode/...", which without this finds the older
 # ICU of the sysroot: the package does not export the directory (v0.2.0).
 target_include_directories(pi PRIVATE "${_pkg}/include/third_party/icu/source/common")
@@ -159,7 +165,7 @@ add_executable(miniswe
   src/miniswe/cli/miniswe_main.cc
   src/miniswe/cli/terminal_mode.cc
   src/miniswe/cli/terminal_ui.cc)
-target_link_libraries(miniswe PRIVATE pi agent local_environment terminal)
+target_link_libraries(miniswe PRIVATE mini pi local_environment terminal)
 
 add_executable(chat_cli examples/chat_cli.cc)
 target_link_libraries(chat_cli PRIVATE chat_completion_client)
@@ -181,7 +187,7 @@ add_test(NAME environment_unittests COMMAND environment_unittests)
 add_executable(agent_unittests
   tests/unit/agent_unittest.cc
   tests/unit/unittest_main.cc)
-target_link_libraries(agent_unittests PRIVATE agent)
+target_link_libraries(agent_unittests PRIVATE mini)
 add_test(NAME agent_unittests COMMAND agent_unittests)
 
 add_executable(terminal_unittests
@@ -254,7 +260,7 @@ if(MINISWE_INTEGRATION_TESTS)
     tests/integration/agent_integration_test.cc
     tests/integration/environment_integration_main.cc)
   target_link_libraries(agent_integration_tests
-    PRIVATE agent local_environment test_http_server)
+    PRIVATE mini local_environment test_http_server)
   add_test(NAME agent_integration_tests COMMAND agent_integration_tests)
 
   add_executable(pi_integration_tests
@@ -269,7 +275,8 @@ if(MINISWE_INTEGRATION_TESTS)
   add_executable(terminal_ui_tests
     tests/integration/terminal_ui_test.cc
     tests/integration/environment_integration_main.cc)
-  target_link_libraries(terminal_ui_tests PRIVATE agent test_http_server)
+  target_link_libraries(terminal_ui_tests
+    PRIVATE chat_completion_client environment test_http_server)
   target_compile_definitions(terminal_ui_tests PRIVATE MINISWE_PROGRAM="$<TARGET_FILE:miniswe>")
   add_dependencies(terminal_ui_tests miniswe)
   add_test(NAME terminal_ui_tests COMMAND terminal_ui_tests)

@@ -20,7 +20,7 @@ Reused from the Foundation: `net::URLRequest`/`URLRequestContextBuilder` (long-l
 ## Execution environment
 
 ```text
-miniswe CLI -> InteractiveAgent -> DefaultAgent   agent (also uses ChatCompletionClient)
+miniswe CLI -> InteractiveAgent -> DefaultAgent   mini (also uses ChatCompletionClient)
         |
 Environment            environment
         |
@@ -30,6 +30,16 @@ Foundation base + POSIX  ->  bash and its descendants (one process group per com
 ```
 
 Independent of the Chat Completions client and of both CLIs.
+
+## The harnesses
+
+| Directory | Library | Content |
+| --- | --- | --- |
+| `harness/common/` | `harness_common` | what both use: history of messages and trajectory, the interface to the user, cleaning of untrusted text, decoding of command output |
+| `harness/mini/` | `mini` | the port of mini-SWE-agent, the default ([agent.md](agent.md)) |
+| `harness/pi/` | `pi` | the port of pi ([pi.md](pi.md)) |
+
+`mini` and `pi` depend on `harness_common`, not on each other ([ADR 0006](adr/0006-harness-directories.md)). None depends on a CLI.
 
 ## The pi harness
 
@@ -41,4 +51,4 @@ miniswe --harness=pi -> pi::Session (approval, conversation)
                         pi::Tool: bash -> Environment;  read, edit, write -> files, on the ThreadPool
 ```
 
-The `pi` library sits beside `agent`, from which it takes the history helpers and the terminal interfaces. It does not depend on a CLI. See [pi.md](pi.md). See [environment.md](environment.md) and [process-management.md](process-management.md).
+See [environment.md](environment.md) and [process-management.md](process-management.md).
