@@ -1,7 +1,7 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
 
-#include "miniswe/cli/terminal_ui.h"
+#include "miniswe/cli/pi_terminal_ui.h"
 
 #include <signal.h>
 #include <sys/ioctl.h>
@@ -81,14 +81,14 @@ winsize WindowSize(int fd) {
 
 }  // namespace
 
-TerminalUi::TerminalUi(int in, int out, terminal::Style style, Info info)
+PiTerminalUi::PiTerminalUi(int in, int out, terminal::Style style, Info info)
     : in_(in), out_(out), style_(style), info_(std::move(info)), mode_(in, out) {}
 
-TerminalUi::~TerminalUi() {
+PiTerminalUi::~PiTerminalUi() {
   Leave();
 }
 
-bool TerminalUi::IsUsable(int in, int out) {
+bool PiTerminalUi::IsUsable(int in, int out) {
   if (!isatty(in) || !isatty(out)) return false;
   const char* term = std::getenv("TERM");
   if (!term || !*term || std::strcmp(term, "dumb") == 0) return false;
@@ -96,14 +96,14 @@ bool TerminalUi::IsUsable(int in, int out) {
   return ioctl(out, TIOCGWINSZ, &size) == 0 && size.ws_col >= 40 && size.ws_row >= 10;
 }
 
-harness::UserIO TerminalUi::io() {
+harness::UserIO PiTerminalUi::io() {
   harness::UserIO io;
-  io.ask = base::BindRepeating(&TerminalUi::Ask, weak_factory_.GetWeakPtr());
-  io.print = base::BindRepeating(&TerminalUi::Print, weak_factory_.GetWeakPtr());
+  io.ask = base::BindRepeating(&PiTerminalUi::Ask, weak_factory_.GetWeakPtr());
+  io.print = base::BindRepeating(&PiTerminalUi::Print, weak_factory_.GetWeakPtr());
   return io;
 }
 
-bool TerminalUi::Enter(pi::Session* session) {
+bool PiTerminalUi::Enter(pi::Session* session) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(!active_);
   if (!mode_.Enter()) return false;
@@ -118,13 +118,13 @@ bool TerminalUi::Enter(pi::Session* session) {
   store_seen_ = session->store() ? session->store()->id() : std::string();
   RememberUserMessages();
   session->SetChangeCallback(
-      base::BindRepeating(&TerminalUi::OnSessionChanged, weak_factory_.GetWeakPtr()));
+      base::BindRepeating(&PiTerminalUi::OnSessionChanged, weak_factory_.GetWeakPtr()));
   WatchInput();
   ScheduleDraw();
   return true;
 }
 
-void TerminalUi::Leave() {
+void PiTerminalUi::Leave() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!active_) return;
   // The session may be gone already (this is destroyed after it): it is not touched, and
@@ -144,15 +144,15 @@ void TerminalUi::Leave() {
   mode_.Leave();
 }
 
-void TerminalUi::WatchInput() {
+void PiTerminalUi::WatchInput() {
   watcher_ = base::FileDescriptorWatcher::WatchReadable(
-      in_, base::BindRepeating(&TerminalUi::OnReadable, base::Unretained(this)));
+      in_, base::BindRepeating(&PiTerminalUi::OnReadable, base::Unretained(this)));
 }
 
 // ---------------------------------------------------------------------------------------
 // Input
 
-void TerminalUi::OnReadable() {
+void PiTerminalUi::OnReadable() {
   char buffer[4096];
   // One read per readiness, and the descriptor stays blocking: the shell shares it.
   const ssize_t n = read(in_, buffer, sizeof(buffer));
@@ -165,14 +165,14 @@ void TerminalUi::OnReadable() {
   ArmFlushTimer();
 }
 
-void TerminalUi::OnInputClosed() {
+void PiTerminalUi::OnInputClosed() {
   // Nobody to answer: never consent. Stop reading, or the loop would spin on the end.
   watcher_.reset();
   quitting_ = true;
   session_->Cancel();
 }
 
-void TerminalUi::ArmFlushTimer() {
+void PiTerminalUi::ArmFlushTimer() {
   if (!active_) return;
   switch (decoder_.pending()) {
     case terminal::KeyDecoder::Pending::kNone:
@@ -180,21 +180,21 @@ void TerminalUi::ArmFlushTimer() {
       break;
     case terminal::KeyDecoder::Pending::kEscape:
       flush_timer_.Start(FROM_HERE, kEscapeSilence,
-                         base::BindOnce(&TerminalUi::OnFlushTimer, base::Unretained(this)));
+                         base::BindOnce(&PiTerminalUi::OnFlushTimer, base::Unretained(this)));
       break;
     case terminal::KeyDecoder::Pending::kSequence:
       flush_timer_.Start(FROM_HERE, kSequenceSilence,
-                         base::BindOnce(&TerminalUi::OnFlushTimer, base::Unretained(this)));
+                         base::BindOnce(&PiTerminalUi::OnFlushTimer, base::Unretained(this)));
       break;
   }
 }
 
-void TerminalUi::OnFlushTimer() {
+void PiTerminalUi::OnFlushTimer() {
   HandleKeys(decoder_.Flush());
   ArmFlushTimer();
 }
 
-void TerminalUi::HandleKeys(const std::vector<Key>& keys) {
+void PiTerminalUi::HandleKeys(const std::vector<Key>& keys) {
   for (const Key& key : keys) {
     if (!active_ || quitting_ || suspended_) return;
     // A question about a message has taken the queue back before the next key does
@@ -204,7 +204,7 @@ void TerminalUi::HandleKeys(const std::vector<Key>& keys) {
   }
 }
 
-void TerminalUi::HandleKey(const Key& key) {
+void PiTerminalUi::HandleKey(const Key& key) {
   using Code = Key::Code;
   if (key.code == Code::kKittyReply) {
     kitty_reply_seen_ = true;
@@ -261,7 +261,7 @@ void TerminalUi::HandleKey(const Key& key) {
   ScheduleDraw();
 }
 
-void TerminalUi::OnEscape() {
+void PiTerminalUi::OnEscape() {
   // Only the menu, when there is one: the agent is stopped by the next Esc.
   if (!answering_ && MenuShowing()) {
     CloseMenu();
@@ -270,7 +270,7 @@ void TerminalUi::OnEscape() {
   if (session_->busy()) StopAgent();
 }
 
-void TerminalUi::OnTab() {
+void PiTerminalUi::OnTab() {
   // The menu has Tab while it is on the screen; it never puts the text aside for a question.
   if (!answering_ && MenuShowing()) {
     MenuTab();
@@ -283,7 +283,7 @@ void TerminalUi::OnTab() {
   question_timer_.Stop();
 }
 
-void TerminalUi::OnControlC() {
+void PiTerminalUi::OnControlC() {
   CloseMenu();
   const base::TimeTicks now = base::TimeTicks::Now();
   const bool twice = !last_control_c_.is_null() && now - last_control_c_ < kDoubleControlC;
@@ -299,12 +299,12 @@ void TerminalUi::OnControlC() {
   }
 }
 
-void TerminalUi::ShowNotice(const std::string& text, base::TimeDelta duration) {
+void PiTerminalUi::ShowNotice(const std::string& text, base::TimeDelta duration) {
   // One timer: starting it again drops the one of the notice that this replaces.
   notice_ = text;
   notice_timer_.Start(FROM_HERE, duration,
                       base::BindOnce(
-                          [](TerminalUi* self) {
+                          [](PiTerminalUi* self) {
                             self->notice_.clear();
                             self->ScheduleDraw();
                           },
@@ -312,7 +312,7 @@ void TerminalUi::ShowNotice(const std::string& text, base::TimeDelta duration) {
   ScheduleDraw();
 }
 
-void TerminalUi::ForgetRefusal() {
+void PiTerminalUi::ForgetRefusal() {
   if (!refusal_notice_.empty() && notice_ == refusal_notice_) {
     notice_.clear();
     notice_timer_.Stop();
@@ -321,7 +321,7 @@ void TerminalUi::ForgetRefusal() {
   refusal_notice_.clear();
 }
 
-void TerminalUi::OnEnter(const Key& key) {
+void PiTerminalUi::OnEnter(const Key& key) {
   if (key.shift) {
     EditBox(key);
     return;
@@ -344,14 +344,14 @@ void TerminalUi::OnEnter(const Key& key) {
   SubmitAnswer();
 }
 
-void TerminalUi::SubmitAnswer() {
+void PiTerminalUi::SubmitAnswer() {
   const std::string text = answer_.text();
   // Blank text must not turn into an empty answer, which approves.
   if (base::TrimWhitespaceASCII(text, base::TRIM_ALL).empty()) return;
   Reply(text);
 }
 
-void TerminalUi::SubmitMessage(pi::Session::Delivery delivery) {
+void PiTerminalUi::SubmitMessage(pi::Session::Delivery delivery) {
   // The menu is of the text that is sent, or refused with the text staying: not of a new one.
   CloseMenu();
   const std::string text = message_.text();
@@ -390,7 +390,7 @@ void TerminalUi::SubmitMessage(pi::Session::Delivery delivery) {
   message_.Clear();
 }
 
-void TerminalUi::EditBox(const Key& key) {
+void PiTerminalUi::EditBox(const Key& key) {
   using Code = Key::Code;
   if (answering_) {
     answer_.Handle(key);
@@ -414,7 +414,7 @@ void TerminalUi::EditBox(const Key& key) {
 // ---------------------------------------------------------------------------------------
 // The menu
 
-TerminalUi::MenuContext TerminalUi::ContextOf(const std::string& text, std::string* filter) {
+PiTerminalUi::MenuContext PiTerminalUi::ContextOf(const std::string& text, std::string* filter) {
   if (text.empty() || text[0] != '/' || text.find('\n') != std::string::npos)
     return MenuContext::kNone;
   size_t end = 1;
@@ -430,11 +430,11 @@ TerminalUi::MenuContext TerminalUi::ContextOf(const std::string& text, std::stri
   return name == "resume" ? MenuContext::kResume : MenuContext::kThinking;
 }
 
-std::string TerminalUi::ArgumentPrefix(MenuContext context) {
+std::string PiTerminalUi::ArgumentPrefix(MenuContext context) {
   return context == MenuContext::kResume ? "/resume " : "/thinking ";
 }
 
-void TerminalUi::UpdateMenu() {
+void PiTerminalUi::UpdateMenu() {
   std::string filter;
   MenuContext context = MenuContext::kNone;
   if (active_ && !answering_ && message_.cursor_at_end() && !message_.has_paste())
@@ -454,7 +454,7 @@ void TerminalUi::UpdateMenu() {
   if (menu_loaded_) menu_.SetFilter(filter);
 }
 
-void TerminalUi::CloseMenu() {
+void PiTerminalUi::CloseMenu() {
   // What was asked for the old context is not wanted any more.
   ++menu_generation_;
   menu_.Close();
@@ -463,24 +463,24 @@ void TerminalUi::CloseMenu() {
   menu_list_empty_ = false;
 }
 
-bool TerminalUi::MenuShowing() const {
+bool PiTerminalUi::MenuShowing() const {
   return menu_context_ != MenuContext::kNone &&
          (!menu_loaded_ || menu_list_empty_ || menu_.open());
 }
 
-void TerminalUi::StartListing(MenuContext context) {
+void PiTerminalUi::StartListing(MenuContext context) {
   // Once for each time the context is entered, not for each key in it.
   const uint64_t generation = menu_generation_;
   if (context == MenuContext::kResume) {
-    session_->ListOthers(base::BindOnce(&TerminalUi::OnConversations,
+    session_->ListOthers(base::BindOnce(&PiTerminalUi::OnConversations,
                                         weak_factory_.GetWeakPtr(), generation));
   } else {
     session_->ThinkingLevels(
-        base::BindOnce(&TerminalUi::OnLevels, weak_factory_.GetWeakPtr(), generation));
+        base::BindOnce(&PiTerminalUi::OnLevels, weak_factory_.GetWeakPtr(), generation));
   }
 }
 
-void TerminalUi::LoadEntries(std::vector<terminal::Menu::Entry> entries) {
+void PiTerminalUi::LoadEntries(std::vector<terminal::Menu::Entry> entries) {
   std::string filter;
   const MenuContext context = ContextOf(message_.text(), &filter);
   menu_list_empty_ = entries.empty();
@@ -488,7 +488,7 @@ void TerminalUi::LoadEntries(std::vector<terminal::Menu::Entry> entries) {
   menu_.Open(std::move(entries), context == menu_context_ ? filter : std::string());
 }
 
-void TerminalUi::OnConversations(uint64_t generation, std::vector<pi::SessionInfo> sessions) {
+void PiTerminalUi::OnConversations(uint64_t generation, std::vector<pi::SessionInfo> sessions) {
   if (!active_ || generation != menu_generation_ || menu_context_ != MenuContext::kResume)
     return;
   std::vector<terminal::Menu::Entry> entries;
@@ -507,7 +507,7 @@ void TerminalUi::OnConversations(uint64_t generation, std::vector<pi::SessionInf
   ScheduleDraw();
 }
 
-void TerminalUi::OnLevels(uint64_t generation, std::vector<std::string> levels) {
+void PiTerminalUi::OnLevels(uint64_t generation, std::vector<std::string> levels) {
   if (!active_ || generation != menu_generation_ || menu_context_ != MenuContext::kThinking)
     return;
   std::vector<terminal::Menu::Entry> entries;
@@ -522,7 +522,7 @@ void TerminalUi::OnLevels(uint64_t generation, std::vector<std::string> levels) 
   ScheduleDraw();
 }
 
-void TerminalUi::MenuEnter(pi::Session::Delivery delivery) {
+void PiTerminalUi::MenuEnter(pi::Session::Delivery delivery) {
   if (!menu_loaded_) {
     // The list has not come: nothing typed yet is nothing to send; a word is sent as it is.
     std::string filter;
@@ -549,7 +549,7 @@ void TerminalUi::MenuEnter(pi::Session::Delivery delivery) {
   SubmitMessage(delivery);
 }
 
-void TerminalUi::MenuTab() {
+void PiTerminalUi::MenuTab() {
   const terminal::Menu::Entry* entry = menu_loaded_ ? menu_.selected() : nullptr;
   if (!entry) return;
   if (menu_context_ == MenuContext::kName) {
@@ -561,7 +561,7 @@ void TerminalUi::MenuTab() {
   UpdateMenu();
 }
 
-std::vector<std::string> TerminalUi::MenuRows() const {
+std::vector<std::string> PiTerminalUi::MenuRows() const {
   if (!MenuShowing()) return {};
   if (!menu_loaded_) {
     return {style_.Dim(menu_context_ == MenuContext::kResume ? "    Looking for conversations..."
@@ -572,7 +572,7 @@ std::vector<std::string> TerminalUi::MenuRows() const {
   return menu_.Rows(style_, std::max(rows_ - kRowsBesideMenu, 2));
 }
 
-void TerminalUi::SyncStore() {
+void PiTerminalUi::SyncStore() {
   const std::string store = session_->store() ? session_->store()->id() : std::string();
   if (store == store_seen_) return;
   // Another conversation: the size of the context is known by the count of messages only.
@@ -584,7 +584,7 @@ void TerminalUi::SyncStore() {
 // ---------------------------------------------------------------------------------------
 // Questions and the session
 
-void TerminalUi::Ask(const std::string& prompt, Answer answer) {
+void PiTerminalUi::Ask(const std::string& prompt, Answer answer) {
   if (!active_) {
     // Nobody to ask: no answer, which is never consent.
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -599,20 +599,20 @@ void TerminalUi::Ask(const std::string& prompt, Answer answer) {
     reclaim_pending_ = true;
     // Not from here: the session is in the middle of asking.
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(&TerminalUi::ReclaimPendingQueue, weak_factory_.GetWeakPtr()));
+        FROM_HERE, base::BindOnce(&PiTerminalUi::ReclaimPendingQueue, weak_factory_.GetWeakPtr()));
   } else {
     question_label_ = question_ == Waiting::kApproval
                           ? std::string(kApprovalLabel)
                           : OneLine(std::string(base::TrimWhitespaceASCII(prompt, base::TRIM_ALL)));
     question_since_ = base::TimeTicks::Now();
     question_timer_.Start(FROM_HERE, kQuestionQuiet,
-                          base::BindOnce(&TerminalUi::OpenQuestionIfQuiet,
+                          base::BindOnce(&PiTerminalUi::OpenQuestionIfQuiet,
                                          base::Unretained(this)));
   }
   ScheduleDraw();
 }
 
-void TerminalUi::OnSessionChanged() {
+void PiTerminalUi::OnSessionChanged() {
   if (!active_) return;
   SyncStore();
   if (menu_context_ == MenuContext::kResume && session_->busy()) CloseMenu();
@@ -625,7 +625,7 @@ void TerminalUi::OnSessionChanged() {
   ScheduleDraw();
 }
 
-void TerminalUi::ForgetQuestion() {
+void PiTerminalUi::ForgetQuestion() {
   question_ = Waiting::kNothing;
   answering_ = false;
   tab_pressed_ = base::TimeTicks();
@@ -633,7 +633,7 @@ void TerminalUi::ForgetQuestion() {
   question_timer_.Stop();
 }
 
-void TerminalUi::Reply(std::optional<std::string> line) {
+void PiTerminalUi::Reply(std::optional<std::string> line) {
   if (!QuestionOpen()) return;
   // The state is cleared first: the answer may make the session ask the next question.
   Answer answer = std::move(pending_answer_);
@@ -641,20 +641,20 @@ void TerminalUi::Reply(std::optional<std::string> line) {
   std::move(answer).Run(std::move(line));
 }
 
-void TerminalUi::RestartQuestionTimer() {
+void PiTerminalUi::RestartQuestionTimer() {
   if (!QuestionOpen() || question_ == Waiting::kMessage || answering_) return;
   question_timer_.Start(FROM_HERE, kQuestionQuiet,
-                        base::BindOnce(&TerminalUi::OpenQuestionIfQuiet, base::Unretained(this)));
+                        base::BindOnce(&PiTerminalUi::OpenQuestionIfQuiet, base::Unretained(this)));
 }
 
-void TerminalUi::OpenQuestionIfQuiet() {
+void PiTerminalUi::OpenQuestionIfQuiet() {
   if (!active_ || !QuestionOpen() || question_ == Waiting::kMessage || answering_) return;
   if (!message_.empty()) return;  // the user is writing; the next key starts the wait again
   const base::TimeTicks quiet_from = std::max(question_since_, last_key_) + kQuestionQuiet;
   const base::TimeTicks now = base::TimeTicks::Now();
   if (now < quiet_from) {
     question_timer_.Start(FROM_HERE, quiet_from - now,
-                          base::BindOnce(&TerminalUi::OpenQuestionIfQuiet,
+                          base::BindOnce(&PiTerminalUi::OpenQuestionIfQuiet,
                                          base::Unretained(this)));
     return;
   }
@@ -663,18 +663,18 @@ void TerminalUi::OpenQuestionIfQuiet() {
   ScheduleDraw();
 }
 
-void TerminalUi::Quit() {
+void PiTerminalUi::Quit() {
   quitting_ = true;
   if (QuestionOpen()) Reply(std::nullopt);
   else session_->Cancel();
 }
 
-void TerminalUi::StopAgent() {
+void PiTerminalUi::StopAgent() {
   session_->Stop();
   ReclaimQueue();
 }
 
-void TerminalUi::ReclaimQueue() {
+void PiTerminalUi::ReclaimQueue() {
   std::vector<std::string> queued = session_->TakeQueued();
   if (queued.empty()) return;
   std::string text = base::JoinString(queued, "\n\n");
@@ -683,12 +683,12 @@ void TerminalUi::ReclaimQueue() {
   message_.SetText(text);
 }
 
-void TerminalUi::ReclaimPendingQueue() {
+void PiTerminalUi::ReclaimPendingQueue() {
   if (!active_ || !std::exchange(reclaim_pending_, false)) return;
   ReclaimQueue();
 }
 
-void TerminalUi::RememberUserMessages() {
+void PiTerminalUi::RememberUserMessages() {
   std::vector<std::string> texts;
   for (const base::Value& message : session_->agent().messages()) {
     const base::DictValue& dict = message.GetDict();
@@ -700,12 +700,12 @@ void TerminalUi::RememberUserMessages() {
   for (size_t i = first; i < texts.size(); ++i) message_.AddHistory(texts[i]);
 }
 
-void TerminalUi::SyncWorkTimer() {
+void PiTerminalUi::SyncWorkTimer() {
   const bool busy = session_->busy();
   if (busy && !work_timer_.IsRunning()) {
     working_since_ = base::TimeTicks::Now();
     work_timer_.Start(FROM_HERE, kWorkInterval,
-                      base::BindRepeating(&TerminalUi::ScheduleDraw, base::Unretained(this)));
+                      base::BindRepeating(&PiTerminalUi::ScheduleDraw, base::Unretained(this)));
   } else if (!busy && work_timer_.IsRunning()) {
     work_timer_.Stop();
   }
@@ -714,7 +714,7 @@ void TerminalUi::SyncWorkTimer() {
 // ---------------------------------------------------------------------------------------
 // Drawing
 
-void TerminalUi::Print(const harness::Display& display) {
+void PiTerminalUi::Print(const harness::Display& display) {
   const std::string text = View(display, style_, columns_);
   if (!active_) {
     WriteAll(out_, text);  // after Leave(): the terminal is in its normal state
@@ -724,15 +724,15 @@ void TerminalUi::Print(const harness::Display& display) {
   ScheduleDraw();
 }
 
-void TerminalUi::ScheduleDraw() {
+void PiTerminalUi::ScheduleDraw() {
   if (!active_ || suspended_ || draw_timer_.IsRunning()) return;
   base::TimeDelta wait;
   if (!last_draw_.is_null())
     wait = std::max(last_draw_ + kDrawInterval - base::TimeTicks::Now(), base::TimeDelta());
-  draw_timer_.Start(FROM_HERE, wait, base::BindOnce(&TerminalUi::Draw, base::Unretained(this)));
+  draw_timer_.Start(FROM_HERE, wait, base::BindOnce(&PiTerminalUi::Draw, base::Unretained(this)));
 }
 
-void TerminalUi::Draw() {
+void PiTerminalUi::Draw() {
   // While the window changes size the block's height is not known: wait for the end.
   if (!active_ || suspended_ || resize_timer_.IsRunning()) return;
   last_draw_ = base::TimeTicks::Now();
@@ -740,11 +740,11 @@ void TerminalUi::Draw() {
   if (!bytes.empty()) WriteAll(out_, bytes);
 }
 
-int TerminalUi::BoxRows() const {
+int PiTerminalUi::BoxRows() const {
   return std::clamp(std::max(kMinimumBoxRows, rows_ * 3 / 10), 1, std::max(rows_ - 4, 1));
 }
 
-std::string TerminalUi::WorkingLine() const {
+std::string PiTerminalUi::WorkingLine() const {
   if (!session_->busy()) return std::string();
   const Waiting waiting = session_->waiting();
   if (waiting == Waiting::kApproval || waiting == Waiting::kLimit) {
@@ -760,7 +760,7 @@ std::string TerminalUi::WorkingLine() const {
          std::to_string(seconds) + " s (Esc to stop)";
 }
 
-std::string TerminalUi::StatusLine() {
+std::string PiTerminalUi::StatusLine() {
   const pi::SessionStore* store = session_->store();
   const std::string session =
       (store ? " | session " + OneLine(store->id().substr(0, 8)) : " | not saved") + " | ";
@@ -781,7 +781,7 @@ std::string TerminalUi::StatusLine() {
          style_.Dim(thinking);
 }
 
-std::string TerminalUi::UsageLine() {
+std::string PiTerminalUi::UsageLine() {
   const pi::Agent& agent = session_->agent();
   std::string out = style_.Dim("in " + pi::FormatTokens(agent.prompt_tokens()) + "  out " +
                                pi::FormatTokens(agent.completion_tokens()) + "  ");
@@ -812,7 +812,7 @@ std::string TerminalUi::UsageLine() {
   return out;
 }
 
-terminal::LiveScreen::Block TerminalUi::BuildBlock() {
+terminal::LiveScreen::Block PiTerminalUi::BuildBlock() {
   terminal::LiveScreen::Block block;
   const pi::Agent& agent = session_->agent();
   block.rows.emplace_back();  // apart from the conversation
@@ -844,13 +844,13 @@ terminal::LiveScreen::Block TerminalUi::BuildBlock() {
   return block;
 }
 
-void TerminalUi::ScheduleResize() {
+void PiTerminalUi::ScheduleResize() {
   if (!active_ || suspended_) return;
   resize_timer_.Start(FROM_HERE, kResizeQuiet,
-                      base::BindOnce(&TerminalUi::ApplySize, base::Unretained(this)));
+                      base::BindOnce(&PiTerminalUi::ApplySize, base::Unretained(this)));
 }
 
-void TerminalUi::ApplySize() {
+void PiTerminalUi::ApplySize() {
   if (!active_ || suspended_) return;
   const winsize size = WindowSize(out_);
   columns_ = size.ws_col;
@@ -864,7 +864,7 @@ void TerminalUi::ApplySize() {
 // ---------------------------------------------------------------------------------------
 // Signals, suspending
 
-void TerminalUi::OnSignal(int number) {
+void PiTerminalUi::OnSignal(int number) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!active_) return;
   switch (number) {
@@ -896,7 +896,7 @@ void TerminalUi::OnSignal(int number) {
   }
 }
 
-void TerminalUi::Suspend() {
+void PiTerminalUi::Suspend() {
   if (!active_ || suspended_) return;
   suspended_ = true;
   for (base::OneShotTimer* timer : {&flush_timer_, &draw_timer_, &resize_timer_})
@@ -911,18 +911,18 @@ void TerminalUi::Suspend() {
   sigemptyset(&stop.sa_mask);
   sigaction(SIGTSTP, &stop, &previous_tstp_);
   resume_timer_.Start(FROM_HERE, kResumeFallback,
-                      base::BindOnce(&TerminalUi::Resume, base::Unretained(this)));
+                      base::BindOnce(&PiTerminalUi::Resume, base::Unretained(this)));
   kill(0, SIGTSTP);
 }
 
-void TerminalUi::Resume() {
+void PiTerminalUi::Resume() {
   if (!active_ || !suspended_) return;  // SIGCONT and the timer both come: the first wins
   resume_timer_.Stop();
   // Continued in the background (`bg`): changing the terminal now would stop us again.
   const pid_t foreground = tcgetpgrp(in_);
   if (foreground > 0 && foreground != getpgrp()) {
     resume_timer_.Start(FROM_HERE, kResumeFallback,
-                        base::BindOnce(&TerminalUi::Resume, base::Unretained(this)));
+                        base::BindOnce(&PiTerminalUi::Resume, base::Unretained(this)));
     return;
   }
   suspended_ = false;

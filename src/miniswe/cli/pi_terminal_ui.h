@@ -7,8 +7,8 @@
 /// a small block at the bottom shows the queue, what the agent does, the box where the user
 /// types and two status lines. Design: docs/superpowers/specs/2026-12-13-pi-terminal-ui-design.md.
 
-#ifndef MINISWE_CLI_TERMINAL_UI_H_
-#define MINISWE_CLI_TERMINAL_UI_H_
+#ifndef MINISWE_CLI_PI_TERMINAL_UI_H_
+#define MINISWE_CLI_PI_TERMINAL_UI_H_
 
 #include <signal.h>
 
@@ -34,7 +34,7 @@
 
 namespace miniswe::cli {
 
-class TerminalUi {
+class PiTerminalUi {
  public:
   struct Info {
     std::string directory;  ///< as shown, safe for a terminal
@@ -43,11 +43,11 @@ class TerminalUi {
 
   /// The descriptors must be the same terminal and outlive this. Lives on the sequence of
   /// the event loop that reads |in|; the session must too.
-  TerminalUi(int in, int out, terminal::Style style, Info info);
+  PiTerminalUi(int in, int out, terminal::Style style, Info info);
   /// Leaves, if that was not done.
-  ~TerminalUi();
-  TerminalUi(const TerminalUi&) = delete;
-  TerminalUi& operator=(const TerminalUi&) = delete;
+  ~PiTerminalUi();
+  PiTerminalUi(const PiTerminalUi&) = delete;
+  PiTerminalUi& operator=(const PiTerminalUi&) = delete;
 
   /// For the session. Valid while this lives.
   harness::UserIO io();
@@ -202,9 +202,9 @@ class TerminalUi {
   struct sigaction previous_tstp_ = {};
 
   SEQUENCE_CHECKER(sequence_checker_);
-  base::WeakPtrFactory<TerminalUi> weak_factory_{this};
+  base::WeakPtrFactory<PiTerminalUi> weak_factory_{this};
 };
 
 }  // namespace miniswe::cli
 
-#endif  // MINISWE_CLI_TERMINAL_UI_H_
+#endif  // MINISWE_CLI_PI_TERMINAL_UI_H_

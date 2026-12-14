@@ -35,7 +35,7 @@
 #include "foundation/allocator/foundation_allocator.h"
 #include "miniswe/cli/dotenv.h"
 #include "miniswe/cli/line_editor.h"
-#include "miniswe/cli/terminal_ui.h"
+#include "miniswe/cli/pi_terminal_ui.h"
 #include "miniswe/cli/view.h"
 #include "miniswe/environment/local/local_environment.h"
 #include "miniswe/harness/common/sanitize.h"
@@ -353,7 +353,7 @@ int ChooseSession(const base::CommandLine& cl,
 /// in its block; it gives the terminal back before anything else is printed.
 int RunPi(miniswe::pi::Session& session,
           const std::string& task,
-          cli::TerminalUi* ui,
+          cli::PiTerminalUi* ui,
           std::string* save_error) {
   using Status = miniswe::pi::RunResult::Status;
   int exit_code = 1;
@@ -362,7 +362,7 @@ int RunPi(miniswe::pi::Session& session,
   std::unique_ptr<base::FileDescriptorWatcher::Controller> controller;
   if (ui) {
     if (!ui->Enter(&session)) return Fail("cannot set up the terminal", 1);
-    controller = WatchSignals(base::BindRepeating(&cli::TerminalUi::OnSignal,
+    controller = WatchSignals(base::BindRepeating(&cli::PiTerminalUi::OnSignal,
                                                   base::Unretained(ui)));
   } else {
     controller = WatchSignals(
@@ -446,7 +446,7 @@ int main(int argc, char** argv) {
   // The block at the bottom, where the user types at any time: in a terminal, unless the
   // user or the options ask for the questions one by one.
   const bool use_ui = pi_harness && !cl.HasSwitch("plain") && !cl.HasSwitch("exit-immediately") &&
-                      cli::TerminalUi::IsUsable(STDIN_FILENO, STDOUT_FILENO);
+                      cli::PiTerminalUi::IsUsable(STDIN_FILENO, STDOUT_FILENO);
 
   mini::AgentConfig config;
   mini::InteractiveOptions options;
@@ -593,9 +593,9 @@ int main(int argc, char** argv) {
     openai::ChatCompletionClient client(client_config);
     environment::LocalEnvironment environment;
     // Declared before the session, which it must outlive.
-    std::optional<cli::TerminalUi> ui;
+    std::optional<cli::PiTerminalUi> ui;
     if (use_ui) {
-      cli::TerminalUi::Info info;
+      cli::PiTerminalUi::Info info;
       info.directory = harness::SanitizeForTerminal(command.working_directory->value());
       info.model = model.model;
       ui.emplace(STDIN_FILENO, STDOUT_FILENO, OutputStyle(), std::move(info));

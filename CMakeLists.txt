@@ -163,8 +163,8 @@ target_include_directories(pi PRIVATE "${_pkg}/include/third_party/icu/source/co
 
 add_executable(miniswe
   src/miniswe/cli/miniswe_main.cc
-  src/miniswe/cli/terminal_mode.cc
-  src/miniswe/cli/terminal_ui.cc)
+  src/miniswe/cli/pi_terminal_ui.cc
+  src/miniswe/cli/terminal_mode.cc)
 target_link_libraries(miniswe PRIVATE mini pi local_environment terminal)
 
 add_executable(chat_cli examples/chat_cli.cc)

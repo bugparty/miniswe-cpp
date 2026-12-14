@@ -19,7 +19,7 @@ Current milestone: M3 implemented, in review; M2 in review. Build: Release and D
 
 ## Directories of the harnesses, 2026-12-14
 
-`agent/` and `pi/` became `harness/mini/` and `harness/pi/`, and what both use moved to `harness/common/` ([ADR 0006](docs/adr/0006-harness-directories.md)). No change in behaviour. All ten test programs passed in Debug, and from a clean clone in Release, ASan and UBSan.
+`agent/` and `pi/` became `harness/mini/` and `harness/pi/`, and what both use moved to `harness/common/` ([ADR 0006](docs/adr/0006-harness-directories.md)). No change in behaviour. All ten test programs passed in Debug, and from a clean clone in Release, ASan and UBSan. Afterwards `cli/terminal_ui` was renamed to `cli/pi_terminal_ui`; all passed again in Release and Debug.
 
 ## Foundation v0.2.0, 2026-12-14
 
