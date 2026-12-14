@@ -42,8 +42,9 @@ class Menu {
   const Entry* selected() const;
   /// |direction| is -1 or 1; wraps around.
   void Move(int direction);
-  /// Empty when not open. Not cut to the width.
-  std::vector<std::string> Rows(const Style& style) const;
+  /// Empty when not open. Not cut to the width. At most |max_rows| rows, the count included,
+  /// for a window that leaves little room; at least one entry is shown.
+  std::vector<std::string> Rows(const Style& style, int max_rows = kRows + 1) const;
 
  private:
   std::vector<Entry> entries_;

@@ -52,6 +52,23 @@ struct MockModel {
     });
   }
 
+  /// Answers GET requests with |body| and counts them in |gets|; the chat requests go to
+  /// the script as before.
+  void ServeProps(const std::string& body, int status = 200) {
+    server.set_handler([this, body, status](const MockServer::Request& request) {
+      if (request.method == "GET") {
+        ++gets;
+        server.SendJson(request.connection, status, body);
+        Poke();
+        return;
+      }
+      Reply reply = script.empty() ? Reply{.status = 401} : script.front();
+      if (!script.empty()) script.pop_front();
+      Send(request.connection, reply);
+      Poke();
+    });
+  }
+
   void Send(int connection, const Reply& reply) {
     if (reply.status != 200) {
       server.SendJson(connection, reply.status,
@@ -125,6 +142,7 @@ struct MockModel {
   MockServer server;
   std::deque<Reply> script;
   int next_id = 0;
+  int gets = 0;  ///< what ServeProps() answered
 };
 
 }  // namespace miniswe::testing

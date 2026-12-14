@@ -11,6 +11,8 @@
 #include <signal.h>
 #include <sys/wait.h>
 
+#include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <string>
@@ -32,11 +34,13 @@ using miniswe::testing::Calls;
 using miniswe::testing::MockModel;
 using miniswe::testing::PtyProgram;
 using miniswe::testing::Replies;
+using miniswe::testing::Row;
 using miniswe::testing::Reply;
 using miniswe::testing::RunUntil;
 using miniswe::testing::SameAttributes;
 using miniswe::testing::Settle;
 using miniswe::testing::Text;
+using miniswe::testing::TextOf;
 
 bool Contains(const std::string& text, const std::string& part) {
   return text.find(part) != std::string::npos;
@@ -1078,6 +1082,689 @@ MINISWE_TEST(TerminalUiCompactIsRefusedWhileBusy) {
   rig.End();
   ASSERT_TRUE(rig.WaitIdle());
   rig.Type("\x03");
+  rig.Type("\x04");
+  ASSERT_TRUE(rig.WaitExit());
+  ExpectRestored(rig);
+}
+
+// ---------------------------------------------------------------------------------------
+// 10. The menu of the commands
+
+constexpr char kArrow[] = "\xe2\x86\x92 ";
+constexpr char kLlamaProps[] =
+    R"({"chat_template_caps":{"reasoning_effort_levels":["low","high","xhigh"]}})";
+
+/// The entry that the menu marks, from its name on; empty if there is no menu.
+std::string SelectedRow(Rig& rig) {
+  for (const std::string& line : rig.tty().Lines()) {
+    const size_t at = line.find(kArrow);
+    if (at != std::string::npos) return line.substr(at + std::strlen(kArrow));
+  }
+  return std::string();
+}
+
+bool MenuShown(Rig& rig) {
+  return Contains(rig.tty().Text(), kArrow);
+}
+
+/// The bodies of the requests that were chat requests, in order.
+std::vector<std::string> ChatBodies(Rig& rig) {
+  std::vector<std::string> bodies;
+  for (const auto& request : rig.model.server.requests()) {
+    if (request.method == "POST") bodies.push_back(request.body);
+  }
+  return bodies;
+}
+
+/// The share of the window that the status line shows, or -1.
+double ContextShare(Rig& rig) {
+  const std::string text = rig.tty().Text();
+  const size_t at = text.rfind("context ");
+  if (at == std::string::npos) return -1;
+  return std::strtod(text.c_str() + at + 8, nullptr);
+}
+
+/// The model asks for |command| in the reply that is held open.
+void CallInTheHeldReply(Rig& rig, const std::string& command) {
+  rig.model.Chunk(
+      rig.Connection(),
+      base::DictValue().Set(
+          "tool_calls",
+          base::ListValue().Append(
+              base::DictValue()
+                  .Set("index", 0)
+                  .Set("id", "call_held")
+                  .Set("type", "function")
+                  .Set("function", base::DictValue()
+                                       .Set("name", "bash")
+                                       .Set("arguments",
+                                            *base::WriteJson(
+                                                base::DictValue().Set("command", command)))))),
+      "");
+  rig.model.Chunk(rig.Connection(), base::DictValue(), "tool_calls");
+  rig.model.server.SendChunk(rig.Connection(), "data: [DONE]\n\n");
+  rig.model.server.EndChunks(rig.Connection());
+}
+
+MINISWE_TEST(TerminalUiMenuFiltersAndRuns) {
+  Rig rig;
+  rig.Start();
+  ASSERT_TRUE(Started(rig));
+  EXPECT_FALSE(MenuShown(rig));
+  rig.Type("/");
+  ASSERT_TRUE(rig.WaitFor("(1/9)"));
+  EXPECT_EQ(SelectedRow(rig).substr(0, 6), std::string("resume"));
+  {
+    // The rows stand under the box and above the status lines.
+    const std::string text = rig.tty().Text();
+    const size_t box = text.find("> /");
+    const size_t first = text.find(kArrow);
+    const size_t count = text.find("(1/9)");
+    const size_t status = text.find("| session ");
+    ASSERT_TRUE(box != std::string::npos && first != std::string::npos &&
+                status != std::string::npos);
+    EXPECT_TRUE(box < first && first < count && count < status);
+    EXPECT_TRUE(Contains(text, "Continue another saved conversation"));
+  }
+  // Down and Up select, and wrap around.
+  rig.Type("\x1b[B");
+  ASSERT_TRUE(rig.WaitUntil([&] { return SelectedRow(rig).substr(0, 7) == "session"; },
+                            "the second entry"));
+  rig.Type("\x1b[A");
+  rig.Type("\x1b[A");
+  ASSERT_TRUE(rig.WaitUntil([&] { return SelectedRow(rig).substr(0, 4) == "quit"; },
+                            "the last entry"));
+  // Typing filters, with the exact name first; the box is not changed by moving.
+  rig.Type("h");
+  ASSERT_TRUE(rig.WaitUntil([&] { return SelectedRow(rig).substr(0, 1) == "h"; },
+                            "h first"));
+  EXPECT_TRUE(rig.Has("> /h"));
+  EXPECT_FALSE(rig.Has("(1/"));  // two entries: thinking and h
+  rig.Type("\x7f");
+  rig.Type("\x7f");
+  ASSERT_TRUE(rig.WaitUntil([&] { return !MenuShown(rig); }, "the menu to close"));
+  // No match, no menu.
+  rig.Type("/zzz");
+  EXPECT_FALSE(MenuShown(rig));
+  rig.Type("\x15");  // Ctrl+U
+  // Enter runs the selected command.
+  rig.Type("/h");
+  ASSERT_TRUE(rig.WaitUntil([&] { return MenuShown(rig); }, "the menu"));
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("Current mode: confirm"));
+  ASSERT_TRUE(rig.WaitUntil([&] { return !MenuShown(rig); }, "the menu to close"));
+  EXPECT_EQ(ChatBodies(rig).size(), size_t{0});
+  // Without arguments, a command is run at once: /y.
+  rig.Type("/y");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("| yolo"));
+  rig.Type("/q");
+  ASSERT_TRUE(rig.WaitUntil([&] { return SelectedRow(rig).substr(0, 4) == "quit"; },
+                            "quit selected"));
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitExit());
+  EXPECT_EQ(rig.tty().exit_code(), 0);
+  ExpectRestored(rig);
+}
+
+MINISWE_TEST(TerminalUiMenuTabCompletes) {
+  Rig rig;
+  rig.model.script = {Text("ok")};
+  rig.Start();
+  ASSERT_TRUE(Started(rig));
+  rig.Type("/co");
+  ASSERT_TRUE(rig.WaitUntil([&] { return SelectedRow(rig).substr(0, 7) == "compact"; },
+                            "compact"));
+  rig.Type("\t");
+  // A command that takes an argument gets a space, and the menu goes on with nothing.
+  rig.Type("focus on tests");
+  ASSERT_TRUE(rig.WaitFor("> /compact focus on tests"));
+  EXPECT_FALSE(MenuShown(rig));
+  rig.Type("\x15");
+  // One that takes none does not.
+  rig.Type("/ne");
+  rig.Type("\t");
+  ASSERT_TRUE(rig.WaitFor("> /new"));
+  EXPECT_EQ(SelectedRow(rig).substr(0, 3), std::string("new"));
+  rig.Type("w");
+  ASSERT_TRUE(rig.WaitUntil([&] { return rig.Has("> /neww"); }, "the box"));
+  EXPECT_FALSE(MenuShown(rig));
+  rig.Type("\x15");
+  // Tab on the list of levels completes with the level.
+  rig.model.ServeProps(kLlamaProps);
+  rig.Type("/thinking x");
+  ASSERT_TRUE(rig.WaitUntil([&] { return SelectedRow(rig).substr(0, 5) == "xhigh"; },
+                            "the xhigh level"));
+  rig.Type("\t");
+  ASSERT_TRUE(rig.WaitFor("> /thinking xhigh"));
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("Thinking: xhigh."));
+  ASSERT_TRUE(rig.WaitFor("| thinking xhigh"));
+  rig.Type("\x04");
+  ASSERT_TRUE(rig.WaitExit());
+  ExpectRestored(rig);
+}
+
+MINISWE_TEST(TerminalUiMenuFastTyping) {
+  Rig rig;
+  // A conversation that /resume can list.
+  rig.model.script = {Text("answer alpha")};
+  rig.Start();
+  ASSERT_TRUE(Started(rig));
+  rig.Type("question alpha");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("answer alpha"));
+  ASSERT_TRUE(rig.WaitIdle());
+  rig.Type("\x04");
+  ASSERT_TRUE(rig.WaitExit());
+
+  rig.model.ServeProps(kLlamaProps);
+  rig.model.script = {Text("answer two")};
+  rig.Start();
+  ASSERT_TRUE(Started(rig));
+  const size_t before = ChatBodies(rig).size();
+  // Each in one write: the keys come in one read, before any list could arrive.
+  rig.tty().Type("/y\r");
+  ASSERT_TRUE(rig.WaitFor("Switched to yolo mode."));
+  rig.tty().Type("/c\r");
+  ASSERT_TRUE(rig.WaitFor("Switched to confirm mode."));
+  rig.tty().Type("/new\r");
+  ASSERT_TRUE(rig.WaitFor("Started a new conversation."));
+  ASSERT_TRUE(rig.WaitUntil([&] { return !MenuShown(rig); }, "the menu to close"));
+  EXPECT_EQ(ChatBodies(rig).size(), before);
+  EXPECT_FALSE(rig.Has("> /new"));
+
+  // The list is not there when Enter comes: the box becomes "/resume ", the menu waits,
+  // and the Enter that follows is not a choice.
+  rig.tty().Type("/resume\r\r");
+  ASSERT_TRUE(rig.WaitFor("question alpha"));
+  Settle(base::Milliseconds(200));
+  EXPECT_TRUE(rig.Has("> /resume"));
+  EXPECT_FALSE(rig.Has("Resumed "));
+  EXPECT_TRUE(SelectedRow(rig).find("question alpha") != std::string::npos);
+  EXPECT_EQ(ChatBodies(rig).size(), before);
+  // An answer for a context that was left is dropped: backspace to the name.
+  rig.Type("\x15");
+  rig.tty().Type("/resume \x7f");
+  Settle(base::Milliseconds(300));
+  EXPECT_EQ(SelectedRow(rig).substr(0, 6), std::string("resume"));
+  rig.Type("\x15");
+
+  // The levels are not there either: the typed level is sent as it is.
+  rig.tty().Type("/thinking high\r");
+  ASSERT_TRUE(rig.WaitFor("Thinking: high."));
+  ASSERT_TRUE(rig.WaitFor("| thinking high"));
+  // The answer of the server comes late and finds nobody.
+  Settle(base::Milliseconds(300));
+  EXPECT_FALSE(MenuShown(rig));
+  EXPECT_FALSE(rig.Has("Asking the server..."));
+  EXPECT_TRUE(rig.model.gets <= 2);
+  rig.Type("go on");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("answer two"));
+  ASSERT_TRUE(ChatBodies(rig).size() == before + 1);
+  EXPECT_TRUE(Contains(ChatBodies(rig)[before], "\"reasoning_effort\":\"high\""));
+  rig.Type("\x04");
+  ASSERT_TRUE(rig.WaitExit());
+  ExpectRestored(rig);
+}
+
+MINISWE_TEST(TerminalUiMenuEscapeDoesNotStop) {
+  Rig rig;
+  rig.model.script = {Hang("working")};
+  rig.Start({"--task=go"});
+  ASSERT_TRUE(rig.WaitFor("Working "));
+  rig.Type("/th");
+  ASSERT_TRUE(rig.WaitUntil([&] { return SelectedRow(rig).substr(0, 8) == "thinking"; },
+                            "the menu"));
+  rig.Type("\x1b");
+  ASSERT_TRUE(rig.WaitUntil([&] { return !MenuShown(rig); }, "the menu to close"));
+  // The agent goes on, and the box is as it was.
+  EXPECT_TRUE(rig.Has("Working "));
+  EXPECT_TRUE(rig.Has("> /th"));
+  rig.More(" more words");
+  ASSERT_TRUE(rig.WaitFor("working more words"));
+  EXPECT_FALSE(rig.Has("Interrupted."));
+  // The next typed character opens it again.
+  rig.Type("i");
+  ASSERT_TRUE(rig.WaitUntil([&] { return MenuShown(rig); }, "the menu again"));
+  // The first Esc closes the menu, the second stops the agent.
+  rig.Type("\x1b");
+  ASSERT_TRUE(rig.WaitUntil([&] { return !MenuShown(rig); }, "the menu to close"));
+  EXPECT_FALSE(rig.Has("Interrupted."));
+  rig.Type("\x1b");
+  ASSERT_TRUE(rig.WaitFor("Interrupted."));
+  ASSERT_TRUE(rig.WaitIdle());
+  rig.Type("\x03");
+  rig.Type("\x04");
+  ASSERT_TRUE(rig.WaitExit());
+  ExpectRestored(rig);
+}
+
+// A conversation cannot be chosen while the agent works, so none is listed; the levels
+// can be chosen at any time.
+MINISWE_TEST(TerminalUiMenuOffersNoConversationWhileBusy) {
+  Rig rig;
+  rig.model.ServeProps(kLlamaProps);
+  rig.model.script = {Hang("working")};
+  rig.Start({"--task=go"});
+  ASSERT_TRUE(rig.WaitFor("Working "));
+  rig.Type("/res");
+  ASSERT_TRUE(rig.WaitUntil([&] { return SelectedRow(rig).substr(0, 6) == "resume"; },
+                            "the menu"));
+  // Enter submits the command as it is: the user gets the refusal, the text stays.
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("/resume works only when the agent is idle."));
+  EXPECT_TRUE(rig.Has("> /resume"));
+  EXPECT_FALSE(MenuShown(rig));
+  rig.Type("\x15");
+  rig.Type("/new");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("/compact and /new work only when the agent is idle."));
+  EXPECT_TRUE(rig.Has("> /new"));
+  rig.Type("\x15");
+  rig.Type("/resume ");
+  Settle(base::Milliseconds(200));
+  EXPECT_FALSE(rig.Has("Looking for conversations"));
+  EXPECT_FALSE(MenuShown(rig));
+  rig.Type("\x15");
+  rig.Type("/thinking ");
+  ASSERT_TRUE(rig.WaitFor("low"));
+  EXPECT_EQ(rig.model.gets, 1);
+  rig.Type("\x1b");
+  ASSERT_TRUE(rig.WaitUntil([&] { return !MenuShown(rig); }, "the menu to close"));
+  EXPECT_TRUE(rig.Has("Working "));
+  rig.Type("\x03");
+  rig.Type("\x1b");
+  ASSERT_TRUE(rig.WaitFor("Interrupted."));
+  rig.Type("\x03");
+  rig.Type("\x04");
+  ASSERT_TRUE(rig.WaitExit());
+  ExpectRestored(rig);
+}
+
+MINISWE_TEST(TerminalUiMenuNeverApproves) {
+  Rig rig;
+  const base::FilePath marker = rig.work.Append("ran.txt");
+  rig.model.script = {Hang("on it"), Text("all done")};
+  rig.Start({"--task=go"});
+  ASSERT_TRUE(rig.WaitFor("on it"));
+  ASSERT_TRUE(rig.WaitFor("Working "));
+  rig.Type("/");
+  ASSERT_TRUE(rig.WaitUntil([&] { return MenuShown(rig); }, "the menu"));
+  // The approval comes while the menu is open: the box has text, so it stays a message box.
+  CallInTheHeldReply(rig, "touch " + marker.value());
+  ASSERT_TRUE(rig.WaitFor("Approval needed: send or clear your text"));
+  Settle(base::Milliseconds(1000));
+  EXPECT_FALSE(rig.Has("Run it?"));
+  EXPECT_TRUE(rig.Has("Approval needed"));
+  EXPECT_TRUE(MenuShown(rig));
+  // Enter belongs to the menu: it chooses /resume, which the agent refuses; it approves
+  // nothing.
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("/resume works only when the agent is idle."));
+  Settle(base::Milliseconds(300));
+  EXPECT_FALSE(base::PathExists(marker));
+  EXPECT_FALSE(rig.Has("Run it?"));
+  // Tab completes while the menu is open: it does not put the text aside for the question.
+  rig.Type("\x15");
+  rig.Type("/ses");
+  ASSERT_TRUE(rig.WaitUntil([&] { return SelectedRow(rig).substr(0, 7) == "session"; },
+                            "the menu"));
+  rig.Type("\t");
+  ASSERT_TRUE(rig.WaitFor("> /session"));
+  Settle(base::Milliseconds(1000));
+  EXPECT_FALSE(rig.Has("Run it?"));
+  EXPECT_TRUE(rig.Has("Approval needed"));
+  EXPECT_FALSE(base::PathExists(marker));
+  // The command runs, and the 700 ms of silence count anew from then on.
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("Messages: "));
+  EXPECT_FALSE(rig.Has("Run it?"));
+  ASSERT_TRUE(rig.WaitFor("Run it? Enter = yes, text = no and why"));
+  EXPECT_FALSE(base::PathExists(marker));
+  // Only now a plain Enter in the empty question box approves.
+  rig.tty().Type("\r");
+  ASSERT_TRUE(RunUntil([&] { return base::PathExists(marker); }));
+  ASSERT_TRUE(rig.WaitFor("all done"));
+  rig.Type("\x04");
+  ASSERT_TRUE(rig.WaitExit());
+  ExpectRestored(rig);
+}
+
+MINISWE_TEST(TerminalUiMenuIsNotOpenedByPasteOrHistory) {
+  Rig rig;
+  rig.Start();
+  ASSERT_TRUE(Started(rig));
+  rig.Type("/h");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("Current mode: confirm"));
+  // History does not open it.
+  rig.Type("\x1b[A");
+  ASSERT_TRUE(rig.WaitFor("> /h"));
+  EXPECT_FALSE(MenuShown(rig));
+  rig.Type("\x15");
+  // A paste does not, but the next typed character does.
+  rig.Type("\x1b[200~/res\x1b[201~");
+  ASSERT_TRUE(rig.WaitFor("> /res"));
+  EXPECT_FALSE(MenuShown(rig));
+  rig.Type("u");
+  ASSERT_TRUE(rig.WaitUntil([&] { return MenuShown(rig); }, "the menu"));
+  // Moving the cursor closes it, and moving back does not open it.
+  rig.Type("\x1b[D");
+  ASSERT_TRUE(rig.WaitUntil([&] { return !MenuShown(rig); }, "the menu to close"));
+  rig.Type("\x1b[C");
+  Settle(base::Milliseconds(100));
+  EXPECT_FALSE(MenuShown(rig));
+  rig.Type("m");
+  ASSERT_TRUE(rig.WaitUntil([&] { return MenuShown(rig); }, "the menu"));
+  // Home too, and a paste into an open menu.
+  rig.Type("\x1b[H");
+  ASSERT_TRUE(rig.WaitUntil([&] { return !MenuShown(rig); }, "the menu to close"));
+  rig.Type("\x1b[F");
+  rig.Type("e");
+  ASSERT_TRUE(rig.WaitUntil([&] { return MenuShown(rig); }, "the menu"));
+  rig.Type("\x1b[200~ ok\x1b[201~");
+  ASSERT_TRUE(rig.WaitUntil([&] { return !MenuShown(rig); }, "the menu to close"));
+  EXPECT_FALSE(rig.Has("Looking for conversations"));
+  rig.Type("\x15");
+  // A long paste is a mark; the text before it is no command to complete.
+  rig.Type("/resume ");
+  ASSERT_TRUE(rig.WaitFor("No other conversation here."));
+  rig.Type("\x1b[200~" + std::string(1100, 'x') + "\x1b[201~");
+  ASSERT_TRUE(rig.WaitFor("[paste #1 1100 chars]"));
+  EXPECT_FALSE(rig.Has("No other conversation here."));
+  rig.Type("y");
+  Settle(base::Milliseconds(100));
+  EXPECT_FALSE(rig.Has("No other conversation here."));
+  EXPECT_FALSE(MenuShown(rig));
+  // Alt+Up closes it, and takes the queue back.
+  rig.Type("\x03");
+  rig.Type("/h");
+  ASSERT_TRUE(rig.WaitUntil([&] { return MenuShown(rig); }, "the menu"));
+  rig.Type("\x1b[1;3A");
+  ASSERT_TRUE(rig.WaitUntil([&] { return !MenuShown(rig); }, "the menu to close"));
+  rig.Type("\x03");
+  rig.Type("\x04");
+  ASSERT_TRUE(rig.WaitExit());
+  ExpectRestored(rig);
+}
+
+MINISWE_TEST(TerminalUiMistypedCommandNeedsAnotherEnter) {
+  Rig rig;
+  rig.model.script = {Text("r1"), Text("r2"), Text("r3"), Text("r4"), Text("r5"), Text("r6"),
+                      Text("r7")};
+  rig.Start();
+  ASSERT_TRUE(Started(rig));
+  // A name that the menu has no entry for.
+  const std::string notice = "No command /qqq. Enter again sends it as a message.";
+  rig.Type("/qqq");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor(notice));
+  EXPECT_TRUE(rig.Has("> /qqq"));
+  EXPECT_EQ(ChatBodies(rig).size(), size_t{0});
+  // Any change of the text forgets the refusal, also one that is undone.
+  rig.Type("x");
+  rig.Type("\x7f");
+  ASSERT_TRUE(rig.WaitGone(notice));
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor(notice));
+  EXPECT_EQ(ChatBodies(rig).size(), size_t{0});
+  // The same text again sends it.
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("r1"));
+  ASSERT_TRUE(ChatBodies(rig).size() == size_t{1});
+  EXPECT_TRUE(Contains(ChatBodies(rig)[0], "/qqq"));
+  EXPECT_FALSE(rig.Has(notice));
+  ASSERT_TRUE(rig.WaitIdle());
+  // A typing mistake that the menu understands is the command that it shows: Enter runs it.
+  // With the menu closed by Esc it is a text like the others.
+  rig.Type("/compct");
+  rig.Type("\x1b");
+  ASSERT_TRUE(rig.WaitUntil([&] { return !MenuShown(rig); }, "the menu to close"));
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("No command /compct. Enter again sends it as a message."));
+  EXPECT_EQ(ChatBodies(rig).size(), size_t{1});
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("r2"));
+  EXPECT_TRUE(Contains(ChatBodies(rig)[1], "/compct"));
+  ASSERT_TRUE(rig.WaitIdle());
+  // A sentence that starts like a path is refused once too.
+  rig.Type("/tmp is full, clean it up");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("No command /tmp. Enter again sends it as a message."));
+  EXPECT_EQ(ChatBodies(rig).size(), size_t{2});
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("r3"));
+  EXPECT_TRUE(Contains(ChatBodies(rig)[2], "/tmp is full, clean it up"));
+  ASSERT_TRUE(rig.WaitIdle());
+  // A path is sent at once.
+  rig.Type("/home/me/x.c is broken");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("r4"));
+  EXPECT_FALSE(rig.Has("No command"));
+  ASSERT_TRUE(rig.WaitIdle());
+  // So is a command with an argument that it does not take.
+  rig.Type("/new please");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("r5"));
+  EXPECT_FALSE(rig.Has("No command"));
+  EXPECT_TRUE(Contains(ChatBodies(rig)[4], "/new please"));
+  ASSERT_TRUE(rig.WaitIdle());
+  // Several lines: the first word decides.
+  rig.Type("/ppp");
+  rig.Type("\x1b[13;2u");  // Shift+Enter
+  rig.Type("and more");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("No command /ppp."));
+  EXPECT_EQ(ChatBodies(rig).size(), size_t{5});
+  rig.Type("\x03");
+  ASSERT_TRUE(rig.WaitGone("No command"));
+  // A text with a paste mark is not checked.
+  rig.Type("/zzz ");
+  rig.Type("\x1b[200~" + std::string(1100, 'y') + "\x1b[201~");
+  ASSERT_TRUE(rig.WaitFor("[paste #1 1100 chars]"));
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("r6"));
+  EXPECT_FALSE(rig.Has("No command"));
+  ASSERT_TRUE(rig.WaitIdle());
+  // Another refusal replaces the first notice, and the old timer does not end it early.
+  rig.Type("/aaa");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("No command /aaa."));
+  rig.Type("\x03");
+  rig.Type("/bbb");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("No command /bbb."));
+  EXPECT_FALSE(rig.Has("No command /aaa."));
+  Settle(base::Milliseconds(1500));
+  EXPECT_TRUE(rig.Has("No command /bbb."));
+  rig.Type("\x03");
+  rig.Type("\x04");
+  ASSERT_TRUE(rig.WaitExit());
+  ExpectRestored(rig);
+}
+
+// An answer to a question is no command, whatever it looks like.
+MINISWE_TEST(TerminalUiAnswersAreNotCheckedForCommands) {
+  ApprovalRig a;
+  a.Start();
+  ASSERT_TRUE(a.WaitBox());
+  a.rig.Type("/nope, use rm");
+  a.rig.Type("\r");
+  ASSERT_TRUE(a.rig.WaitFor("all done"));
+  EXPECT_FALSE(a.rig.Has("No command"));
+  EXPECT_TRUE(Contains(a.rig.Request(1), "/nope, use rm"));
+  a.rig.Type("\x04");
+  ASSERT_TRUE(a.rig.WaitExit());
+  ExpectRestored(a.rig);
+}
+
+MINISWE_TEST(TerminalUiResume) {
+  Rig rig;
+  // Two conversations to come back to; the later one is the newer.
+  for (const char* name : {"alpha", "beta"}) {
+    rig.model.script = {Text(std::string("answer ") + name)};
+    rig.Start();
+    ASSERT_TRUE(Started(rig));
+    rig.Type(std::string("question ") + name);
+    rig.Type("\r");
+    ASSERT_TRUE(rig.WaitFor(std::string("answer ") + name));
+    ASSERT_TRUE(rig.WaitIdle());
+    rig.Type("\x04");
+    ASSERT_TRUE(rig.WaitExit());
+    Settle(base::Milliseconds(20));
+  }
+
+  // A long conversation of the present, with as many messages as the one to come.
+  rig.model.script = {Text("answer gamma"), Text("answer after resume")};
+  rig.Start();
+  ASSERT_TRUE(Started(rig));
+  std::string long_text = "gamma";
+  for (int i = 0; i < 4000; ++i) long_text += " word";
+  rig.Type("\x1b[200~" + long_text + "\x1b[201~");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("answer gamma"));
+  ASSERT_TRUE(rig.WaitIdle());
+  const double before = ContextShare(rig);
+  EXPECT_TRUE(before > 1.0);
+
+  rig.Type("/res");
+  rig.Type("\r");
+  // The list: the newest first, the present conversation not in it.
+  ASSERT_TRUE(rig.WaitFor("question beta"));
+  EXPECT_TRUE(rig.Has("question alpha"));
+  EXPECT_EQ(Count(rig.tty().Text(), "gamma"), 2);  // its message, its answer
+  EXPECT_TRUE(SelectedRow(rig).find("question beta") != std::string::npos);
+  rig.Type("\x1b[B");
+  ASSERT_TRUE(rig.WaitUntil(
+      [&] { return SelectedRow(rig).find("question alpha") != std::string::npos; },
+      "the second conversation"));
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("Resumed "));
+  ASSERT_TRUE(rig.WaitFor("You: question alpha"));
+  EXPECT_TRUE(rig.Has("answer alpha"));
+  ASSERT_TRUE(rig.WaitUntil([&] { return !MenuShown(rig); }, "the menu to close"));
+  // The status line is the other conversation's, with its own context.
+  {
+    const std::string text = rig.tty().Text();
+    const size_t at = text.find("Resumed ");
+    const std::string id = text.substr(at + 8, 8);
+    EXPECT_TRUE(rig.Has("| session " + id));
+  }
+  const double after = ContextShare(rig);
+  EXPECT_TRUE(after >= 0 && after < before);
+  // The messages of the conversation are in the box's history.
+  rig.Type("\x1b[A");
+  ASSERT_TRUE(rig.WaitFor("> question alpha"));
+  rig.Type("\x15");
+  // The next request holds this conversation and not the other.
+  rig.Type("and now");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("answer after resume"));
+  const std::vector<std::string> bodies = ChatBodies(rig);
+  // Two for the conversations before, then this one's and the one after the resume.
+  ASSERT_TRUE(bodies.size() == size_t{4});
+  EXPECT_TRUE(Contains(bodies[3], "question alpha"));
+  EXPECT_TRUE(Contains(bodies[3], "answer alpha"));
+  EXPECT_TRUE(Contains(bodies[3], "and now"));
+  EXPECT_FALSE(Contains(bodies[3], "gamma"));
+  rig.Type("\x04");
+  ASSERT_TRUE(rig.WaitExit());
+  ExpectRestored(rig);
+}
+
+MINISWE_TEST(TerminalUiThinking) {
+  Rig rig;
+  rig.model.ServeProps(kLlamaProps);
+  rig.model.script = {Text("a1"), Text("a2"), Text("a3")};
+  rig.Start();
+  ASSERT_TRUE(Started(rig));
+  EXPECT_FALSE(rig.Has("thinking"));
+  EXPECT_EQ(rig.model.gets, 0);
+  rig.Type("/thinking ");
+  // The levels of the server, and "default" that sends nothing; one request for all keys.
+  ASSERT_TRUE(rig.WaitFor("xhigh"));
+  EXPECT_TRUE(rig.Has("default"));
+  EXPECT_TRUE(rig.Has("(now)"));
+  EXPECT_FALSE(rig.Has("minimal"));
+  rig.Type("hi");
+  rig.Type("g");
+  ASSERT_TRUE(rig.WaitUntil([&] { return SelectedRow(rig).substr(0, 4) == "high"; },
+                            "the high level"));
+  EXPECT_EQ(rig.model.gets, 1);
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("Thinking: high."));
+  ASSERT_TRUE(rig.WaitFor("| confirm | thinking high"));
+  rig.Type("one");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("a1"));
+  ASSERT_TRUE(rig.WaitIdle());
+  ASSERT_TRUE(ChatBodies(rig).size() == size_t{1});
+  EXPECT_TRUE(Contains(ChatBodies(rig)[0], "\"reasoning_effort\":\"high\""));
+  // The level in force is marked. Esc closes the menu, a character opens it again, and the
+  // server is not asked twice.
+  rig.Type("/thinking ");
+  ASSERT_TRUE(rig.WaitUntil([&] { return SelectedRow(rig).substr(0, 7) == "default"; },
+                            "the levels"));
+  {
+    int marked = 0;
+    for (const std::string& line : rig.tty().Lines()) {
+      if (!Contains(line, "(now)")) continue;
+      ++marked;
+      EXPECT_TRUE(Contains(line, " high ") && !Contains(line, "xhigh"));
+    }
+    EXPECT_EQ(marked, 1);
+  }
+  rig.Type("\x1b");
+  ASSERT_TRUE(rig.WaitUntil([&] { return !MenuShown(rig); }, "the menu to close"));
+  rig.Type("d");
+  ASSERT_TRUE(rig.WaitUntil([&] { return SelectedRow(rig).substr(0, 7) == "default"; },
+                            "the menu again"));
+  EXPECT_EQ(rig.model.gets, 1);
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("Thinking: default (the server decides)."));
+  ASSERT_TRUE(rig.WaitFor("| confirm"));
+  EXPECT_FALSE(rig.Has("| thinking"));
+  rig.Type("two");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("a2"));
+  ASSERT_TRUE(rig.WaitIdle());
+  EXPECT_FALSE(Contains(ChatBodies(rig)[1], "reasoning_effort"));
+  // A word that is none of them is sent as it is, and the session says so.
+  rig.Type("/thinking foo");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("No level \"foo\". Choose one of: default, off, low, high, xhigh."));
+  rig.Type("\x04");
+  ASSERT_TRUE(rig.WaitExit());
+  ExpectRestored(rig);
+}
+
+MINISWE_TEST(TerminalUiMenuInASmallWindow) {
+  Rig rig;
+  rig.Start({}, Replies::kKitty, {}, 40, 10);
+  ASSERT_TRUE(Started(rig));
+  rig.Type("/");
+  ASSERT_TRUE(rig.WaitFor("(1/9)"));
+  const auto check = [&](int rows, bool entries) {
+    const std::vector<Row> all = rig.tty().screen().All();
+    ASSERT_TRUE(all.size() >= static_cast<size_t>(rows));
+    const size_t top = all.size() - static_cast<size_t>(rows);
+    const std::string cursor_row = TextOf(all[top + static_cast<size_t>(rig.tty().screen().row())]);
+    EXPECT_TRUE(cursor_row.rfind("> /", 0) == 0);
+    EXPECT_EQ(rig.tty().screen().column(), 3);
+    EXPECT_TRUE(rig.Has("| session "));
+    EXPECT_TRUE(rig.Has("in 0  out 0"));
+    EXPECT_TRUE(rig.Has("(1/9)"));
+    if (entries) EXPECT_EQ(SelectedRow(rig).substr(0, 6), std::string("resume"));
+  };
+  check(10, true);
+  // The window shrinks while the menu is open: fewer entries, the rest stays.
+  rig.tty().Resize(40, 8);
+  ASSERT_TRUE(rig.WaitGone("Start another conversation"));
+  Settle(base::Milliseconds(300));
+  check(8, true);
+  rig.Type("\x15");
   rig.Type("\x04");
   ASSERT_TRUE(rig.WaitExit());
   ExpectRestored(rig);

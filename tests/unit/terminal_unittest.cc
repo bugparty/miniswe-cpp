@@ -789,6 +789,30 @@ MINISWE_TEST(Menu_ShowsFiveAndTheCount) {
   EXPECT_EQ(menu.Rows(plain).size(), size_t{5});
 }
 
+// A small window gives the menu fewer rows; the selected entry and the count stay.
+MINISWE_TEST(Menu_FitsTheRoomItIsGiven) {
+  Menu menu;
+  const Style plain(false);
+  menu.Open(CommandEntries(), "");
+  EXPECT_EQ(menu.Rows(plain, 6).size(), size_t{6});
+  std::vector<std::string> rows = menu.Rows(plain, 3);
+  ASSERT_TRUE(rows.size() == 3);
+  EXPECT_TRUE(rows[0].find("\xe2\x86\x92 resume") != std::string::npos);
+  EXPECT_TRUE(rows[2].find("(1/9)") != std::string::npos);
+  for (int i = 0; i < 4; ++i) menu.Move(1);
+  rows = menu.Rows(plain, 3);
+  ASSERT_TRUE(rows.size() == 3);
+  EXPECT_TRUE(rows[0].find("\xe2\x86\x92") != std::string::npos ||
+              rows[1].find("\xe2\x86\x92") != std::string::npos);
+  EXPECT_TRUE(rows[2].find("(5/9)") != std::string::npos);
+  // Five entries that all fit get no count, and fewer rows than that cut them.
+  menu.Open({{"a", "a", "", ""}, {"b", "b", "", ""}, {"c", "c", "", ""}}, "");
+  EXPECT_EQ(menu.Rows(plain, 3).size(), size_t{3});
+  rows = menu.Rows(plain, 2);
+  ASSERT_TRUE(rows.size() == 2);
+  EXPECT_TRUE(rows[1].find("(1/3)") != std::string::npos);
+}
+
 MINISWE_TEST(Menu_NoMatchIsClosed) {
   Menu menu;
   menu.Open(CommandEntries(), "zzz");

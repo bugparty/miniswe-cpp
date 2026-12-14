@@ -155,11 +155,16 @@ void Menu::Move(int direction) {
   selection_ = direction < 0 ? (selection_ + count - 1) % count : (selection_ + 1) % count;
 }
 
-std::vector<std::string> Menu::Rows(const Style& style) const {
+std::vector<std::string> Menu::Rows(const Style& style, int max_rows) const {
   std::vector<std::string> rows;
   const size_t count = matches_.size();
   if (count == 0) return rows;
-  const size_t shown = static_cast<size_t>(kRows);
+  size_t shown = static_cast<size_t>(kRows);
+  // The count takes a row too, whenever not all entries are shown.
+  const size_t room = static_cast<size_t>(std::max(max_rows, 1));
+  if (std::min(shown, count) + (count > shown ? 1 : 0) > room) {
+    shown = std::max<size_t>(room, 2) - 1;
+  }
   // The window is centered on the selection, as in pi.
   size_t first = 0;
   if (count > shown) first = std::min(selection_ >= shown / 2 ? selection_ - shown / 2 : 0,

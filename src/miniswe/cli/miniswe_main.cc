@@ -109,6 +109,10 @@ const char kUsage[] =
     "Shift+Enter or Ctrl+J: new line; Esc stops the agent; Ctrl+C clears the box, then\n"
     "stops the agent, twice quits; Ctrl+D or /quit quits; Ctrl+Z suspends. At a question\n"
     "Enter approves only when nothing is typed and after a short wait; text rejects.\n"
+    "Typing / lists the commands in a menu that filters as you type: Up and Down select,\n"
+    "Tab completes, Enter runs the command (for /resume and /thinking it goes on to the\n"
+    "conversations or levels), Esc closes the menu. A /name that is no command is sent only\n"
+    "when you press Enter again.\n"
     "/compact, /new and /resume work only when the agent is idle.\n"
     "Exit: 0 submitted (pi: finished), 3 limit reached, 4 format errors, 5 model error, 130 cancelled,\n"
     "      2 usage, 1 other.\n";

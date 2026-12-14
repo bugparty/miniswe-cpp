@@ -16,8 +16,11 @@
 
 #include "base/functional/bind.h"
 #include "base/strings/string_util.h"
+#include "base/strings/stringprintf.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
 #include "miniswe/cli/view.h"
+#include "miniswe/pi/commands.h"
 #include "miniswe/pi/tools/truncate.h"
 #include "miniswe/terminal/width.h"
 
@@ -37,6 +40,7 @@ constexpr base::TimeDelta kResizeQuiet = base::Milliseconds(100);
 constexpr base::TimeDelta kQuestionQuiet = base::Milliseconds(700);
 constexpr base::TimeDelta kDoubleControlC = base::Milliseconds(500);
 constexpr base::TimeDelta kResumeFallback = base::Milliseconds(200);
+constexpr base::TimeDelta kRefusalNotice = base::Seconds(5);
 constexpr size_t kHistoryFromSession = 100;
 constexpr int kMinimumBoxRows = 5;
 
@@ -46,6 +50,9 @@ constexpr char kBoxPrompt[] = "> ";
 constexpr char kAnswerPrompt[] = "? ";
 constexpr char kContinuation[] = "  ";
 constexpr int kPromptColumns = 2;
+/// Rows of the window that the menu leaves free: the cursor's row of the box, the two status
+/// lines, and one to spare.
+constexpr int kRowsBesideMenu = 4;
 
 /// Text of the session or the user for the block: no control characters, no line end.
 std::string OneLine(const std::string& text) {
@@ -53,6 +60,13 @@ std::string OneLine(const std::string& text) {
   std::replace(out.begin(), out.end(), '\n', ' ');
   std::replace(out.begin(), out.end(), '\t', ' ');
   return out;
+}
+
+std::vector<terminal::Menu::Entry> CommandEntries() {
+  std::vector<terminal::Menu::Entry> entries;
+  for (const pi::CommandInfo& command : pi::Commands())
+    entries.push_back({command.name, command.name, command.description, ""});
+  return entries;
 }
 
 winsize WindowSize(int fd) {
@@ -100,6 +114,7 @@ bool TerminalUi::Enter(pi::Session* session) {
   answer_.SetColumns(std::max(columns_ - kPromptColumns, 1));
   session_ = session;
   active_ = true;
+  store_seen_ = session->store() ? session->store()->id() : std::string();
   RememberUserMessages();
   session->SetChangeCallback(
       base::BindRepeating(&TerminalUi::OnSessionChanged, weak_factory_.GetWeakPtr()));
@@ -115,6 +130,7 @@ void TerminalUi::Leave() {
   // its change callback stops by itself, as it holds a weak pointer.
   active_ = false;
   session_ = nullptr;
+  CloseMenu();
   for (base::OneShotTimer* timer : {&flush_timer_, &draw_timer_, &resize_timer_,
                                     &question_timer_, &resume_timer_, &notice_timer_})
     timer->Stop();
@@ -211,36 +227,63 @@ void TerminalUi::HandleKey(const Key& key) {
       OnEnter(key);
       break;
     case Code::kUp:
-      if (key.alt) ReclaimQueue();
-      else box().Handle(key);
+    case Code::kDown:
+      if (key.alt) {
+        CloseMenu();
+        if (key.code == Code::kUp) ReclaimQueue();
+      } else if (!answering_ && MenuShowing() && menu_loaded_ && menu_.open()) {
+        menu_.Move(key.code == Code::kUp ? -1 : 1);
+      } else {
+        EditBox(key);
+      }
       break;
     case Code::kControl:
-      if (key.text == "c") OnControlC();
-      else if (key.text == "d" && box().empty()) Quit();
-      else if (key.text == "z") Suspend();
-      else box().Handle(key);
+      if (key.text == "c") {
+        OnControlC();
+      } else if (key.text == "d" && box().empty()) {
+        Quit();
+      } else if (key.text == "z") {
+        CloseMenu();
+        Suspend();
+      } else {
+        EditBox(key);
+      }
       break;
     default:
-      box().Handle(key);
+      EditBox(key);
       break;
   }
   if (!active_) return;
+  // Any change of the text forgets that it was refused.
+  if (!refused_text_.empty() && message_.text() != refused_text_) ForgetRefusal();
   RestartQuestionTimer();
   ScheduleDraw();
 }
 
 void TerminalUi::OnEscape() {
+  // Only the menu, when there is one: the agent is stopped by the next Esc.
+  if (!answering_ && MenuShowing()) {
+    CloseMenu();
+    return;
+  }
   if (session_->busy()) StopAgent();
 }
 
 void TerminalUi::OnTab() {
+  // The menu has Tab while it is on the screen; it never puts the text aside for a question.
+  if (!answering_ && MenuShowing()) {
+    MenuTab();
+    return;
+  }
   if (!QuestionOpen() || question_ == Waiting::kMessage || answering_) return;
+  CloseMenu();
   answering_ = true;
   tab_pressed_ = base::TimeTicks::Now();
   question_timer_.Stop();
 }
 
 void TerminalUi::OnControlC() {
+  CloseMenu();
   const base::TimeTicks now = base::TimeTicks::Now();
   const bool twice = !last_control_c_.is_null() && now - last_control_c_ < kDoubleControlC;
   last_control_c_ = now;
@@ -251,24 +294,42 @@ void TerminalUi::OnControlC() {
   } else if (session_->busy()) {
     StopAgent();
   } else {
-    notice_ = "Press Ctrl+C again to quit";
-    notice_timer_.Start(FROM_HERE, kDoubleControlC,
-                        base::BindOnce(
-                            [](TerminalUi* self) {
-                              self->notice_.clear();
-                              self->ScheduleDraw();
-                            },
-                            base::Unretained(this)));
+    ShowNotice("Press Ctrl+C again to quit", kDoubleControlC);
   }
+}
+
+void TerminalUi::ShowNotice(const std::string& text, base::TimeDelta duration) {
+  // One timer: starting it again drops the one of the notice that this replaces.
+  notice_ = text;
+  notice_timer_.Start(FROM_HERE, duration,
+                      base::BindOnce(
+                          [](TerminalUi* self) {
+                            self->notice_.clear();
+                            self->ScheduleDraw();
+                          },
+                          base::Unretained(this)));
+  ScheduleDraw();
+}
+
+void TerminalUi::ForgetRefusal() {
+  if (!refusal_notice_.empty() && notice_ == refusal_notice_) {
+    notice_.clear();
+    notice_timer_.Stop();
+  }
+  refused_text_.clear();
+  refusal_notice_.clear();
 }
 
 void TerminalUi::OnEnter(const Key& key) {
   if (key.shift) {
-    box().Handle(key);
+    EditBox(key);
     return;
   }
   if (!answering_) {
-    SubmitMessage(key.alt ? pi::Session::Delivery::kFollowUp : pi::Session::Delivery::kSteer);
+    const pi::Session::Delivery delivery =
+        key.alt ? pi::Session::Delivery::kFollowUp : pi::Session::Delivery::kSteer;
+    if (MenuShowing()) MenuEnter(delivery);
+    else SubmitMessage(delivery);
     return;
   }
   // Nothing typed: this is the approval, if it came alone and plain. Not right after Tab:
@@ -290,6 +351,8 @@ void TerminalUi::SubmitAnswer() {
 }
 
 void TerminalUi::SubmitMessage(pi::Session::Delivery delivery) {
+  // The menu is of the text that is sent, or refused with the text staying: not of a new one.
+  CloseMenu();
   const std::string text = message_.text();
   const std::string trimmed(base::TrimWhitespaceASCII(text, base::TRIM_ALL));
   if (trimmed.empty()) return;
@@ -297,6 +360,19 @@ void TerminalUi::SubmitMessage(pi::Session::Delivery delivery) {
     Quit();
     return;
   }
+  // A name that is no command may be a path or a typing mistake: say so once. A mark of a
+  // paste is no sign of either.
+  if (!message_.has_paste()) {
+    const std::optional<pi::CommandLine> command = pi::ParseCommand(trimmed);
+    if (command && !pi::FindCommand(command->name) && text != refused_text_) {
+      ForgetRefusal();
+      refused_text_ = text;
+      refusal_notice_ = "No command /" + command->name + ". Enter again sends it as a message.";
+      ShowNotice(refusal_notice_, kRefusalNotice);
+      return;
+    }
+  }
+  ForgetRefusal();
   const Waiting waiting = session_->waiting();
   const bool answers = QuestionOpen() && (waiting == Waiting::kMessage ||
                                           (waiting == Waiting::kApproval &&
@@ -311,6 +387,197 @@ void TerminalUi::SubmitMessage(pi::Session::Delivery delivery) {
   if (!session_->busy() || !session_->Send(text, delivery)) return;
   message_.AddHistory(text);
   message_.Clear();
+}
+
+void TerminalUi::EditBox(const Key& key) {
+  using Code = Key::Code;
+  if (answering_) {
+    answer_.Handle(key);
+    return;
+  }
+  const bool edits = key.code == Code::kText || key.code == Code::kBackspace ||
+                     key.code == Code::kDelete ||
+                     (key.code == Code::kControl &&
+                      (key.text == "d" || key.text == "k" || key.text == "u" || key.text == "w"));
+  if (!edits) {
+    // Moving, history, a paste and a new line leave the menu.
+    message_.Handle(key);
+    CloseMenu();
+    return;
+  }
+  const std::string before = message_.text();
+  message_.Handle(key);
+  if (message_.text() != before) UpdateMenu();
+}
+
+// ---------------------------------------------------------------------------------------
+// The menu
+
+TerminalUi::MenuContext TerminalUi::ContextOf(const std::string& text, std::string* filter) {
+  if (text.empty() || text[0] != '/' || text.find('\n') != std::string::npos)
+    return MenuContext::kNone;
+  size_t end = 1;
+  while (end < text.size() && !base::IsAsciiWhitespace(text[end])) ++end;
+  if (end == text.size()) {
+    *filter = text.substr(1);
+    return MenuContext::kName;
+  }
+  const std::string name = text.substr(1, end - 1);
+  const pi::CommandInfo* command = pi::FindCommand(name);
+  if (!command || !command->argument_list) return MenuContext::kNone;
+  *filter = std::string(base::TrimWhitespaceASCII(text.substr(end), base::TRIM_ALL));
+  return name == "resume" ? MenuContext::kResume : MenuContext::kThinking;
+}
+
+std::string TerminalUi::ArgumentPrefix(MenuContext context) {
+  return context == MenuContext::kResume ? "/resume " : "/thinking ";
+}
+
+void TerminalUi::UpdateMenu() {
+  std::string filter;
+  MenuContext context = MenuContext::kNone;
+  if (active_ && !answering_ && message_.cursor_at_end() && !message_.has_paste())
+    context = ContextOf(message_.text(), &filter);
+  // A conversation cannot be chosen while the agent works: none is offered.
+  if (context == MenuContext::kResume && session_->busy()) context = MenuContext::kNone;
+  if (context == MenuContext::kNone) {
+    CloseMenu();
+    return;
+  }
+  if (context != menu_context_) {
+    CloseMenu();
+    menu_context_ = context;
+    if (context == MenuContext::kName) LoadEntries(CommandEntries());
+    else StartListing(context);
+  }
+  if (menu_loaded_) menu_.SetFilter(filter);
+}
+
+void TerminalUi::CloseMenu() {
+  // What was asked for the old context is not wanted any more.
+  ++menu_generation_;
+  menu_.Close();
+  menu_context_ = MenuContext::kNone;
+  menu_loaded_ = false;
+  menu_list_empty_ = false;
+}
+
+bool TerminalUi::MenuShowing() const {
+  return menu_context_ != MenuContext::kNone &&
+         (!menu_loaded_ || menu_list_empty_ || menu_.open());
+}
+
+void TerminalUi::StartListing(MenuContext context) {
+  // Once for each time the context is entered, not for each key in it.
+  const uint64_t generation = menu_generation_;
+  if (context == MenuContext::kResume) {
+    session_->ListOthers(base::BindOnce(&TerminalUi::OnConversations,
+                                        weak_factory_.GetWeakPtr(), generation));
+  } else {
+    session_->ThinkingLevels(
+        base::BindOnce(&TerminalUi::OnLevels, weak_factory_.GetWeakPtr(), generation));
+  }
+}
+
+void TerminalUi::LoadEntries(std::vector<terminal::Menu::Entry> entries) {
+  std::string filter;
+  const MenuContext context = ContextOf(message_.text(), &filter);
+  menu_list_empty_ = entries.empty();
+  menu_loaded_ = true;
+  menu_.Open(std::move(entries), context == menu_context_ ? filter : std::string());
+}
+
+void TerminalUi::OnConversations(uint64_t generation, std::vector<pi::SessionInfo> sessions) {
+  if (!active_ || generation != menu_generation_ || menu_context_ != MenuContext::kResume)
+    return;
+  std::vector<terminal::Menu::Entry> entries;
+  for (const pi::SessionInfo& info : sessions) {
+    base::Time::Exploded time;
+    info.modified.LocalExplode(&time);
+    terminal::Menu::Entry entry;
+    entry.value = OneLine(info.id);
+    entry.label = base::StringPrintf("%02d-%02d %02d:%02d  ", time.month, time.day_of_month,
+                                     time.hour, time.minute) +
+                  OneLine(info.title);
+    entry.also = entry.value;
+    entries.push_back(std::move(entry));
+  }
+  LoadEntries(std::move(entries));
+  ScheduleDraw();
+}
+
+void TerminalUi::OnLevels(uint64_t generation, std::vector<std::string> levels) {
+  if (!active_ || generation != menu_generation_ || menu_context_ != MenuContext::kThinking)
+    return;
+  std::vector<terminal::Menu::Entry> entries;
+  for (const std::string& level : levels) {
+    terminal::Menu::Entry entry;
+    entry.value = OneLine(level);
+    entry.label = entry.value;
+    if (level == session_->thinking()) entry.description = "(now)";
+    entries.push_back(std::move(entry));
+  }
+  LoadEntries(std::move(entries));
+  ScheduleDraw();
+}
+
+void TerminalUi::MenuEnter(pi::Session::Delivery delivery) {
+  if (!menu_loaded_) {
+    // The list has not come: nothing typed yet is nothing to send; a word is sent as it is.
+    std::string filter;
+    ContextOf(message_.text(), &filter);
+    if (filter.empty()) return;
+    SubmitMessage(delivery);
+    return;
+  }
+  if (const terminal::Menu::Entry* entry = menu_.selected()) {
+    if (menu_context_ == MenuContext::kName) {
+      const pi::CommandInfo* command = pi::FindCommand(entry->value);
+      // A command that needs an idle agent is sent as it is while the agent works, so that
+      // the user is told, and the text stays.
+      if (command && command->argument_list && !(command->idle_only && session_->busy())) {
+        message_.SetText("/" + entry->value + " ");
+        UpdateMenu();
+        return;
+      }
+      message_.SetText("/" + entry->value);
+    } else {
+      message_.SetText(ArgumentPrefix(menu_context_) + entry->value);
+    }
+  }
+  SubmitMessage(delivery);
+}
+
+void TerminalUi::MenuTab() {
+  const terminal::Menu::Entry* entry = menu_loaded_ ? menu_.selected() : nullptr;
+  if (!entry) return;
+  if (menu_context_ == MenuContext::kName) {
+    const pi::CommandInfo* command = pi::FindCommand(entry->value);
+    message_.SetText("/" + entry->value + (command && *command->hint ? " " : ""));
+  } else {
+    message_.SetText(ArgumentPrefix(menu_context_) + entry->value);
+  }
+  UpdateMenu();
+}
+
+std::vector<std::string> TerminalUi::MenuRows() const {
+  if (!MenuShowing()) return {};
+  if (!menu_loaded_) {
+    return {style_.Dim(menu_context_ == MenuContext::kResume ? "    Looking for conversations..."
+                                                             : "    Asking the server...")};
+  }
+  if (menu_list_empty_) return {style_.Dim("    No other conversation here.")};
+  // What the window leaves after the box and the status lines.
+  return menu_.Rows(style_, std::max(rows_ - kRowsBesideMenu, 2));
+}
+
+void TerminalUi::SyncStore() {
+  const std::string store = session_->store() ? session_->store()->id() : std::string();
+  if (store == store_seen_) return;
+  // Another conversation: the size of the context is known by the count of messages only.
+  store_seen_ = store;
+  context_known_ = false;
+  RememberUserMessages();
 }
 
 // ---------------------------------------------------------------------------------------
@@ -346,6 +613,8 @@ void TerminalUi::Ask(const std::string& prompt, Answer answer) {
 
 void TerminalUi::OnSessionChanged() {
   if (!active_) return;
+  SyncStore();
+  if (menu_context_ == MenuContext::kResume && session_->busy()) CloseMenu();
   // The question was withdrawn (a stop, the end): its answer would be refused.
   if (QuestionOpen() && session_->waiting() == Waiting::kNothing) {
     pending_answer_.Reset();
@@ -389,6 +658,7 @@ void TerminalUi::OpenQuestionIfQuiet() {
     return;
   }
   answering_ = true;
+  CloseMenu();
   ScheduleDraw();
 }
 
@@ -408,6 +678,7 @@ void TerminalUi::ReclaimQueue() {
   if (queued.empty()) return;
   std::string text = base::JoinString(queued, "\n\n");
   if (!message_.empty()) text += "\n\n" + message_.text();
+  CloseMenu();
   message_.SetText(text);
 }
 
@@ -493,16 +764,20 @@ std::string TerminalUi::StatusLine() {
   const std::string session =
       (store ? " | session " + OneLine(store->id().substr(0, 8)) : " | not saved") + " | ";
   const std::string mode = session_->yolo() ? "yolo" : "confirm";
+  const std::string thinking =
+      session_->thinking() == "default" ? "" : " | thinking " + OneLine(session_->thinking());
   // A long directory loses its start: the mode must stay on the screen.
   std::string directory = OneLine(info_.directory);
-  const int room = std::max(columns_ - static_cast<int>(session.size() + mode.size()), 0);
+  const int room =
+      std::max(columns_ - static_cast<int>(session.size() + mode.size() + thinking.size()), 0);
   if (terminal::ColumnsOf(directory) > room) {
     while (!directory.empty() && terminal::ColumnsOf(directory) > room - 3)
       directory.erase(0, pi::NextCharacterStart(directory, 1));
     directory = "..." + directory;
   }
   return style_.Dim(directory + session) +
-         (session_->yolo() ? style_.Paint(mode, terminal::Color::kRed) : style_.Dim(mode));
+         (session_->yolo() ? style_.Paint(mode, terminal::Color::kRed) : style_.Dim(mode)) +
+         style_.Dim(thinking);
 }
 
 std::string TerminalUi::UsageLine() {
@@ -562,6 +837,7 @@ terminal::LiveScreen::Block TerminalUi::BuildBlock() {
   }
   block.cursor_row = first + rows.cursor_row;
   block.cursor_column = kPromptColumns + rows.cursor_column;
+  for (std::string& row : MenuRows()) block.rows.push_back(std::move(row));
   block.rows.push_back(StatusLine());
   block.rows.push_back(UsageLine());
   return block;

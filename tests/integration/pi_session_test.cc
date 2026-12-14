@@ -213,22 +213,9 @@ struct Fixture {
     store = SessionStore::Create(sessions, cwd);
   }
 
-  /// Answers GET requests with |body| and counts them; chat requests go to the script.
-  void ServeProps(const std::string& body, int status = 200) {
-    model.server.set_handler([this, body, status](const MockServer::Request& request) {
-      if (request.method == "GET") {
-        ++gets;
-        model.server.SendJson(request.connection, status, body);
-        Poke();
-        return;
-      }
-      miniswe::testing::Reply reply = model.script.empty() ? miniswe::testing::Reply{.status = 401}
-                                                            : model.script.front();
-      if (!model.script.empty()) model.script.pop_front();
-      model.Send(request.connection, reply);
-      Poke();
-    });
-  }
+  /// Answers GET requests with |body| and counts them in model.gets; chat requests go to the
+  /// script.
+  void ServeProps(const std::string& body, int status = 200) { model.ServeProps(body, status); }
   /// The body of the |i|th chat request, the others being left out.
   base::DictValue Chat(size_t i) {
     for (const MockServer::Request& request : model.server.requests()) {
@@ -245,7 +232,6 @@ struct Fixture {
   base::ScopedTempDir dir;
   base::FilePath cwd;
   std::string model_name = "mock";
-  int gets = 0;  ///< what ServeProps() answered
   base::FilePath sessions;  ///< the root, for /new; empty: nothing is saved
   std::unique_ptr<SessionStore> store;
   MockModel model;
@@ -1934,13 +1920,13 @@ MINISWE_TEST(Session_ThinkingRefusesWhatTheServerLacks) {
   const std::vector<std::string> known = {"default", "off", "low", "high", "xhigh"};
   EXPECT_EQ(levels.answers[0], known);
   EXPECT_EQ(levels.answers[1], known);
-  EXPECT_EQ(f.gets, 1);
+  EXPECT_EQ(f.model.gets, 1);
   // Once known, the answer is cached, and still not given inside the call.
   f.Get().ThinkingLevels(levels.Callback());
   EXPECT_EQ(levels.answers.size(), size_t{2});
   ASSERT_TRUE(RunUntil([&] { return levels.answers.size() == 3; }));
   EXPECT_EQ(levels.answers[2], known);
-  EXPECT_EQ(f.gets, 1);
+  EXPECT_EQ(f.model.gets, 1);
 
   f.model.script = {Text("a1"), Text("a2")};
   f.answers = {"/thinking medium", "/thinking high", "/thinking nonsense", "next", ""};
@@ -1967,7 +1953,7 @@ MINISWE_TEST(Session_ThinkingRefusesWhatTheServerLacks) {
   EXPECT_TRUE(Has(g.screen, "No level \"foo\". " + all));
   EXPECT_TRUE(Has(g.screen, "No level \"Medium\". " + all));
   EXPECT_TRUE(Has(g.screen, "No level \"none\". " + all));
-  EXPECT_EQ(g.gets, 0);
+  EXPECT_EQ(g.model.gets, 0);
 
   // A server that does not tell, or has nothing but off.
   for (const auto& [status, body, expected] :
@@ -2004,7 +1990,7 @@ MINISWE_TEST(Session_ThinkingIsNotAskedForAtTheStart) {
   f.answers = {"/session", "/thinking low", "two", ""};
   ASSERT_TRUE(f.Run("go"));
   Settle();
-  EXPECT_EQ(f.gets, 0);  // no GET: not at the start, not by any of the commands
+  EXPECT_EQ(f.model.gets, 0);  // no GET: not at the start, not by any of the commands
   EXPECT_EQ(f.model.server.requests().size(), size_t{2});
   ASSERT_TRUE(EffortOf(f.Chat(0)) != nullptr);
   EXPECT_EQ(*EffortOf(f.Chat(0)), std::string("xhigh"));  // from the start on
@@ -2014,7 +2000,7 @@ MINISWE_TEST(Session_ThinkingIsNotAskedForAtTheStart) {
   Fixture g;
   g.model.script = {Text("a1")};
   ASSERT_TRUE(g.Run("go"));
-  EXPECT_EQ(g.gets, 0);
+  EXPECT_EQ(g.model.gets, 0);
   EXPECT_EQ(g.Get().thinking(), std::string("default"));
   EXPECT_TRUE(EffortOf(g.Chat(0)) == nullptr);
   for (const char* level : {"off", "default"}) {
@@ -2034,7 +2020,7 @@ MINISWE_TEST(Session_ThinkingAloneShowsTheLevelAndTheChoices) {
   f.model.script = {Text("a1")};
   f.answers = {"/thinking", ""};
   ASSERT_TRUE(f.Run("go"));
-  EXPECT_EQ(f.gets, 1);
+  EXPECT_EQ(f.model.gets, 1);
   EXPECT_TRUE(Has(f.screen, "Thinking: default (the server decides).\n"));
   const size_t levels = f.screen.find("Levels: default, off, low, high, xhigh.\n");
   ASSERT_TRUE(levels != std::string::npos);

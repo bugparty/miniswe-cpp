@@ -29,6 +29,7 @@
 #include "miniswe/terminal/editor.h"
 #include "miniswe/terminal/key_decoder.h"
 #include "miniswe/terminal/live_screen.h"
+#include "miniswe/terminal/menu.h"
 #include "miniswe/terminal/style.h"
 
 namespace miniswe::cli {
@@ -67,6 +68,9 @@ class TerminalUi {
  private:
   using Answer = agent::UserIO::Answer;
 
+  /// What the menu under the box completes: a command's name, or the argument of one.
+  enum class MenuContext { kNone, kName, kResume, kThinking };
+
   // Input.
   void OnReadable();
   void OnInputClosed();
@@ -79,8 +83,33 @@ class TerminalUi {
   void OnTab();
   void OnControlC();
   void SubmitMessage(pi::Session::Delivery delivery);
+  /// Edits the box with |key|, and keeps the menu in step.
+  void EditBox(const terminal::Key& key);
   void SubmitAnswer();
   terminal::Editor& box() { return answering_ ? answer_ : message_; }
+
+  // The menu of commands. It belongs to the message box and never to a question.
+  /// Opens, updates or closes the menu after the text of the message box changed.
+  void UpdateMenu();
+  void CloseMenu();
+  /// Whether rows of the menu are on the screen: the keys of the menu are then its own.
+  bool MenuShowing() const;
+  /// The text that |text| asks the menu for: its context and what filters it.
+  static MenuContext ContextOf(const std::string& text, std::string* filter);
+  /// The text before the argument that the menu of |context| completes.
+  static std::string ArgumentPrefix(MenuContext context);
+  void StartListing(MenuContext context);
+  void OnConversations(uint64_t generation, std::vector<pi::SessionInfo> sessions);
+  void OnLevels(uint64_t generation, std::vector<std::string> levels);
+  void LoadEntries(std::vector<terminal::Menu::Entry> entries);
+  void MenuEnter(pi::Session::Delivery delivery);
+  void MenuTab();
+  std::vector<std::string> MenuRows() const;
+  /// Shows |text| above the box for a few seconds; a later one replaces it.
+  void ShowNotice(const std::string& text, base::TimeDelta duration);
+  void ForgetRefusal();
+  /// The history changed with the store: what depends on the old one is forgotten.
+  void SyncStore();
 
   // Questions and the session.
   void Ask(const std::string& prompt, Answer answer);
@@ -161,6 +190,15 @@ class TerminalUi {
   base::OneShotTimer notice_timer_;
   base::RepeatingTimer work_timer_;
   std::string notice_;  ///< a short hint under the queue, until |notice_timer_| ends it
+  std::string refused_text_;   ///< the text that a notice about a mistyped command was for
+  std::string refusal_notice_;  ///< that notice, which Enter again ends
+
+  terminal::Menu menu_;
+  MenuContext menu_context_ = MenuContext::kNone;
+  bool menu_loaded_ = false;     ///< the entries are there (always, for a name)
+  bool menu_list_empty_ = false;  ///< the list that came had no entry
+  uint64_t menu_generation_ = 0;  ///< changes with each context: older answers are dropped
+  std::string store_seen_;        ///< the id of the conversation at the last look
   struct sigaction previous_tstp_ = {};
 
   SEQUENCE_CHECKER(sequence_checker_);
