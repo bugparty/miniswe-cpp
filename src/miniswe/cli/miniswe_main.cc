@@ -39,6 +39,7 @@
 #include "miniswe/cli/terminal_ui.h"
 #include "miniswe/cli/view.h"
 #include "miniswe/environment/local/local_environment.h"
+#include "miniswe/pi/commands.h"
 #include "miniswe/pi/session.h"
 #include "miniswe/pi/session_store.h"
 #include "miniswe/pi/tools/truncate.h"
@@ -63,6 +64,10 @@ const char kUsage[] =
     "  --context-window=N      pi: the model's context window in tokens (default 128000;\n"
     "                          or MINISWE_CONTEXT_WINDOW)\n"
     "  --no-compaction         pi: do not summarize old messages when the window fills up\n"
+    "  --thinking=LEVEL        pi: how much the model thinks (or MINISWE_THINKING): default\n"
+    "                          (send nothing; the server decides), off, minimal, low, medium,\n"
+    "                          high, xhigh or max. Which of them a server takes is asked when\n"
+    "                          /thinking is used\n"
     "  --continue              pi: continue the latest session of the working directory\n"
     "  --resume                pi: choose one of its latest sessions (needs a terminal)\n"
     "  --session=ID            pi: continue the session with this id or the start of it, in\n"
@@ -96,13 +101,15 @@ const char kUsage[] =
     "directory runs unasked. There is no human mode. With --plain, a pipe, TERM=dumb or\n"
     "--exit-immediately: after an answer, type the next message (Enter quits);\n"
     "/compact [focus] at the > prompt summarizes older messages; /new starts another\n"
-    "conversation.\n"
+    "conversation; /resume [id] continues another saved one (alone it lists them);\n"
+    "/session shows where this one is saved and how large it is; /thinking [level] shows\n"
+    "or sets how much the model thinks.\n"
     "pi in a terminal (needs 40 x 10): type at any time. Enter sends, and steers the agent\n"
     "while it works; Alt+Enter sends a follow-up; Alt+Up takes queued messages back;\n"
     "Shift+Enter or Ctrl+J: new line; Esc stops the agent; Ctrl+C clears the box, then\n"
     "stops the agent, twice quits; Ctrl+D or /quit quits; Ctrl+Z suspends. At a question\n"
     "Enter approves only when nothing is typed and after a short wait; text rejects.\n"
-    "/compact and /new work only when the agent is idle.\n"
+    "/compact, /new and /resume work only when the agent is idle.\n"
     "Exit: 0 submitted (pi: finished), 3 limit reached, 4 format errors, 5 model error, 130 cancelled,\n"
     "      2 usage, 1 other.\n";
 
@@ -464,6 +471,21 @@ int main(int argc, char** argv) {
   if (pi_harness && (cl.HasSwitch("context-window") || !window.empty()) &&
       (!base::StringToInt64(window, &compaction.context_window) || compaction.context_window <= 0))
     return Usage("--context-window (or MINISWE_CONTEXT_WINDOW) needs a positive integer");
+  // The variable alone means nothing to the other harness; the option is an error there.
+  std::optional<std::string> thinking;
+  if (cl.HasSwitch("thinking") && !pi_harness) return Usage("--thinking needs --harness=pi");
+  const std::string thinking_value = cl.HasSwitch("thinking")
+                                         ? cl.GetSwitchValueASCII("thinking")
+                                         : EnvOr("MINISWE_THINKING", "");
+  if (pi_harness && (cl.HasSwitch("thinking") || !thinking_value.empty())) {
+    if (!pi::IsThinkingLevel(thinking_value)) {
+      std::string names;
+      for (const std::string_view name : pi::ThinkingLevelNames())
+        names += (names.empty() ? "" : ", ") + std::string(name);
+      return Usage("--thinking (or MINISWE_THINKING) needs one of: " + names);
+    }
+    thinking = thinking_value;
+  }
   base::FilePath current;
   if (!base::GetCurrentDirectory(&current)) return Usage("cannot read the current directory");
   auto absolute = [&](const base::FilePath& p) { return p.IsAbsolute() ? p : current.Append(p); };
@@ -591,6 +613,7 @@ int main(int argc, char** argv) {
       pi_options.prompt_for_new_limits = options.prompt_for_new_limits;
       pi_options.sessions = sessions_root;
       pi_options.live_input = use_ui;
+      pi_options.thinking = thinking;
       miniswe::pi::Session session(&client, &environment, std::move(model), std::move(command),
                                    std::move(pi_config), pi_options, context.files, home, io);
       if (store) session.SetStore(std::move(store));

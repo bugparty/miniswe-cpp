@@ -63,6 +63,22 @@ std::string FormatSize(uint64_t bytes) {
   return buffer;
 }
 
+std::string FormatTokens(int64_t count) {
+  char text[32];
+  if (count < 1000) {
+    std::snprintf(text, sizeof(text), "%lld", static_cast<long long>(count));
+  } else if (count < 10000) {
+    std::snprintf(text, sizeof(text), "%.1fk", static_cast<double>(count) / 1000);
+  } else if (count < 1000000) {
+    std::snprintf(text, sizeof(text), "%lldk", static_cast<long long>((count + 500) / 1000));
+  } else if (count < 10000000) {
+    std::snprintf(text, sizeof(text), "%.1fM", static_cast<double>(count) / 1000000);
+  } else {
+    std::snprintf(text, sizeof(text), "%lldM", static_cast<long long>((count + 500000) / 1000000));
+  }
+  return text;
+}
+
 Truncation TruncateHead(std::string_view text, size_t max_lines, size_t max_bytes) {
   Truncation out;
   const std::vector<std::string_view> lines = Lines(text);

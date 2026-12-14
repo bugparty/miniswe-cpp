@@ -16,10 +16,14 @@
 
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
+#include "base/task/sequenced_task_runner.h"
 #include "miniswe/agent/interactive_agent.h"
 #include "miniswe/pi/agent.h"
+#include "miniswe/pi/commands.h"
 #include "miniswe/pi/session_store.h"
 #include "miniswe/pi/system_prompt.h"
 
@@ -36,6 +40,9 @@ struct SessionOptions {
   /// The user can type while the agent works: messages are shown when the agent takes
   /// them, and queued ones are sent instead of asking for the next.
   bool live_input = false;
+  /// A level of /thinking, or "default", from the start; nullopt: default. It is not
+  /// checked against the server.
+  std::optional<std::string> thinking;
 };
 
 /// Lives on one sequence, with the client and the environment, which must outlive it.
@@ -88,17 +95,18 @@ class Session {
 
   /// For the live terminal, where the user types at any time. A line typed while no message
   /// is asked for (also while a question about approval or limits is open: it does not
-  /// answer that). /h, /y and /c act at once; anything else is queued, and while a /compact
-  /// runs both kinds are steering. Returns false, with nothing queued, if the text is empty,
-  /// the conversation is over or a message is asked for (that line is its answer), and for
-  /// /compact and /new, which need an idle agent; for those the user was told.
+  /// answer that). /h, /y, /c, /session and /thinking act at once; anything else is queued,
+  /// and while a /compact runs both kinds are steering. Returns false, with nothing queued,
+  /// if the text is empty, the conversation is over or a message is asked for (that line is
+  /// its answer), and for /compact, /new and /resume, which need an idle agent; for those
+  /// the user was told.
   bool Send(std::string text, Delivery delivery);
   /// What waits in the queue, steering first; empties it.
   std::vector<std::string> TakeQueued();
   /// Stops the run or the compaction and returns to the message prompt. At an approval or
   /// a question about limits that question is withdrawn: an answer that arrives later is
-  /// ignored. Nothing at the message prompt or after the end. Queued messages stay.
-  /// Interrupt() keeps its meaning for the plain mode.
+  /// ignored. Nothing at the message prompt or after the end, nor while a file is being read
+  /// for /resume. Queued messages stay. Interrupt() keeps its meaning for the plain mode.
   void Stop();
 
   /// What the user is being asked; already set when UserIO::ask runs, kNothing again when
@@ -116,6 +124,22 @@ class Session {
   /// for that. Before Run().
   void SetChangeCallback(base::RepeatingClosure changed);
 
+  /// The latest 20 conversations of the working directory without the present one, newest
+  /// first. Empty while one is being opened, and when conversations are not saved. |done|
+  /// runs asynchronously on this sequence, after any list or opening that was asked for
+  /// before. It is dropped, not run, if the session is destroyed first.
+  void ListOthers(base::OnceCallback<void(std::vector<SessionInfo>)> done);
+  /// "default" and the levels to offer for /thinking, as the server tells: it is asked the
+  /// first time, and not before. Callers while it is being asked are all answered. |done|
+  /// runs asynchronously, also when the answer is known; it is dropped if the session is
+  /// destroyed first.
+  void ThinkingLevels(base::OnceCallback<void(std::vector<std::string>)> done);
+  /// "default", or a level as the user names it: off, minimal, low, medium, high, xhigh, max.
+  const std::string& thinking() const { return thinking_; }
+  /// A file is being opened for /resume. busy() is true and Stop() does nothing; Interrupt()
+  /// and Cancel() end the conversation, and the result of the opening is dropped.
+  bool resuming() const { return resuming_; }
+
   const Agent& agent() const { return *agent_; }
   /// What the next request needs, as Agent::ContextTokens(); not free: ask only when the
   /// history changed.
@@ -129,6 +153,37 @@ class Session {
   void OnAnswer(Input then, std::optional<std::string> line);
   /// Handles /h, /y and /c. Returns true if |line| was one of them.
   bool Command(const std::string& line);
+  /// Handles /session and /thinking. Returns false if |command| is neither. With |then_ask|,
+  /// the next message is asked for when it is done: the answer may take a moment.
+  bool Inform(const CommandLine& command, bool then_ask);
+  std::string HelpText() const;
+  /// Where the conversation is saved and how large it is.
+  void ShowSession();
+  void SetThinking(const std::string& level);
+  void ShowThinking(bool then_ask);
+  void OnLevelsShown(bool then_ask, std::vector<std::string> levels);
+  void OnEfforts(std::optional<openai::ReasoningEfforts> efforts);
+  void AnswerLevels(base::OnceCallback<void(std::vector<std::string>)> done);
+  void AnswerList(base::OnceCallback<void(std::vector<SessionInfo>)> done,
+                  std::vector<SessionInfo> sessions);
+  /// /resume: |id| may be empty or the start of one.
+  void Resume(const std::string& id);
+  void OnListed(std::vector<SessionInfo> sessions);
+  /// What the opening of a file for /resume gives: the store, or what to tell the user.
+  struct Opened {
+    std::unique_ptr<SessionStore> store;
+    std::string error;
+  };
+  /// Finds the conversation |id| names below |root|, refuses the |present| one before any
+  /// descriptor of it is opened (closing one would let go of its lock) and one that was held
+  /// in another directory than |cwd|, and opens it. Blocks: for Files().
+  static Opened OpenForResume(base::FilePath root,
+                              std::string id,
+                              base::FilePath present,
+                              base::FilePath cwd);
+  void OnResumed(Opened opened);
+  /// The sequence on which files are read, one at a time and in order.
+  base::SequencedTaskRunner* Files();
   /// Writes an entry of the history to the store; tells the user once if that fails.
   void OnEntry(const base::DictValue& entry);
   /// The size of a resumed conversation, its last question and the answer to it.
@@ -164,6 +219,8 @@ class Session {
   void Finish(RunResult result);
 
   SessionOptions options_;
+  const raw_ptr<openai::ChatCompletionClient> client_;
+  const std::string model_name_;
   const agent::UserIO io_;
   const base::FilePath cwd_;
   const std::string home_;
@@ -185,6 +242,13 @@ class Session {
   bool reply_open_ = false;  ///< text of the current reply was shown
   bool line_open_ = false;   ///< and it did not end with a newline
   std::map<std::string, std::string> call_labels_;  ///< by call id
+  scoped_refptr<base::SequencedTaskRunner> files_;
+  bool resuming_ = false;   ///< a file is being opened
+  bool fetching_ = false;   ///< a list for the > prompt is being got, after which it asks
+  std::string thinking_ = "default";
+  std::optional<std::vector<std::string>> levels_;  ///< what the server takes; once known
+  bool levels_asked_ = false;
+  std::vector<base::OnceCallback<void(std::vector<std::string>)>> level_waiters_;
 
   SEQUENCE_CHECKER(sequence_checker_);
   base::WeakPtrFactory<Session> ask_factory_{this};  ///< answers to pending prompts

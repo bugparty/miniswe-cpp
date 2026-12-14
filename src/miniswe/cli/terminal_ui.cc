@@ -55,23 +55,6 @@ std::string OneLine(const std::string& text) {
   return out;
 }
 
-/// As pi prints token counts: 123, 1.2k, 12k, 1.2M, 12M.
-std::string FormatTokens(int64_t count) {
-  char text[32];
-  if (count < 1000) {
-    std::snprintf(text, sizeof(text), "%lld", static_cast<long long>(count));
-  } else if (count < 10000) {
-    std::snprintf(text, sizeof(text), "%.1fk", static_cast<double>(count) / 1000);
-  } else if (count < 1000000) {
-    std::snprintf(text, sizeof(text), "%lldk", static_cast<long long>((count + 500) / 1000));
-  } else if (count < 10000000) {
-    std::snprintf(text, sizeof(text), "%.1fM", static_cast<double>(count) / 1000000);
-  } else {
-    std::snprintf(text, sizeof(text), "%lldM", static_cast<long long>((count + 500000) / 1000000));
-  }
-  return text;
-}
-
 winsize WindowSize(int fd) {
   winsize size = {};
   if (ioctl(fd, TIOCGWINSZ, &size) != 0 || size.ws_col == 0 || size.ws_row == 0) {
@@ -524,8 +507,8 @@ std::string TerminalUi::StatusLine() {
 
 std::string TerminalUi::UsageLine() {
   const pi::Agent& agent = session_->agent();
-  std::string out = style_.Dim("in " + FormatTokens(agent.prompt_tokens()) + "  out " +
-                               FormatTokens(agent.completion_tokens()) + "  ");
+  std::string out = style_.Dim("in " + pi::FormatTokens(agent.prompt_tokens()) + "  out " +
+                               pi::FormatTokens(agent.completion_tokens()) + "  ");
   if (agent.cost_reported()) {
     char cost[32];
     std::snprintf(cost, sizeof(cost), "$%.3f", agent.cost());
@@ -547,7 +530,7 @@ std::string TerminalUi::UsageLine() {
     out += share > 90 ? style_.Paint(percent, terminal::Color::kRed)
            : share > 70 ? style_.Paint(percent, terminal::Color::kYellow)
                         : style_.Dim(percent);
-    out += style_.Dim(" of " + FormatTokens(window));
+    out += style_.Dim(" of " + pi::FormatTokens(window));
   }
   if (!info_.model.empty()) out += style_.Dim("  " + OneLine(info_.model));
   return out;

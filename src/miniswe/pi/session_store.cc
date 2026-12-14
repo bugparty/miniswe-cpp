@@ -250,9 +250,9 @@ base::expected<Loaded, std::string> Parse(const base::FilePath& path, const std:
   return loaded;
 }
 
-/// The id of the session in |path| and the first line of its first user message, or
-/// nullopt if it is not a session.
-std::optional<SessionInfo> ReadInfo(const base::FilePath& path) {
+}  // namespace
+
+std::optional<SessionInfo> ReadSessionInfo(const base::FilePath& path) {
   std::string text;
   base::ReadFileToStringWithMaxSize(path, &text, kInfoBytes);  // the start is enough
   SessionInfo info;
@@ -286,12 +286,12 @@ std::optional<SessionInfo> ReadInfo(const base::FilePath& path) {
   return info;
 }
 
-}  // namespace
-
 std::vector<SessionInfo> ListSessions(const base::FilePath& root,
                                       const base::FilePath& directory,
-                                      size_t limit) {
+                                      size_t limit,
+                                      const base::FilePath& except) {
   const base::FilePath cwd = Resolved(directory);
+  const base::FilePath real_except = except.empty() ? except : Resolved(except);
   std::vector<std::pair<base::Time, base::FilePath>> files;
   base::FileEnumerator enumerator(root.Append(DirectoryName(cwd)), false,
                                   base::FileEnumerator::FILES,
@@ -302,7 +302,9 @@ std::vector<SessionInfo> ListSessions(const base::FilePath& root,
   std::vector<SessionInfo> sessions;
   for (const auto& [modified, path] : files) {
     if (sessions.size() >= limit) break;
-    std::optional<SessionInfo> info = ReadInfo(path);
+    // Before anything is opened: closing the file would let go of its lock.
+    if (!except.empty() && (path == except || Resolved(path) == real_except)) continue;
+    std::optional<SessionInfo> info = ReadSessionInfo(path);
     if (!info || info->cwd != cwd) continue;
     info->modified = modified;
     sessions.push_back(std::move(*info));

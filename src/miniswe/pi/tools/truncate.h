@@ -27,6 +27,8 @@ size_t NextCharacterStart(std::string_view text, size_t offset);
 size_t CountLines(std::string_view text);
 
 std::string FormatSize(uint64_t bytes);  ///< "12B", "50.0KB", "1.5MB"
+/// As pi prints token counts: 123, 1.2k, 12k, 1.2M, 12M.
+std::string FormatTokens(int64_t count);
 
 struct Truncation {
   enum class By { kNone, kLines, kBytes };

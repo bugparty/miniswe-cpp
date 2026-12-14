@@ -21,6 +21,7 @@
 #include "base/json/json_writer.h"
 #include "base/values.h"
 #include "miniswe/model/openai/chat_completion_result.h"
+#include "miniswe/pi/commands.h"
 #include "miniswe/pi/compaction.h"
 #include "miniswe/pi/session_store.h"
 #include "miniswe/pi/tools/edit_diff.h"
@@ -1318,4 +1319,126 @@ MINISWE_TEST(Store_AFailedWriteIsReportedAndNothingMoreIsWritten) {
   auto reopened = SessionStore::Open(path);
   ASSERT_TRUE(reopened.has_value());
   EXPECT_EQ((*reopened)->TakeHistory().size(), size_t{2});
+}
+
+MINISWE_TEST(Commands_Parse) {
+  const auto parsed = ParseCommand("/compact a b");
+  ASSERT_TRUE(parsed.has_value());
+  EXPECT_EQ(parsed->name, std::string("compact"));
+  EXPECT_EQ(parsed->argument, std::string("a b"));
+
+  // The name need not be a command, and the argument is trimmed.
+  const auto unknown = ParseCommand("  /tmp is full  \n");
+  ASSERT_TRUE(unknown.has_value());
+  EXPECT_EQ(unknown->name, std::string("tmp"));
+  EXPECT_EQ(unknown->argument, std::string("is full"));
+  const auto tab = ParseCommand("/h-x_1\tyes");
+  ASSERT_TRUE(tab.has_value());
+  EXPECT_EQ(tab->name, std::string("h-x_1"));
+  EXPECT_EQ(tab->argument, std::string("yes"));
+  const auto lines = ParseCommand("/compact\nthe parser");
+  ASSERT_TRUE(lines.has_value());
+  EXPECT_EQ(lines->argument, std::string("the parser"));
+  const auto bare = ParseCommand("/session");
+  ASSERT_TRUE(bare.has_value());
+  EXPECT_TRUE(bare->argument.empty());
+
+  // A path, an upper-case word, a bare slash and a double one are messages.
+  for (const char* message : {"/home/me/x.c", "/", "/Compact", "//x", "", "  ", "compact",
+                              "/compact!", "/a.b", "/\xc3\xa9"})
+    EXPECT_FALSE(ParseCommand(message).has_value());
+}
+
+MINISWE_TEST(Commands_TableAndLookup) {
+  std::string names;
+  for (const CommandInfo& command : Commands()) {
+    names += std::string(names.empty() ? "" : ",") + command.name;
+    EXPECT_TRUE(ParseCommand(std::string("/") + command.name).has_value());
+    EXPECT_TRUE(std::string(command.description).size() > 0);
+  }
+  EXPECT_EQ(names, std::string("resume,session,thinking,new,compact,y,c,h,quit"));
+  ASSERT_TRUE(FindCommand("resume") != nullptr);
+  EXPECT_TRUE(FindCommand("resume")->idle_only && FindCommand("resume")->argument_list);
+  EXPECT_TRUE(FindCommand("thinking")->argument_list && !FindCommand("thinking")->idle_only);
+  EXPECT_TRUE(FindCommand("compact")->idle_only && FindCommand("new")->idle_only);
+  EXPECT_TRUE(FindCommand("quit")->live_only && !FindCommand("h")->live_only);
+  EXPECT_FALSE(FindCommand("session")->idle_only);
+  EXPECT_TRUE(FindCommand("compct") == nullptr);
+  EXPECT_TRUE(FindCommand("Resume") == nullptr);
+  EXPECT_TRUE(FindCommand("") == nullptr);
+  // pi's levels, and the one that sends nothing.
+  std::string levels;
+  for (const std::string_view level : ThinkingLevelNames())
+    levels += (levels.empty() ? "" : ",") + std::string(level);
+  EXPECT_EQ(levels, std::string("default,off,minimal,low,medium,high,xhigh,max"));
+  EXPECT_TRUE(IsThinkingLevel("xhigh") && IsThinkingLevel("default"));
+  EXPECT_FALSE(IsThinkingLevel("none") || IsThinkingLevel("High") || IsThinkingLevel(""));
+}
+
+MINISWE_TEST(Store_ListLeavesOneOut) {
+  Dirs d;
+  std::vector<std::string> ids;
+  std::vector<base::FilePath> paths;
+  for (int i = 0; i < 3; ++i) {
+    auto store = SessionStore::Create(d.root, d.cwd);
+    store->Append(User("question " + std::to_string(i)));
+    ids.push_back(store->id());
+    paths.push_back(PathOf(d, *store));
+  }
+  // Newest first.
+  for (int i = 0; i < 3; ++i)
+    ASSERT_TRUE(base::TouchFile(paths[i], base::Time::Now(), base::Time::Now() - base::Hours(3 - i)));
+  const auto all = ListSessions(d.root, d.cwd, 20);
+  ASSERT_TRUE(all.size() == 3);
+  EXPECT_EQ(all[0].id, ids[2]);
+
+  const auto without = ListSessions(d.root, d.cwd, 20, paths[1]);
+  ASSERT_TRUE(without.size() == 2);
+  EXPECT_EQ(without[0].id, ids[2]);
+  EXPECT_EQ(without[1].id, ids[0]);
+  // The one that is left out does not count against the limit.
+  const auto limited = ListSessions(d.root, d.cwd, 2, paths[2]);
+  ASSERT_TRUE(limited.size() == 2);
+  EXPECT_EQ(limited[0].id, ids[1]);
+  EXPECT_EQ(limited[1].id, ids[0]);
+  // A path that is no session, or that is written another way, changes nothing or leaves
+  // the same one out.
+  EXPECT_EQ(ListSessions(d.root, d.cwd, 20, d.root.Append("nothing.jsonl")).size(), size_t{3});
+  const base::FilePath alias = d.dir.GetPath().Append("alias");
+  ASSERT_TRUE(base::CreateSymbolicLink(paths[1].DirName(), alias));
+  EXPECT_EQ(ListSessions(d.root, d.cwd, 20, alias.Append(paths[1].BaseName())).size(),
+            size_t{2});
+  // The default leaves nothing out.
+  EXPECT_EQ(ListSessions(d.root, d.cwd, 20, base::FilePath()).size(), size_t{3});
+}
+
+MINISWE_TEST(Store_ListingTheOpenOneKeepsItsLock) {
+  Dirs d;
+  auto held = SessionStore::Create(d.root, d.cwd);
+  held->Append(User("open"));
+  const base::FilePath file = PathOf(d, *held);
+  EXPECT_EQ(held->path(), file);
+  auto other = SessionStore::Create(d.root, d.cwd);
+  other->Append(User("other"));
+  other.reset();
+  const std::string path = file.value();
+  const auto can_lock = [&] {
+    const pid_t child = fork();
+    if (child == 0) {
+      const int fd = open(path.c_str(), O_RDWR);
+      struct flock lock = {};
+      lock.l_type = F_WRLCK;
+      lock.l_whence = SEEK_SET;
+      _exit(fd >= 0 && fcntl(fd, F_SETLK, &lock) == 0 ? 0 : 3);
+    }
+    int status = 0;
+    waitpid(child, &status, 0);
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+  };
+  EXPECT_FALSE(can_lock());
+  EXPECT_EQ(ListSessions(d.root, d.cwd, 20, held->path()).size(), size_t{1});
+  EXPECT_FALSE(can_lock());  // not opened, so not closed
+  // Without the exception the list reads the file and the lock of this process is gone.
+  EXPECT_EQ(ListSessions(d.root, d.cwd, 20).size(), size_t{2});
+  EXPECT_TRUE(can_lock());
 }

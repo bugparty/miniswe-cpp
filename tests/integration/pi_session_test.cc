@@ -5,6 +5,9 @@
 /// The conversation of the pi port end to end: a scripted model and a scripted user, the
 /// real tools on real files. Only the scripted commands run.
 
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -13,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -25,6 +29,7 @@
 #include "base/strings/string_split.h"
 #include "base/task/single_thread_task_runner.h"
 #include "miniswe/environment/local/local_environment.h"
+#include "miniswe/pi/commands.h"
 #include "miniswe/pi/session.h"
 #include "miniswe/pi/session_store.h"
 #include "tests/integration/mock_model.h"
@@ -44,6 +49,7 @@ using namespace miniswe;
 using namespace miniswe::pi;
 using miniswe::testing::Calls;
 using miniswe::testing::MockModel;
+using miniswe::testing::MockServer;
 using miniswe::testing::Poke;
 using miniswe::testing::RunUntil;
 using miniswe::testing::Settle;
@@ -83,6 +89,7 @@ struct Fixture {
     io.ask = base::BindRepeating(
         [](Fixture* f, const std::string& prompt, agent::UserIO::Answer answer) {
           f->prompts.push_back(prompt);
+          f->screen_at_ask.push_back(f->screen.size());
           f->asked_as.push_back(WaitingName(f->session->waiting()));
           Poke();
           if (f->hold) {
@@ -104,7 +111,7 @@ struct Fixture {
         },
         &screen);
     openai::ChatCompletionRequest request;
-    request.model = "mock";
+    request.model = model_name;
     options.sessions = sessions;
     session = std::make_unique<Session>(client.get(), env.get(), std::move(request), command,
                                         config, options, std::vector<ContextFile>(),
@@ -206,8 +213,39 @@ struct Fixture {
     store = SessionStore::Create(sessions, cwd);
   }
 
+  /// Answers GET requests with |body| and counts them; chat requests go to the script.
+  void ServeProps(const std::string& body, int status = 200) {
+    model.server.set_handler([this, body, status](const MockServer::Request& request) {
+      if (request.method == "GET") {
+        ++gets;
+        model.server.SendJson(request.connection, status, body);
+        Poke();
+        return;
+      }
+      miniswe::testing::Reply reply = model.script.empty() ? miniswe::testing::Reply{.status = 401}
+                                                            : model.script.front();
+      if (!model.script.empty()) model.script.pop_front();
+      model.Send(request.connection, reply);
+      Poke();
+    });
+  }
+  /// The body of the |i|th chat request, the others being left out.
+  base::DictValue Chat(size_t i) {
+    for (const MockServer::Request& request : model.server.requests()) {
+      if (request.method != "POST") continue;
+      if (i-- == 0) return *base::JSONReader::ReadDict(request.body, base::JSON_PARSE_RFC);
+    }
+    return base::DictValue();
+  }
+  size_t ChatRequests() {
+    return static_cast<size_t>(std::ranges::count(model.server.requests(), "POST",
+                                                  &MockServer::Request::method));
+  }
+
   base::ScopedTempDir dir;
   base::FilePath cwd;
+  std::string model_name = "mock";
+  int gets = 0;  ///< what ServeProps() answered
   base::FilePath sessions;  ///< the root, for /new; empty: nothing is saved
   std::unique_ptr<SessionStore> store;
   MockModel model;
@@ -218,6 +256,7 @@ struct Fixture {
   SessionOptions options;
   std::deque<std::string> answers;  ///< end of input when exhausted
   std::vector<std::string> prompts;
+  std::vector<size_t> screen_at_ask;  ///< what was on the screen as each question was asked
   std::vector<std::string> asked_as;  ///< waiting() while each question was asked
   std::string screen;
   bool hold = false;
@@ -1283,4 +1322,792 @@ MINISWE_TEST(Session_TheChangeCallbackSeesConsistentStateAtEveryStep) {
   std::move(f.held).Run(std::nullopt);
   ASSERT_TRUE(f.Finish());
   EXPECT_TRUE(Has(f.Changes(), "w=nothing busy=0"));
+}
+
+// ---- /resume, /session and /thinking ----
+
+namespace {
+
+/// What llama-server tells of a model that takes three levels.
+constexpr char kProps[] =
+    R"({"chat_template_caps":{"reasoning_effort_levels":["low","high","xhigh"]}})";
+
+/// A saved conversation of |cwd| below |root|: a question and its answer. Returns its id.
+std::string SaveOther(const base::FilePath& root,
+                      const base::FilePath& cwd,
+                      const std::string& question) {
+  auto store = SessionStore::Create(root, cwd);
+  store->Append(base::DictValue().Set("role", "user").Set("content", question));
+  store->Append(
+      base::DictValue().Set("role", "assistant").Set("content", "answer to " + question));
+  return store->id();
+}
+
+base::FilePath FileOf(const base::FilePath& root, const std::string& id) {
+  const auto path = FindSession(root, id);
+  CHECK(path.has_value());
+  return *path;
+}
+
+/// Whether another process can lock |path|; a lock of this process proves nothing, as it
+/// is lost when any descriptor of the file is closed. The child makes only calls that are
+/// safe after fork() in a program with threads.
+bool CanLock(const base::FilePath& path) {
+  const std::string file = path.value();
+  const pid_t child = fork();
+  if (child == 0) {
+    const int fd = open(file.c_str(), O_RDWR);
+    struct flock lock = {};
+    lock.l_type = F_WRLCK;
+    lock.l_whence = SEEK_SET;
+    _exit(fd >= 0 && fcntl(fd, F_SETLK, &lock) == 0 ? 0 : 3);
+  }
+  int status = 0;
+  waitpid(child, &status, 0);
+  return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+/// Another process that holds the lock on a file for as long as this lives.
+class LockHolder {
+ public:
+  explicit LockHolder(const base::FilePath& path) {
+    const std::string file = path.value();
+    int ready[2];
+    CHECK(pipe(ready) == 0);
+    pid_ = fork();
+    if (pid_ == 0) {
+      const int fd = open(file.c_str(), O_RDWR);
+      struct flock lock = {};
+      lock.l_type = F_WRLCK;
+      lock.l_whence = SEEK_SET;
+      const char result = fd >= 0 && fcntl(fd, F_SETLK, &lock) == 0 ? 'y' : 'n';
+      const ssize_t ignored = write(ready[1], &result, 1);
+      (void)ignored;
+      pause();
+      _exit(0);
+    }
+    char result = 0;
+    holding_ = read(ready[0], &result, 1) == 1 && result == 'y';
+    close(ready[0]);
+    close(ready[1]);
+  }
+  ~LockHolder() {
+    kill(pid_, SIGKILL);
+    waitpid(pid_, nullptr, 0);
+  }
+  bool holding() const { return holding_; }
+
+ private:
+  pid_t pid_ = -1;
+  bool holding_ = false;
+};
+
+/// With Fixture::hold: waits for the question that is open.
+bool WaitAsk(Fixture& f) {
+  return RunUntil([&] { return !f.held.is_null(); });
+}
+/// ...and answers it.
+bool Say(Fixture& f, std::optional<std::string> line) {
+  if (!WaitAsk(f)) return false;
+  std::move(f.held).Run(std::move(line));
+  return true;
+}
+
+/// What ListOthers() answered, and the screen at that time.
+struct Listed {
+  bool done = false;
+  std::vector<SessionInfo> sessions;
+  std::string screen;
+  base::OnceCallback<void(std::vector<SessionInfo>)> Callback(const Fixture* f) {
+    return base::BindOnce(
+        [](Listed* self, const Fixture* f, std::vector<SessionInfo> found) {
+          self->done = true;
+          self->sessions = std::move(found);
+          self->screen = f->screen;
+          Poke();
+        },
+        base::Unretained(this), f);
+  }
+  /// The first 8 characters of each id, as one text.
+  std::string Ids() const {
+    std::string out;
+    for (const SessionInfo& info : sessions) out += info.id.substr(0, 8) + " ";
+    return out;
+  }
+};
+
+/// What ThinkingLevels() answered, in order.
+struct Levels {
+  std::vector<std::vector<std::string>> answers;
+  base::OnceCallback<void(std::vector<std::string>)> Callback() {
+    return base::BindOnce(
+        [](Levels* self, std::vector<std::string> levels) {
+          self->answers.push_back(std::move(levels));
+          Poke();
+        },
+        base::Unretained(this));
+  }
+};
+
+std::string Since(const Fixture& f, size_t mark) { return f.screen.substr(mark); }
+
+const std::string* EffortOf(const base::DictValue& body) {
+  return body.FindString("reasoning_effort");
+}
+
+}  // namespace
+
+MINISWE_TEST(Session_ResumeSwitchesAndGoesOn) {
+  Fixture f;
+  f.Save();
+  f.options.follow_up = true;
+  f.hold = true;
+  f.model.script = {Text("a1"), Text("a2"), Text("a3"), Text("a4")};
+  const std::string first = f.store->id();
+  f.Start("one");
+  ASSERT_TRUE(Say(f, "/new"));
+  ASSERT_TRUE(Say(f, "two"));
+  const std::string second = f.Get().store()->id();
+  EXPECT_FALSE(second == first);
+
+  // Back to the first, by the start of its id.
+  ASSERT_TRUE(Say(f, "/resume " + first.substr(0, 8)));
+  EXPECT_TRUE(f.Get().resuming());
+  EXPECT_TRUE(f.Get().busy());
+  ASSERT_TRUE(WaitAsk(f));
+  EXPECT_FALSE(f.Get().resuming());
+  EXPECT_EQ(f.Get().store()->id(), first);
+  EXPECT_TRUE(Has(f.screen, "Resumed " + first.substr(0, 8) + " (2 messages) in " +
+                                f.cwd.value() + "\n"));
+  EXPECT_TRUE(Has(f.screen, "You: one\n"));
+  EXPECT_TRUE(Has(f.screen, "a1"));
+  ASSERT_TRUE(Say(f, "three"));
+  ASSERT_TRUE(WaitAsk(f));
+  EXPECT_EQ(f.Sent(2), (Lines{"user:one", "assistant:a1", "user:three"}));
+
+  // And forward again, by the whole id.
+  ASSERT_TRUE(Say(f, "/resume " + second));
+  ASSERT_TRUE(WaitAsk(f));
+  EXPECT_EQ(f.Get().store()->id(), second);
+  ASSERT_TRUE(Say(f, "four"));
+  ASSERT_TRUE(WaitAsk(f));
+  EXPECT_EQ(f.Sent(3), (Lines{"user:two", "assistant:a2", "user:four"}));
+  ASSERT_TRUE(Say(f, std::nullopt));
+  ASSERT_TRUE(f.Finish());
+  f.session.reset();
+  EXPECT_EQ(Said(FileOf(f.sessions, first)),
+            (Lines{"user:one", "assistant:a1", "user:three", "assistant:a3"}));
+  EXPECT_EQ(Said(FileOf(f.sessions, second)),
+            (Lines{"user:two", "assistant:a2", "user:four", "assistant:a4"}));
+}
+
+MINISWE_TEST(Session_ResumeFailures) {
+  Fixture f;
+  f.Save();
+  f.options.follow_up = true;
+  f.hold = true;
+  f.model.script = {Text("a1"), Text("a2")};
+  const std::string present = f.store->id();
+  const base::FilePath elsewhere = f.dir.GetPath().Append("elsewhere");
+  ASSERT_TRUE(base::CreateDirectory(elsewhere));
+  const std::string damaged = SaveOther(f.sessions, f.cwd, "damaged");
+  const std::string locked = SaveOther(f.sessions, f.cwd, "locked");
+  const std::string foreign = SaveOther(f.sessions, elsewhere, "foreign");
+  {
+    const base::FilePath path = FileOf(f.sessions, damaged);
+    std::string text;
+    ASSERT_TRUE(base::ReadFileToString(path, &text));
+    const size_t header = text.find('\n') + 1;
+    ASSERT_TRUE(base::WriteFile(path, text.substr(0, header) + "not json\n" + text.substr(header)));
+  }
+  LockHolder holder(FileOf(f.sessions, locked));
+  ASSERT_TRUE(holder.holding());
+
+  f.Start("one");
+  ASSERT_TRUE(WaitAsk(f));
+  const base::FilePath file = f.Get().store()->path();
+  ASSERT_TRUE(base::PathExists(file));
+  EXPECT_FALSE(CanLock(file));
+  struct Case {
+    std::string id;
+    std::string told;
+  };
+  for (const Case& c : std::vector<Case>{{damaged, "line 2: not valid JSON"},
+                                         {locked, "cannot be locked"},
+                                         {present, "present conversation"},
+                                         {foreign, "--session=" + foreign},
+                                         {"nosuchid", "nosuchid"}}) {
+    const size_t before = f.screen.size();
+    ASSERT_TRUE(Say(f, "/resume " + c.id));
+    ASSERT_TRUE(WaitAsk(f));
+    EXPECT_TRUE(Has(Since(f, before), c.told));
+    EXPECT_FALSE(Has(Since(f, before), "Resumed"));
+    EXPECT_FALSE(f.Get().resuming());
+    EXPECT_EQ(f.Get().store()->id(), present);
+    // Still held by this process: the file was not opened and closed to refuse it.
+    EXPECT_FALSE(CanLock(file));
+  }
+
+  // The conversation goes on as if nothing had been asked.
+  ASSERT_TRUE(Say(f, "go on"));
+  ASSERT_TRUE(WaitAsk(f));
+  EXPECT_EQ(f.Sent(1), (Lines{"user:one", "assistant:a1", "user:go on"}));
+  EXPECT_EQ(f.model.server.requests().size(), size_t{2});
+  EXPECT_FALSE(CanLock(file));
+  ASSERT_TRUE(Say(f, std::nullopt));
+  ASSERT_TRUE(f.Finish());
+  f.session.reset();
+  EXPECT_EQ(Said(file), (Lines{"user:one", "assistant:a1", "user:go on", "assistant:a2"}));
+  // Nothing of the others was written.
+  EXPECT_EQ(Said(FileOf(f.sessions, foreign)), (Lines{"user:foreign", "assistant:answer to foreign"}));
+  EXPECT_EQ(Said(FileOf(f.sessions, locked)), (Lines{"user:locked", "assistant:answer to locked"}));
+
+  // Nothing is saved: there is nothing to look in.
+  Fixture g;
+  g.options.follow_up = true;
+  g.hold = true;
+  g.model.script = {Text("a1"), Text("a2")};
+  g.Start("one");
+  ASSERT_TRUE(Say(g, "/resume abc"));
+  ASSERT_TRUE(WaitAsk(g));
+  EXPECT_TRUE(Has(g.screen, "not saved"));
+  ASSERT_TRUE(Say(g, "two"));
+  ASSERT_TRUE(WaitAsk(g));
+  EXPECT_EQ(g.Sent(1), (Lines{"user:one", "assistant:a1", "user:two"}));
+  EXPECT_FALSE(g.Get().resuming());
+  ASSERT_TRUE(Say(g, std::nullopt));
+  ASSERT_TRUE(g.Finish());
+}
+
+MINISWE_TEST(Session_ListingKeepsTheLock) {
+  Fixture f;
+  f.Save();
+  f.options.follow_up = true;
+  f.hold = true;
+  f.model.script = {Text("a1"), Text("a2")};
+  const std::string older = SaveOther(f.sessions, f.cwd, "older");
+  const std::string newer = SaveOther(f.sessions, f.cwd, "newer");
+  const base::FilePath older_file = FileOf(f.sessions, older);
+  ASSERT_TRUE(base::TouchFile(older_file, base::Time::Now(), base::Time::Now() - base::Hours(2)));
+  f.Start("one");
+  ASSERT_TRUE(WaitAsk(f));
+  const base::FilePath file = f.Get().store()->path();
+  ASSERT_TRUE(base::PathExists(file));
+  const std::string present = f.Get().store()->id();
+  ASSERT_TRUE(!CanLock(file));
+
+  Listed listed;
+  f.Get().ListOthers(listed.Callback(&f));
+  EXPECT_FALSE(listed.done);  // not inside the call
+  ASSERT_TRUE(RunUntil([&] { return listed.done; }));
+  EXPECT_EQ(listed.Ids(), newer.substr(0, 8) + " " + older.substr(0, 8) + " ");
+  EXPECT_FALSE(Has(listed.Ids(), present.substr(0, 8)));
+  // The list read the others and closed them; it did not touch this one.
+  EXPECT_FALSE(CanLock(file));
+  EXPECT_TRUE(CanLock(FileOf(f.sessions, newer)));
+
+  // A list that was asked for before an opening is answered before it is done, and one that
+  // is asked for during it, empty, whatever there is.
+  Listed before;
+  f.Get().ListOthers(before.Callback(&f));
+  ASSERT_TRUE(Say(f, "/resume " + older));
+  ASSERT_TRUE(f.Get().resuming());
+  Listed during;
+  f.Get().ListOthers(during.Callback(&f));
+  EXPECT_FALSE(during.done);
+  ASSERT_TRUE(RunUntil([&] { return before.done && during.done; }));
+  EXPECT_EQ(before.sessions.size(), size_t{2});
+  EXPECT_FALSE(Has(before.screen, "Resumed"));
+  EXPECT_TRUE(during.sessions.empty());
+  ASSERT_TRUE(WaitAsk(f));
+  EXPECT_EQ(f.Get().store()->id(), older);
+  // The conversation that is open now holds its lock, and the one left behind let go of its.
+  EXPECT_FALSE(CanLock(older_file));
+  EXPECT_TRUE(CanLock(file));
+
+  Listed after;
+  f.Get().ListOthers(after.Callback(&f));
+  ASSERT_TRUE(RunUntil([&] { return after.done; }));
+  EXPECT_EQ(after.sessions.size(), size_t{2});
+  EXPECT_TRUE(Has(after.Ids(), newer.substr(0, 8)) && Has(after.Ids(), present.substr(0, 8)));
+  EXPECT_FALSE(Has(after.Ids(), older.substr(0, 8)));
+  EXPECT_FALSE(CanLock(older_file));
+  ASSERT_TRUE(Say(f, std::nullopt));
+  ASSERT_TRUE(f.Finish());
+}
+
+MINISWE_TEST(Session_ListOthersIsLimitedAndWithoutARootEmpty) {
+  Fixture f;
+  f.Save();
+  for (int i = 0; i < 25; ++i) {
+    const std::string id = SaveOther(f.sessions, f.cwd, "q" + std::to_string(i));
+    ASSERT_TRUE(base::TouchFile(FileOf(f.sessions, id), base::Time::Now(),
+                                base::Time::Now() - base::Minutes(i)));
+  }
+  SaveOther(f.sessions, f.dir.GetPath(), "elsewhere");
+  Listed listed;
+  f.Get().ListOthers(listed.Callback(&f));
+  ASSERT_TRUE(RunUntil([&] { return listed.done; }));
+  EXPECT_EQ(listed.sessions.size(), size_t{20});
+  EXPECT_EQ(listed.sessions[0].title, std::string("q0"));
+
+  Fixture g;
+  Listed none;
+  g.Get().ListOthers(none.Callback(&g));
+  EXPECT_FALSE(none.done);
+  ASSERT_TRUE(RunUntil([&] { return none.done; }));
+  EXPECT_TRUE(none.sessions.empty());
+}
+
+MINISWE_TEST(Session_AnswersSurviveTheSession) {
+  Fixture f;
+  f.Save();
+  SaveOther(f.sessions, f.cwd, "other");
+  f.ServeProps(kProps);
+  Listed listed;
+  Levels levels;
+  f.Get().ListOthers(listed.Callback(&f));
+  f.Get().ThinkingLevels(levels.Callback());
+  f.session.reset();
+  Settle();
+  EXPECT_FALSE(listed.done);
+  EXPECT_TRUE(levels.answers.empty());
+}
+
+MINISWE_TEST(Session_StopWhileResuming) {
+  Fixture f;
+  Live(f);
+  f.Save();
+  f.hold = true;
+  const std::string other = SaveOther(f.sessions, f.cwd, "other");
+  f.model.script = {Text("a1"), Text("a2"), Text("a3")};
+  // The run after the opening ends, and what is sent just then goes out by itself: unless
+  // the Stop() left a mark that the next run was stopped.
+  f.After(f.RunEnded(2), [&] { f.Get().Send("later", Session::Delivery::kFollowUp); });
+  f.Start("one");
+  ASSERT_TRUE(Say(f, "/resume " + other));
+  ASSERT_TRUE(f.Get().resuming());
+  f.Get().Stop();  // the file is being read: nothing to stop
+  EXPECT_TRUE(f.Get().resuming());
+  ASSERT_TRUE(WaitAsk(f));
+  EXPECT_FALSE(f.Get().resuming());
+  EXPECT_TRUE(Has(f.screen, "Resumed " + other.substr(0, 8)));
+  ASSERT_TRUE(Say(f, "go"));
+  ASSERT_TRUE(WaitAsk(f));
+  EXPECT_EQ(f.model.server.requests().size(), size_t{3});
+  EXPECT_EQ(f.Sent(2), (Lines{"user:other", "assistant:answer to other", "user:go",
+                              "assistant:a2", "user:later"}));
+  ASSERT_TRUE(Say(f, std::nullopt));
+  ASSERT_TRUE(f.Finish());
+}
+
+MINISWE_TEST(Session_CancelWhileResumingEndsOnceAndDropsTheLateResult) {
+  for (const char* how : {"interrupt", "cancel", "destroy"}) {
+    Fixture f;
+    f.Save();
+    f.options.follow_up = true;
+    f.hold = true;
+    const std::string other = SaveOther(f.sessions, f.cwd, "other");
+    const base::FilePath other_file = FileOf(f.sessions, other);
+    f.model.script = {Text("a1")};
+    f.Start("one");
+    ASSERT_TRUE(Say(f, "/resume " + other));
+    ASSERT_TRUE(f.Get().resuming());
+    const std::string present = f.Get().store()->id();
+    const size_t prompts = f.prompts.size();
+    if (std::string(how) == "interrupt") f.Get().Interrupt();
+    else if (std::string(how) == "cancel") f.Get().Cancel();
+    else f.session.reset();
+    ASSERT_TRUE(f.Finish());
+    EXPECT_TRUE(f.result->status == RunResult::Status::kAborted);
+    Settle();
+    EXPECT_EQ(f.done_calls, 1);
+    EXPECT_EQ(f.prompts.size(), prompts);  // no new question
+    EXPECT_FALSE(Has(f.screen, "Resumed"));
+    // The result of the opening was dropped and its file let go.
+    EXPECT_TRUE(CanLock(other_file));
+    if (f.session) {
+      EXPECT_EQ(f.Get().store()->id(), present);
+      EXPECT_FALSE(f.Get().resuming());
+    }
+  }
+}
+
+MINISWE_TEST(Session_MessagesWhileResumingComeBack) {
+  Fixture f;
+  Live(f);
+  f.Save();
+  f.hold = true;
+  const std::string other = SaveOther(f.sessions, f.cwd, "other");
+  f.model.script = {Text("a1"), Text("unexpected")};
+  f.Start("one");
+  ASSERT_TRUE(Say(f, "/resume " + other));
+  ASSERT_TRUE(f.Get().resuming());
+  EXPECT_TRUE(f.Get().Send("typed meanwhile", Session::Delivery::kSteer));
+  EXPECT_TRUE(f.Get().Send("and this", Session::Delivery::kFollowUp));
+  ASSERT_TRUE(WaitAsk(f));
+  EXPECT_EQ(f.Get().store()->id(), other);
+  EXPECT_FALSE(f.Get().agent().running());
+  // They were not sent by themselves; the user gets them back, in order.
+  Settle();
+  EXPECT_EQ(f.model.server.requests().size(), size_t{1});
+  EXPECT_EQ(f.Get().TakeQueued(), (Lines{"typed meanwhile", "and this"}));
+
+  // The same when the opening fails.
+  ASSERT_TRUE(Say(f, "/resume nosuchid"));
+  EXPECT_TRUE(f.Get().Send("one more", Session::Delivery::kSteer));
+  ASSERT_TRUE(WaitAsk(f));
+  EXPECT_EQ(f.Get().store()->id(), other);
+  Settle();
+  EXPECT_EQ(f.model.server.requests().size(), size_t{1});
+  EXPECT_EQ(f.Get().TakeQueued(), (Lines{"one more"}));
+  ASSERT_TRUE(Say(f, std::nullopt));
+  ASSERT_TRUE(f.Finish());
+}
+
+MINISWE_TEST(Session_PlainResumeLists) {
+  Fixture f;
+  f.Save();
+  f.options.follow_up = true;
+  const std::string older = SaveOther(f.sessions, f.cwd, "the older question");
+  const std::string newer = SaveOther(f.sessions, f.cwd, "clear\x1b[2J it\nsecond line");
+  ASSERT_TRUE(base::TouchFile(FileOf(f.sessions, older), base::Time::Now(),
+                              base::Time::Now() - base::Hours(2)));
+  const std::string present = f.store->id();
+  f.model.script = {Text("a1"), Text("a2")};
+  f.answers = {"/resume", "/resume " + older.substr(0, 8), "next", ""};
+  ASSERT_TRUE(f.Run("one"));
+  // Newest first, each with its id and the first line, cleaned; not the present one.
+  const size_t at_newer = f.screen.find(newer.substr(0, 8));
+  const size_t at_older = f.screen.find(older.substr(0, 8));
+  ASSERT_TRUE(at_newer != std::string::npos && at_older != std::string::npos);
+  EXPECT_TRUE(at_newer < at_older);
+  EXPECT_TRUE(Has(f.screen, "clear\\u001b[2J it\n"));
+  EXPECT_FALSE(Has(f.screen, "second line"));
+  EXPECT_FALSE(Has(f.screen, "\x1b"));
+  EXPECT_TRUE(Has(f.screen, "the older question"));
+  EXPECT_FALSE(Has(f.screen, present.substr(0, 8)));
+  EXPECT_TRUE(Has(f.screen, "/resume ID"));
+  // The prompt came after the list, not before it.
+  ASSERT_TRUE(f.screen_at_ask.size() >= 2);
+  EXPECT_TRUE(f.screen_at_ask[1] > at_older);
+  // And one is continued by the start of its id.
+  EXPECT_EQ(f.Get().store()->id(), older);
+  EXPECT_EQ(f.Sent(1), (Lines{"user:the older question", "assistant:answer to the older question",
+                              "user:next"}));
+  EXPECT_TRUE(Has(f.screen, "Resumed " + older.substr(0, 8)));
+
+  // Nothing else here.
+  Fixture g;
+  g.Save();
+  g.options.follow_up = true;
+  g.model.script = {Text("a1")};
+  g.answers = {"/resume", ""};
+  ASSERT_TRUE(g.Run("one"));
+  EXPECT_TRUE(Has(g.screen, "No other conversation"));
+}
+
+MINISWE_TEST(Session_InfoBeforeAnythingIsSaid) {
+  Fixture f;
+  f.Save();
+  f.options.follow_up = true;
+  f.answers = {"/session", ""};
+  ASSERT_TRUE(f.Run(""));  // the prompt comes first
+  const std::string id = f.Get().store()->id();
+  EXPECT_TRUE(Has(f.screen, "Session " + id + "\nFile: not saved yet\nMessages: 0 (0 of yours"));
+  EXPECT_TRUE(f.model.server.requests().empty());
+}
+
+MINISWE_TEST(Session_InfoNamesTheFileAndTheTotals) {
+  Fixture f;
+  f.Save();
+  f.options.follow_up = true;
+  f.options.yolo = true;
+  f.model_name = "mo\x1b[2Jdel";
+  miniswe::testing::Reply call = Calls({Bash("true")});
+  call.prompt_tokens = 1000;
+  call.completion_tokens = 100;
+  call.cost = 0.01;
+  miniswe::testing::Reply done = Text("done");
+  done.prompt_tokens = 500;
+  done.completion_tokens = 150;
+  done.cost = 0.021;
+  f.model.script = {call, done};
+  f.answers = {"/thinking low", "/session", ""};
+  ASSERT_TRUE(f.Run("go"));
+  const std::string id = f.Get().store()->id();
+  const std::string file = f.Get().store()->path().value();
+  EXPECT_TRUE(Has(f.screen, "Session " + id + "\nFile: " + file + "\n"));
+  EXPECT_TRUE(Has(f.screen, "Messages: 4 (1 of yours, 2 replies, 1 tool results)\n"));
+  EXPECT_TRUE(Has(f.screen, "Context: "));
+  EXPECT_TRUE(Has(f.screen, "% of 128k\n"));
+  EXPECT_TRUE(Has(f.screen,
+                  "Since the program started: 2 requests, in 1.5k, out 250, $0.031\n"));
+  EXPECT_TRUE(Has(f.screen, "Model: mo\\u001b[2Jdel, thinking low\n"));
+  EXPECT_FALSE(Has(f.screen, "\x1b"));
+
+  // No file, no cost reported, and a compaction record is not a message.
+  Fixture g;
+  g.options.follow_up = true;
+  g.model.script = {Text("hi")};
+  g.answers = {"/session", ""};
+  ASSERT_TRUE(g.Run("go"));
+  EXPECT_TRUE(Has(g.screen, "Session\nFile: not saved\n"));
+  EXPECT_TRUE(Has(g.screen, "Messages: 2 (1 of yours, 1 replies, 0 tool results)\n"));
+  EXPECT_TRUE(Has(g.screen, "Since the program started: 1 requests, in 0, out 0\n"));
+  EXPECT_TRUE(Has(g.screen, "Model: mock, thinking default\n"));
+
+  Fixture h;
+  h.Save();
+  h.options.follow_up = true;
+  h.hold = true;
+  h.model.script = {Text("a1")};
+  std::string held_id;
+  {
+    auto store = SessionStore::Create(h.sessions, h.cwd);
+    store->Append(base::DictValue().Set("role", "user").Set("content", "q"));
+    store->Append(base::DictValue().Set("role", "assistant").Set("content", "a"));
+    store->Append(base::DictValue()
+                      .Set("role", "compaction")
+                      .Set("content", "summary")
+                      .Set("extra", base::DictValue().Set("first_kept", 1)));
+    held_id = store->id();
+  }
+  h.store = std::move(*SessionStore::Open(FileOf(h.sessions, held_id)));
+  h.Start("");
+  ASSERT_TRUE(Say(h, "/session"));
+  ASSERT_TRUE(Say(h, std::nullopt));
+  ASSERT_TRUE(h.Finish());
+  EXPECT_TRUE(Has(h.screen, "Messages: 2 (1 of yours, 1 replies, 0 tool results)\n"));
+}
+
+MINISWE_TEST(Session_ThinkingChangesTheNextRequest) {
+  // In the middle of a run, through Send().
+  Fixture f;
+  Live(f);
+  f.model.script = {Calls({Bash("touch started; sleep 0.3")}), Text("one")};
+  f.Start();
+  ASSERT_TRUE(RunUntil([&] { return f.Exists("started"); }));
+  EXPECT_EQ(f.Get().thinking(), std::string("default"));
+  EXPECT_TRUE(f.Get().Send("/thinking high", Session::Delivery::kSteer));
+  EXPECT_EQ(f.Get().thinking(), std::string("high"));
+  EXPECT_TRUE(Has(f.screen, "Thinking: high.\n"));
+  EXPECT_TRUE(f.Get().agent().steering().empty());  // a command is not queued
+  ASSERT_TRUE(f.Finish());
+  EXPECT_TRUE(EffortOf(f.Chat(0)) == nullptr);
+  ASSERT_TRUE(EffortOf(f.Chat(1)) != nullptr);
+  EXPECT_EQ(*EffortOf(f.Chat(1)), std::string("high"));
+
+  // At the prompt: off is none, and default sends nothing.
+  Fixture g;
+  g.options.follow_up = true;
+  g.model.script = {Text("a1"), Text("a2"), Text("a3")};
+  g.answers = {"/thinking off", "two", "/thinking default", "three", ""};
+  ASSERT_TRUE(g.Run("one"));
+  EXPECT_TRUE(EffortOf(g.Chat(0)) == nullptr);
+  ASSERT_TRUE(EffortOf(g.Chat(1)) != nullptr);
+  EXPECT_EQ(*EffortOf(g.Chat(1)), std::string("none"));
+  EXPECT_TRUE(EffortOf(g.Chat(2)) == nullptr);
+  EXPECT_EQ(g.Get().thinking(), std::string("default"));
+  EXPECT_FALSE(g.Get().agent().reasoning_effort().has_value());
+}
+
+MINISWE_TEST(Session_ThinkingRefusesWhatTheServerLacks) {
+  Fixture f;
+  f.options.follow_up = true;
+  f.ServeProps(kProps);
+  Levels levels;
+  f.Get().ThinkingLevels(levels.Callback());
+  f.Get().ThinkingLevels(levels.Callback());  // while the first is being asked
+  EXPECT_TRUE(levels.answers.empty());
+  ASSERT_TRUE(RunUntil([&] { return levels.answers.size() == 2; }));
+  const std::vector<std::string> known = {"default", "off", "low", "high", "xhigh"};
+  EXPECT_EQ(levels.answers[0], known);
+  EXPECT_EQ(levels.answers[1], known);
+  EXPECT_EQ(f.gets, 1);
+  // Once known, the answer is cached, and still not given inside the call.
+  f.Get().ThinkingLevels(levels.Callback());
+  EXPECT_EQ(levels.answers.size(), size_t{2});
+  ASSERT_TRUE(RunUntil([&] { return levels.answers.size() == 3; }));
+  EXPECT_EQ(levels.answers[2], known);
+  EXPECT_EQ(f.gets, 1);
+
+  f.model.script = {Text("a1"), Text("a2")};
+  f.answers = {"/thinking medium", "/thinking high", "/thinking nonsense", "next", ""};
+  ASSERT_TRUE(f.Run("go"));
+  EXPECT_TRUE(Has(f.screen,
+                  "No level \"medium\". Choose one of: default, off, low, high, xhigh.\n"));
+  EXPECT_TRUE(Has(f.screen, "No level \"nonsense\". Choose one of: default, off, low, high, xhigh.\n"));
+  EXPECT_TRUE(Has(f.screen, "Thinking: high.\n"));
+  EXPECT_EQ(f.Get().thinking(), std::string("high"));  // the refusals changed nothing
+  EXPECT_TRUE(EffortOf(f.Chat(0)) == nullptr);
+  ASSERT_TRUE(EffortOf(f.Chat(1)) != nullptr);
+  EXPECT_EQ(*EffortOf(f.Chat(1)), std::string("high"));
+
+  // Before the levels are known, any of pi's is accepted, and nothing else.
+  Fixture g;
+  g.options.follow_up = true;
+  g.ServeProps(kProps);
+  g.model.script = {Text("a1")};
+  g.answers = {"/thinking minimal", "/thinking foo", "/thinking Medium", "/thinking none", ""};
+  ASSERT_TRUE(g.Run("go"));
+  EXPECT_EQ(g.Get().thinking(), std::string("minimal"));
+  EXPECT_TRUE(Has(g.screen, "Thinking: minimal.\n"));
+  const std::string all = "Choose one of: default, off, minimal, low, medium, high, xhigh, max.\n";
+  EXPECT_TRUE(Has(g.screen, "No level \"foo\". " + all));
+  EXPECT_TRUE(Has(g.screen, "No level \"Medium\". " + all));
+  EXPECT_TRUE(Has(g.screen, "No level \"none\". " + all));
+  EXPECT_EQ(g.gets, 0);
+
+  // A server that does not tell, or has nothing but off.
+  for (const auto& [status, body, expected] :
+       std::vector<std::tuple<int, std::string, std::vector<std::string>>>{
+           {500, "{}", {"default", "off", "minimal", "low", "medium", "high", "xhigh", "max"}},
+           {200, R"({"chat_template_caps":{}})",
+            {"default", "off", "minimal", "low", "medium", "high", "xhigh", "max"}},
+           {200, R"({"chat_template_caps":{"reasoning_effort_levels":[]}})", {"default", "off"}}}) {
+    Fixture h;
+    h.ServeProps(body, status);
+    Levels answered;
+    h.Get().ThinkingLevels(answered.Callback());
+    ASSERT_TRUE(RunUntil([&] { return answered.answers.size() == 1; }));
+    EXPECT_EQ(answered.answers[0], expected);
+  }
+  Fixture only_default;
+  only_default.options.follow_up = true;
+  only_default.ServeProps(R"({"chat_template_caps":{"reasoning_effort_levels":[]}})");
+  Levels asked;
+  only_default.Get().ThinkingLevels(asked.Callback());
+  ASSERT_TRUE(RunUntil([&] { return !asked.answers.empty(); }));
+  only_default.model.script = {Text("a1")};
+  only_default.answers = {"/thinking high", ""};
+  ASSERT_TRUE(only_default.Run("go"));
+  EXPECT_TRUE(Has(only_default.screen, "No level \"high\". Choose one of: default, off.\n"));
+}
+
+MINISWE_TEST(Session_ThinkingIsNotAskedForAtTheStart) {
+  Fixture f;
+  f.options.follow_up = true;
+  f.options.thinking = "xhigh";
+  f.ServeProps(kProps);
+  f.model.script = {Text("a1"), Text("a2")};
+  f.answers = {"/session", "/thinking low", "two", ""};
+  ASSERT_TRUE(f.Run("go"));
+  Settle();
+  EXPECT_EQ(f.gets, 0);  // no GET: not at the start, not by any of the commands
+  EXPECT_EQ(f.model.server.requests().size(), size_t{2});
+  ASSERT_TRUE(EffortOf(f.Chat(0)) != nullptr);
+  EXPECT_EQ(*EffortOf(f.Chat(0)), std::string("xhigh"));  // from the start on
+  EXPECT_EQ(*EffortOf(f.Chat(1)), std::string("low"));
+
+  // Nothing is sent that was not sent before without it.
+  Fixture g;
+  g.model.script = {Text("a1")};
+  ASSERT_TRUE(g.Run("go"));
+  EXPECT_EQ(g.gets, 0);
+  EXPECT_EQ(g.Get().thinking(), std::string("default"));
+  EXPECT_TRUE(EffortOf(g.Chat(0)) == nullptr);
+  for (const char* level : {"off", "default"}) {
+    Fixture h;
+    h.options.thinking = level;
+    h.model.script = {Text("a1")};
+    ASSERT_TRUE(h.Run("go"));
+    EXPECT_EQ(h.Get().thinking(), std::string(level));
+    EXPECT_EQ(EffortOf(h.Chat(0)) != nullptr, std::string(level) == "off");
+  }
+}
+
+MINISWE_TEST(Session_ThinkingAloneShowsTheLevelAndTheChoices) {
+  Fixture f;
+  f.options.follow_up = true;
+  f.ServeProps(kProps);
+  f.model.script = {Text("a1")};
+  f.answers = {"/thinking", ""};
+  ASSERT_TRUE(f.Run("go"));
+  EXPECT_EQ(f.gets, 1);
+  EXPECT_TRUE(Has(f.screen, "Thinking: default (the server decides).\n"));
+  const size_t levels = f.screen.find("Levels: default, off, low, high, xhigh.\n");
+  ASSERT_TRUE(levels != std::string::npos);
+  ASSERT_TRUE(f.screen_at_ask.size() >= 2);
+  EXPECT_TRUE(f.screen_at_ask[1] > levels);  // the next question waited for the answer
+  EXPECT_EQ(f.prompts.size(), size_t{2});
+}
+
+MINISWE_TEST(Session_IdleCommandsAreRefusedWhileBusyAndNameTheCommand) {
+  Fixture f;
+  Live(f);
+  f.ServeProps(kProps);  // a bare /thinking asks
+  f.model.script = {Calls({Bash("touch started; sleep 0.3")}), Text("one")};
+  f.Start();
+  ASSERT_TRUE(RunUntil([&] { return f.Exists("started"); }));
+  size_t mark = f.screen.size();
+  EXPECT_FALSE(f.Get().Send("/resume", Session::Delivery::kSteer));
+  EXPECT_TRUE(Has(Since(f, mark), "/resume works only when the agent is idle.\n"));
+  mark = f.screen.size();
+  EXPECT_FALSE(f.Get().Send("/resume 3f2a", Session::Delivery::kFollowUp));
+  EXPECT_TRUE(Has(Since(f, mark), "/resume works only when the agent is idle.\n"));
+  mark = f.screen.size();
+  EXPECT_FALSE(f.Get().Send("/compact", Session::Delivery::kSteer));
+  EXPECT_TRUE(Has(Since(f, mark), "/compact"));
+  mark = f.screen.size();
+  EXPECT_FALSE(f.Get().Send("/new", Session::Delivery::kSteer));
+  EXPECT_TRUE(Has(Since(f, mark), "/new"));
+  EXPECT_TRUE(f.Get().agent().steering().empty());
+  EXPECT_TRUE(f.Get().agent().follow_up().empty());
+
+  // Not commands as they are written: messages.
+  for (const char* text : {"/session x", "/h x", "/y x", "/new x", "/resumed", "/tmp is full"})
+    EXPECT_TRUE(f.Get().Send(text, Session::Delivery::kFollowUp));
+  EXPECT_EQ(f.Get().agent().follow_up().size(), size_t{6});
+  EXPECT_EQ(f.Get().yolo(), true);
+
+  // At any time.
+  mark = f.screen.size();
+  EXPECT_TRUE(f.Get().Send("/session", Session::Delivery::kSteer));
+  EXPECT_TRUE(Has(Since(f, mark), "File: not saved\n"));
+  EXPECT_TRUE(f.Get().Send("/thinking", Session::Delivery::kSteer));
+  EXPECT_TRUE(Has(Since(f, mark), "Thinking: default"));
+  EXPECT_TRUE(f.Get().Send("/thinking max", Session::Delivery::kSteer));
+  EXPECT_EQ(f.Get().thinking(), std::string("max"));
+  EXPECT_EQ(f.Get().agent().steering().size(), size_t{0});
+  EXPECT_EQ(f.Get().agent().follow_up().size(), size_t{6});
+  f.Get().TakeQueued();
+  ASSERT_TRUE(f.Finish());
+}
+
+MINISWE_TEST(Session_HelpListsTheCommands) {
+  Fixture f;
+  f.options.follow_up = true;
+  f.model.script = {Text("a1")};
+  f.answers = {"/h", ""};
+  ASSERT_TRUE(f.Run("go"));
+  EXPECT_TRUE(Has(f.screen, "Current mode: confirm"));
+  EXPECT_TRUE(Has(f.screen, "an empty line quits"));
+  for (const CommandInfo& command : Commands()) {
+    if (command.live_only) {
+      EXPECT_FALSE(Has(f.screen, std::string("/") + command.name));
+      continue;
+    }
+    EXPECT_TRUE(Has(f.screen, std::string("/") + command.name));
+    EXPECT_TRUE(Has(f.screen, command.description));
+    if (*command.hint) EXPECT_TRUE(Has(f.screen, std::string("/") + command.name + " " + command.hint));
+  }
+
+  Fixture g;
+  Live(g);
+  g.hold = true;
+  g.model.script = {Text("a1")};
+  g.Start();
+  ASSERT_TRUE(WaitAsk(g));
+  // At the prompt the line is the answer to the question.
+  ASSERT_TRUE(Say(g, "/h"));
+  ASSERT_TRUE(Say(g, std::nullopt));
+  ASSERT_TRUE(g.Finish());
+  EXPECT_TRUE(Has(g.screen, "Esc"));
+  EXPECT_TRUE(Has(g.screen, "/quit"));
+  EXPECT_FALSE(Has(g.screen, "an empty line quits"));
+  for (const CommandInfo& command : Commands()) {
+    EXPECT_TRUE(Has(g.screen, std::string("/") + command.name));
+    EXPECT_TRUE(Has(g.screen, command.description));
+  }
 }

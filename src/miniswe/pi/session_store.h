@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -35,12 +36,21 @@ struct SessionInfo {
   std::string title;  ///< the first line of the first user message; not sanitized
 };
 
+/// The id, directory and first line of the first user message of the session in |path|,
+/// without |modified|; nullopt if it is not a session. Reads the start of the file and
+/// closes it: see ListSessions() about locks. Changes nothing.
+std::optional<SessionInfo> ReadSessionInfo(const base::FilePath& path);
+
 /// The sessions of |directory| below |root|, newest first, at most |limit|. Files that are not
 /// sessions are skipped. Closes the files it reads, which drops the lock of a
-/// SessionStore of this process on them: call it before opening one.
+/// SessionStore of this process on them. So give the file of an open one as |except|: it is
+/// left out, by its path and before anything is opened, and does not count against
+/// |limit|. Also when it does not exist yet. Call it from no other place while one is
+/// being opened.
 std::vector<SessionInfo> ListSessions(const base::FilePath& root,
                                       const base::FilePath& directory,
-                                      size_t limit);
+                                      size_t limit,
+                                      const base::FilePath& except = base::FilePath());
 
 /// The file of the session whose id is |id| or, if only one does, starts with it, in any
 /// directory. The error is for the user. See ListSessions() about locks.
@@ -65,6 +75,8 @@ class SessionStore {
 
   const std::string& id() const { return id_; }
   const base::FilePath& cwd() const { return cwd_; }
+  /// The file; of a session that is not saved yet, where it will be.
+  const base::FilePath& path() const { return path_; }
   /// Whether there is a file.
   bool saved() const { return file_.IsValid(); }
 

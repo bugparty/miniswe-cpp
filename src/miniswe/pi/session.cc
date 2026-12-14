@@ -3,6 +3,7 @@
 
 #include "miniswe/pi/session.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <utility>
 
@@ -13,7 +14,9 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
+#include "base/strings/stringprintf.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "miniswe/agent/toolcall.h"
 #include "miniswe/pi/tools/path_utils.h"
@@ -85,10 +88,34 @@ std::string Normalized(std::string_view line) {
   return std::string(base::TrimWhitespaceASCII(agent::DecodeOutput(line), base::TRIM_ALL));
 }
 
-bool IsCompact(const std::string& line) {
-  constexpr std::string_view kCompact = "/compact";
-  return line.starts_with(kCompact) &&
-         (line.size() == kCompact.size() || base::IsAsciiWhitespace(line[kCompact.size()]));
+/// Longest title of a conversation in the list, in bytes.
+constexpr size_t kListedTitleBytes = 80;
+/// What /resume lists.
+constexpr size_t kListedSessions = 20;
+
+std::string Join(const std::vector<std::string>& items, const char* separator) {
+  std::string out;
+  for (const std::string& item : items) out += (out.empty() ? "" : separator) + item;
+  return out;
+}
+
+/// The levels as the user names them, before the server has been asked.
+std::vector<std::string> AllLevels() {
+  std::vector<std::string> levels;
+  for (const std::string_view level : ThinkingLevelNames()) levels.emplace_back(level);
+  return levels;
+}
+
+/// What is sent for a level; nullopt: nothing.
+std::optional<std::string> EffortOf(const std::string& level) {
+  if (level == "default") return std::nullopt;
+  return level == "off" ? "none" : level;
+}
+
+bool SamePath(const base::FilePath& a, const base::FilePath& b) {
+  if (a == b) return true;
+  const base::FilePath real_a = base::MakeAbsoluteFilePath(a);
+  return !real_a.empty() && real_a == base::MakeAbsoluteFilePath(b);
 }
 
 }  // namespace
@@ -102,7 +129,12 @@ Session::Session(openai::ChatCompletionClient* client,
                  const std::vector<ContextFile>& context_files,
                  const std::string& home,
                  agent::UserIO io)
-    : options_(options), io_(std::move(io)), cwd_(*command.working_directory), home_(home) {
+    : options_(options),
+      client_(client),
+      model_name_(model.model),
+      io_(std::move(io)),
+      cwd_(*command.working_directory),
+      home_(home) {
   std::vector<std::unique_ptr<Tool>> tools = CreateCodingTools(environment, command, home);
   config.system_prompt = BuildSystemPrompt(tools, context_files, cwd_);
   agent_ = std::make_unique<Agent>(
@@ -110,6 +142,10 @@ Session::Session(openai::ChatCompletionClient* client,
       base::BindRepeating(&Session::Approve, base::Unretained(this)),
       base::BindRepeating(&Session::OnEvent, base::Unretained(this)));
   agent_->SetEntryCallback(base::BindRepeating(&Session::OnEntry, base::Unretained(this)));
+  if (options_.thinking && IsThinkingLevel(*options_.thinking)) {
+    thinking_ = *options_.thinking;
+    agent_->SetReasoningEffort(EffortOf(thinking_));
+  }
 }
 
 Session::~Session() {
@@ -153,7 +189,8 @@ void Session::ShowResumed() {
   };
   const auto role_of = [&](size_t i) { return *messages[i].GetDict().FindString("role"); };
   std::string text = "Resumed " + store_->id().substr(0, 8) + " (" +
-                     base::NumberToString(messages.size() - 1) + " messages) in " +
+                     base::NumberToString(messages.empty() ? 0 : messages.size() - 1) +
+                     " messages) in " +
                      SanitizeForTerminal(cwd_.value()) + "\n";
   size_t question = messages.size();
   while (question > 1 && role_of(question - 1) != "user") --question;
@@ -235,10 +272,19 @@ bool Session::Send(std::string text, Delivery delivery) {
     Changed();
     return true;
   }
-  if (text == "/new" || IsCompact(text)) {
-    EndLine();
-    Print("/compact and /new work only when the agent is idle.\n");
-    return false;
+  if (const std::optional<CommandLine> command = ParseCommand(text)) {
+    if (Inform(*command, /*then_ask=*/false)) {
+      Changed();
+      return true;
+    }
+    const bool resume = command->name == "resume";
+    if (resume || command->name == "compact" ||
+        (command->name == "new" && command->argument.empty())) {
+      EndLine();
+      Print(resume ? "/resume works only when the agent is idle.\n"
+                   : "/compact and /new work only when the agent is idle.\n");
+      return false;
+    }
   }
   // The compaction rewrites the history; a follow-up would wait for no turn at all.
   if (delivery == Delivery::kSteer || compacting_) agent_->Steer(std::move(text));
@@ -259,6 +305,9 @@ void Session::Stop() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(!notifying_);
   if (!done_ || cancelled_ || waiting_ == Waiting::kMessage) return;
+  // Nothing runs that could be stopped, and the state it would leave behind would be taken
+  // for the next run's.
+  if (resuming_ || fetching_) return;
   if (waiting_ == Waiting::kLimit) {
     // The agent is idle: nothing to abort. The questions about limits end here.
     Withdraw();
@@ -321,26 +370,40 @@ void Session::OnAnswer(Input then, std::optional<std::string> line) {
   std::move(then).Run(std::move(line));
 }
 
+std::string Session::HelpText() const {
+  std::string text =
+      std::string("Current mode: ") + (options_.yolo ? "yolo" : "confirm") +
+      "\n/y to switch to yolo mode (run tool calls without asking)"
+      "\n/c to switch to confirm mode (ask before a tool call)\n";
+  if (options_.live_input) {
+    text +=
+        "Enter sends a message; while the agent works it steers the agent after the running"
+        " tools.\nAlt+Enter sends a follow-up, for when the agent would stop.\nEsc stops the"
+        " agent.\n";
+  } else {
+    text += "At the > prompt an empty line quits.\n";
+  }
+  size_t width = 0;
+  const auto usage = [](const CommandInfo& command) {
+    return std::string("/") + command.name + (*command.hint ? " " : "") + command.hint;
+  };
+  for (const CommandInfo& command : Commands()) {
+    if (!command.live_only || options_.live_input) width = std::max(width, usage(command).size());
+  }
+  for (const CommandInfo& command : Commands()) {
+    if (command.live_only && !options_.live_input) continue;
+    std::string line = usage(command);
+    line.resize(width, ' ');
+    text += "  " + line + "  " + command.description +
+            (command.idle_only ? " (only when the agent is idle)" : "") + "\n";
+  }
+  return text;
+}
+
 bool Session::Command(const std::string& line) {
   if (line == "/h") {
     EndLine();  // it may come in the middle of a reply
-    const std::string modes =
-        std::string("Current mode: ") + (options_.yolo ? "yolo" : "confirm") +
-        "\n/y to switch to yolo mode (run tool calls without asking)"
-        "\n/c to switch to confirm mode (ask before a tool call)";
-    if (options_.live_input) {
-      Print(modes +
-            "\nEnter sends a message; while the agent works it steers the agent after the"
-            " running tools."
-            "\nAlt+Enter sends a follow-up, for when the agent would stop."
-            "\nEsc stops the agent. /compact [focus] and /new work only when the agent is"
-            " idle. /quit quits.\n");
-    } else {
-      Print(modes +
-            "\nAt the > prompt, /compact [focus] summarizes the older messages."
-            "\nAt the > prompt, /new starts another conversation."
-            "\nAt the > prompt an empty line quits.\n");
-    }
+    Print(HelpText());
     return true;
   }
   if (line != "/y" && line != "/c") return false;
@@ -348,6 +411,123 @@ bool Session::Command(const std::string& line) {
   options_.yolo = line == "/y";
   Print(std::string("Switched to ") + (options_.yolo ? "yolo" : "confirm") + " mode.\n");
   return true;
+}
+
+bool Session::Inform(const CommandLine& command, bool then_ask) {
+  if (command.name == "session" && command.argument.empty()) {
+    ShowSession();
+  } else if (command.name == "thinking") {
+    if (command.argument.empty()) {
+      ShowThinking(then_ask);
+      return true;  // asks for the next message when the levels are there
+    }
+    SetThinking(command.argument);
+  } else {
+    return false;
+  }
+  if (then_ask) AskMessage();
+  return true;
+}
+
+void Session::ShowSession() {
+  EndLine();
+  const base::ListValue& messages = agent_->messages();
+  int users = 0;
+  int replies = 0;
+  int results = 0;
+  for (size_t i = 1; i < messages.size(); ++i) {
+    const std::string* role = messages[i].GetDict().FindString("role");
+    if (!role) continue;
+    users += *role == "user";
+    replies += *role == "assistant";
+    results += *role == "tool";
+  }
+  std::string text = store_ ? "Session " + SanitizeForTerminal(store_->id()) + "\n" : "Session\n";
+  text += "File: " +
+          (!store_ ? "not saved" : !store_->saved() ? "not saved yet"
+                                                    : SanitizeForTerminal(store_->path().value())) +
+          "\n";
+  text += base::StringPrintf("Messages: %d (%d of yours, %d replies, %d tool results)\n",
+                             users + replies + results, users, replies, results);
+  if (const int64_t window = agent_->config().compaction.context_window; window > 0) {
+    const double share =
+        100.0 * static_cast<double>(agent_->ContextTokens()) / static_cast<double>(window);
+    text += base::StringPrintf("Context: %.1f%% of %s\n", share, FormatTokens(window).c_str());
+  }
+  text += base::StringPrintf("Since the program started: %d requests, in %s, out %s",
+                             agent_->n_calls(), FormatTokens(agent_->prompt_tokens()).c_str(),
+                             FormatTokens(agent_->completion_tokens()).c_str());
+  if (agent_->cost_reported()) text += base::StringPrintf(", $%.3f", agent_->cost());
+  text += "\nModel: " + SanitizeForTerminal(model_name_) + ", thinking " + thinking_ + "\n";
+  Print(std::move(text));
+}
+
+void Session::SetThinking(const std::string& level) {
+  EndLine();
+  if (!IsThinkingLevel(level) || (levels_ && !std::ranges::contains(*levels_, level))) {
+    Print("No level \"" + SanitizeForTerminal(level) + "\". Choose one of: " +
+          Join(levels_ ? *levels_ : AllLevels(), ", ") + ".\n");
+    return;
+  }
+  thinking_ = level;
+  agent_->SetReasoningEffort(EffortOf(level));
+  Print("Thinking: " + thinking_ + (level == "default" ? " (the server decides)" : "") + ".\n");
+}
+
+void Session::ShowThinking(bool then_ask) {
+  EndLine();
+  Print("Thinking: " + thinking_ + (thinking_ == "default" ? " (the server decides)" : "") +
+        ".\n");
+  if (then_ask) {
+    fetching_ = true;
+    Changed();
+  }
+  ThinkingLevels(base::BindOnce(&Session::OnLevelsShown, weak_factory_.GetWeakPtr(), then_ask));
+}
+
+void Session::OnLevelsShown(bool then_ask, std::vector<std::string> levels) {
+  if (then_ask) {
+    fetching_ = false;
+    if (cancelled_ || !done_) return;
+  }
+  EndLine();
+  Print("Levels: " + Join(levels, ", ") + ".\n");
+  if (then_ask) AskMessage();
+  else Changed();
+}
+
+void Session::ThinkingLevels(base::OnceCallback<void(std::vector<std::string>)> done) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (levels_) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&Session::AnswerLevels, weak_factory_.GetWeakPtr(), std::move(done)));
+    return;
+  }
+  level_waiters_.push_back(std::move(done));
+  if (std::exchange(levels_asked_, true)) return;
+  client_->FetchReasoningEfforts(
+      model_name_, base::BindOnce(&Session::OnEfforts, weak_factory_.GetWeakPtr()));
+}
+
+void Session::AnswerLevels(base::OnceCallback<void(std::vector<std::string>)> done) {
+  std::move(done).Run(*levels_);
+}
+
+void Session::OnEfforts(std::optional<openai::ReasoningEfforts> efforts) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // A server that does not tell is taken to take them all; a wrong one is refused by the
+  // server itself.
+  std::vector<std::string> levels = {"default"};
+  if (efforts) {
+    for (const std::string& value : efforts->values) levels.push_back(value == "none" ? "off" : value);
+  } else {
+    levels = AllLevels();
+  }
+  levels_ = levels;
+  std::vector<base::OnceCallback<void(std::vector<std::string>)>> waiting;
+  waiting.swap(level_waiters_);
+  for (auto& done : waiting) std::move(done).Run(levels);
 }
 
 void Session::Approve(const Tool& tool, const base::DictValue& arguments,
@@ -558,19 +738,25 @@ void Session::OnMessage(std::optional<std::string> line) {
     AskMessage();
     return;
   }
-  if (*line == "/new") {
-    StartNew();
-    AskMessage();
-    return;
-  }
-  if (IsCompact(*line)) {
-    compacting_ = true;
-    compact_interrupted_ = false;
-    agent_->Compact(std::string(base::TrimWhitespaceASCII(line->substr(sizeof("/compact") - 1),
-                                                           base::TRIM_ALL)),
-                    base::BindOnce(&Session::OnCompactDone, weak_factory_.GetWeakPtr()));
-    Changed();
-    return;
+  if (const std::optional<CommandLine> command = ParseCommand(*line)) {
+    if (command->name == "new" && command->argument.empty()) {
+      StartNew();
+      AskMessage();
+      return;
+    }
+    if (command->name == "compact") {
+      compacting_ = true;
+      compact_interrupted_ = false;
+      agent_->Compact(command->argument,
+                      base::BindOnce(&Session::OnCompactDone, weak_factory_.GetWeakPtr()));
+      Changed();
+      return;
+    }
+    if (command->name == "resume") {
+      Resume(command->argument);
+      return;
+    }
+    if (Inform(*command, /*then_ask=*/true)) return;
   }
   agent_->Prompt(std::move(*line), RunDone());
 }
@@ -624,6 +810,137 @@ void Session::AskLimits() {
             base::Unretained(self), step_limit));  // only run while |self| lives
       },
       base::Unretained(this)));
+}
+
+base::SequencedTaskRunner* Session::Files() {
+  if (!files_) {
+    files_ = base::ThreadPool::CreateSequencedTaskRunner(
+        {base::MayBlock(), base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN});
+  }
+  return files_.get();
+}
+
+void Session::AnswerList(base::OnceCallback<void(std::vector<SessionInfo>)> done,
+                         std::vector<SessionInfo> sessions) {
+  std::move(done).Run(std::move(sessions));
+}
+
+void Session::ListOthers(base::OnceCallback<void(std::vector<SessionInfo>)> done) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (resuming_ || options_.sessions.empty()) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&Session::AnswerList, weak_factory_.GetWeakPtr(),
+                                  std::move(done), std::vector<SessionInfo>()));
+    return;
+  }
+  // The file of the present conversation is not read: that would close it.
+  Files()->PostTaskAndReplyWithResult(
+      FROM_HERE,
+      base::BindOnce(&ListSessions, options_.sessions, cwd_, kListedSessions,
+                     store_ ? store_->path() : base::FilePath()),
+      base::BindOnce(&Session::AnswerList, weak_factory_.GetWeakPtr(), std::move(done)));
+}
+
+void Session::Resume(const std::string& id) {
+  EndLine();
+  if (options_.sessions.empty()) {
+    Print("Conversations are not saved here, so there is none to resume.\n");
+    AskMessage();
+    return;
+  }
+  if (id.empty()) {
+    fetching_ = true;
+    Changed();
+    ListOthers(base::BindOnce(&Session::OnListed, weak_factory_.GetWeakPtr()));
+    return;
+  }
+  resuming_ = true;
+  Changed();
+  Files()->PostTaskAndReplyWithResult(
+      FROM_HERE,
+      base::BindOnce(&Session::OpenForResume, options_.sessions, id,
+                     store_ ? store_->path() : base::FilePath(), cwd_),
+      base::BindOnce(&Session::OnResumed, weak_factory_.GetWeakPtr()));
+}
+
+void Session::OnListed(std::vector<SessionInfo> sessions) {
+  fetching_ = false;
+  if (cancelled_ || !done_) return;
+  EndLine();
+  if (sessions.empty()) {
+    Print("No other conversation here.\n");
+    AskMessage();
+    return;
+  }
+  std::string text = "Other conversations here, newest first:\n";
+  for (const SessionInfo& info : sessions) {
+    base::Time::Exploded time;
+    info.modified.LocalExplode(&time);
+    std::string title = SanitizeForTerminal(info.title);
+    if (title.size() > kListedTitleBytes) {
+      title.resize(NextCharacterStart(title, kListedTitleBytes));
+      title += "...";
+    }
+    text += base::StringPrintf("  %s  %04d-%02d-%02d %02d:%02d  %s\n",
+                               SanitizeForTerminal(info.id.substr(0, 8)).c_str(), time.year,
+                               time.month, time.day_of_month, time.hour, time.minute,
+                               title.c_str());
+  }
+  Print(text + "/resume ID continues one; the first characters of the id are enough.\n");
+  AskMessage();
+}
+
+Session::Opened Session::OpenForResume(base::FilePath root,
+                                       std::string id,
+                                       base::FilePath present,
+                                       base::FilePath cwd) {
+  Opened out;
+  const auto found = FindSession(root, id);
+  if (!found.has_value()) {
+    out.error = found.error();
+    return out;
+  }
+  if (!present.empty() && SamePath(*found, present)) {
+    out.error = "That is the present conversation.";
+    return out;
+  }
+  // Before Open(), which repairs the file: a conversation of another directory is left as
+  // it is.
+  if (const std::optional<SessionInfo> info = ReadSessionInfo(*found);
+      info && !SamePath(info->cwd, cwd)) {
+    out.error = "That conversation belongs to another directory, " + info->cwd.value() +
+                ". Continue it with: miniswe --harness=pi --session=" + info->id;
+    return out;
+  }
+  auto opened = SessionStore::Open(*found);
+  if (!opened.has_value()) {
+    out.error = opened.error();
+    return out;
+  }
+  out.store = std::move(*opened);
+  return out;
+}
+
+void Session::OnResumed(Opened opened) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  resuming_ = false;
+  // The conversation ended meanwhile: the file that was opened is let go of.
+  if (cancelled_ || !done_) return;
+  EndLine();
+  if (!opened.store) {
+    Print(SanitizeForTerminal(opened.error) + "\n");
+    AskMessage();
+    return;
+  }
+  // The history that replaces the old one drops what is queued; the user gets it back.
+  std::vector<std::string> queued = agent_->TakeQueued();
+  store_ = std::move(opened.store);
+  agent_->SetHistory(store_->TakeHistory());
+  call_labels_.clear();
+  write_told_ = false;
+  ShowResumed();
+  for (std::string& text : queued) agent_->FollowUp(std::move(text));
+  AskMessage();
 }
 
 }  // namespace miniswe::pi
