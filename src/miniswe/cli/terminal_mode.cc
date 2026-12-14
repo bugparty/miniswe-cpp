@@ -151,10 +151,10 @@ void TerminalMode::UseModifyOtherKeys() {
 void TerminalMode::Leave() {
   if (!entered_) return;
   entered_ = false;
-  std::string modes = kDisable;
-  if (modify_other_keys_) modes += kDisableModifyOtherKeys;
-  modes += kRestoreDisplay;
-  WriteAll(out_, modes);
+  // Not joined in a std::string: the destructor calls this, and must not allocate or throw.
+  bool writable = WriteAll(out_, kDisable);
+  if (writable && modify_other_keys_) writable = WriteAll(out_, kDisableModifyOtherKeys);
+  if (writable) WriteAll(out_, kRestoreDisplay);
   // The terminal may still be answering what Enter() asked; the shell must not read that.
   if (!replies_complete_) {
     const base::TimeTicks end = base::TimeTicks::Now() + base::Milliseconds(kDrainMilliseconds);
