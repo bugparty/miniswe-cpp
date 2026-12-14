@@ -97,6 +97,7 @@ Session::Session(openai::ChatCompletionClient* client,
       client, std::move(model), std::move(tools), std::move(config),
       base::BindRepeating(&Session::Approve, base::Unretained(this)),
       base::BindRepeating(&Session::OnEvent, base::Unretained(this)));
+  agent_->SetEntryCallback(base::BindRepeating(&Session::OnEntry, base::Unretained(this)));
 }
 
 Session::~Session() {
@@ -107,10 +108,64 @@ Session::~Session() {
   if (done_) std::move(done_).Run({RunResult::Status::kAborted, ""});
 }
 
+void Session::SetStore(std::unique_ptr<SessionStore> store) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  DCHECK(store && !done_);
+  store_ = std::move(store);
+  agent_->SetHistory(store_->TakeHistory());
+  resumed_ = agent_->messages().size() > 1;
+}
+
 void Session::Run(std::string task, DoneCallback done) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   done_ = std::move(done);
-  agent_->Prompt(std::move(task), RunDone());
+  if (resumed_) ShowResumed();
+  if (task.empty()) AskMessage();
+  else agent_->Prompt(std::move(task), RunDone());
+}
+
+void Session::OnEntry(const base::DictValue& entry) {
+  if (!store_) return;
+  store_->Append(entry);
+  if (store_->error().empty() || std::exchange(write_told_, true)) return;
+  EndLine();
+  Print(SanitizeForTerminal(store_->error()) + "\n");
+}
+
+void Session::ShowResumed() {
+  const base::ListValue& messages = agent_->messages();
+  const auto text_of = [&](size_t i) {
+    const std::string* content = messages[i].GetDict().FindString("content");
+    return content ? *content : std::string();
+  };
+  const auto role_of = [&](size_t i) { return *messages[i].GetDict().FindString("role"); };
+  std::string text = "Resumed " + store_->id().substr(0, 8) + " (" +
+                     base::NumberToString(messages.size() - 1) + " messages) in " +
+                     SanitizeForTerminal(cwd_.value()) + "\n";
+  size_t question = messages.size();
+  while (question > 1 && role_of(question - 1) != "user") --question;
+  if (question > 1) {
+    text += "You: " + SanitizeForTerminal(Collapse(text_of(question - 1)));
+    for (size_t i = messages.size(); i > question; --i) {
+      const base::DictValue& message = messages[i - 1].GetDict();
+      const base::DictValue* extra = message.FindDict("extra");
+      if (role_of(i - 1) == "assistant" && !text_of(i - 1).empty() &&
+          !(extra && extra->FindBool("partial").value_or(false))) {
+        text += SanitizeForTerminal(Collapse(text_of(i - 1)));
+        break;
+      }
+    }
+  }
+  Print(text);
+}
+
+void Session::StartNew() {
+  agent_->SetHistory({});
+  call_labels_.clear();
+  store_ = options_.sessions.empty() ? nullptr
+                                     : SessionStore::Create(options_.sessions, cwd_);
+  write_told_ = false;
+  Print("Started a new conversation.\n");
 }
 
 void Session::Interrupt() {
@@ -184,6 +239,7 @@ bool Session::Command(const std::string& line) {
           "\n/y to switch to yolo mode (run tool calls without asking)"
           "\n/c to switch to confirm mode (ask before a tool call)"
           "\nAt the > prompt, /compact [focus] summarizes the older messages."
+          "\nAt the > prompt, /new starts another conversation."
           "\nAt the > prompt an empty line quits.\n");
     return true;
   }
@@ -361,6 +417,11 @@ void Session::OnMessage(std::optional<std::string> line) {
     return;
   }
   if (Command(*line)) {
+    AskMessage();
+    return;
+  }
+  if (*line == "/new") {
+    StartNew();
     AskMessage();
     return;
   }

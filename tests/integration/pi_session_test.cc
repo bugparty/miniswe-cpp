@@ -7,23 +7,36 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <deque>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/strings/string_split.h"
 #include "base/task/single_thread_task_runner.h"
 #include "miniswe/environment/local/local_environment.h"
 #include "miniswe/pi/session.h"
+#include "miniswe/pi/session_store.h"
 #include "tests/integration/mock_model.h"
 #include "tests/loop_util.h"
 #include "tests/test_util.h"
+
+namespace miniswe::testing {
+/// Lines of text in a failure message.
+inline std::string Print(const std::vector<std::string>& lines) {
+  std::string out;
+  for (const std::string& line : lines) out += "\n  " + line;
+  return out;
+}
+}  // namespace miniswe::testing
 
 using namespace miniswe;
 using namespace miniswe::pi;
@@ -89,9 +102,11 @@ struct Fixture {
         &screen);
     openai::ChatCompletionRequest request;
     request.model = "mock";
+    options.sessions = sessions;
     session = std::make_unique<Session>(client.get(), env.get(), std::move(request), command,
                                         config, options, std::vector<ContextFile>(),
                                         "/nonexistent-home", io);
+    if (store) session->SetStore(std::move(store));
     return *session;
   }
 
@@ -122,8 +137,29 @@ struct Fixture {
     return content ? *content : "";
   }
 
+  /// The roles and contents that the model was sent in request |i|, one per line.
+  std::vector<std::string> Sent(size_t i) {
+    std::vector<std::string> out;
+    if (i >= model.server.requests().size()) return {"NO REQUEST"};
+    const auto body = base::JSONReader::ReadDict(model.server.requests()[i].body,
+                                                 base::JSON_PARSE_RFC);
+    for (const base::Value& m : *body->FindList("messages")) {
+      const std::string* role = m.GetDict().FindString("role");
+      const std::string* content = m.GetDict().FindString("content");
+      if (*role != "system") out.push_back(*role + ":" + (content ? *content : ""));
+    }
+    return out;
+  }
+  /// A new session of |cwd| below |sessions|, to be saved.
+  void Save() {
+    sessions = dir.GetPath().Append("sessions");
+    store = SessionStore::Create(sessions, cwd);
+  }
+
   base::ScopedTempDir dir;
   base::FilePath cwd;
+  base::FilePath sessions;  ///< the root, for /new; empty: nothing is saved
+  std::unique_ptr<SessionStore> store;
   MockModel model;
   std::unique_ptr<openai::ChatCompletionClient> client;
   std::unique_ptr<environment::LocalEnvironment> env;
@@ -472,4 +508,233 @@ MINISWE_TEST(Session_AnAutomaticCompactionAfterAnOverflowIsShown) {
   EXPECT_TRUE(Has(f.screen, "Compacting the conversation...\nCompacted: about "));
   EXPECT_FALSE(Has(f.screen, "Model error"));
   EXPECT_TRUE(Has(f.screen, "ok"));
+}
+
+// ---- Saved conversations ----
+
+namespace {
+
+using Lines = std::vector<std::string>;
+
+/// The session files below |root|, oldest first.
+std::vector<base::FilePath> Files(const base::FilePath& root) {
+  std::vector<base::FilePath> found;
+  base::FileEnumerator files(root, true, base::FileEnumerator::FILES);
+  for (base::FilePath path = files.Next(); !path.empty(); path = files.Next())
+    found.push_back(path);
+  std::sort(found.begin(), found.end());
+  return found;
+}
+
+/// The content of the messages of a file, one per line, as "role:content".
+Lines Said(const base::FilePath& path) {
+  Lines out;
+  std::string text;
+  CHECK(base::ReadFileToString(path, &text));
+  bool header = true;
+  for (const std::string& line : base::SplitString(text, "\n", base::KEEP_WHITESPACE,
+                                                   base::SPLIT_WANT_NONEMPTY)) {
+    if (std::exchange(header, false)) continue;
+    const auto entry = base::JSONReader::ReadDict(line, base::JSON_PARSE_RFC);
+    const base::DictValue* message = entry->FindDict("message");
+    const std::string* content = message->FindString("content");
+    out.push_back(*message->FindString("role") + ":" + (content ? *content : ""));
+  }
+  return out;
+}
+
+}  // namespace
+
+MINISWE_TEST(Session_ASavedConversationGoesOnInAnotherSession) {
+  Fixture first;
+  first.Save();
+  first.model.script = {Text("hi there")};
+  ASSERT_TRUE(first.Run("hello"));
+  EXPECT_FALSE(Has(first.screen, "Resumed"));
+  const std::string id = first.Get().store()->id();
+  first.session.reset();  // its file is let go
+  const auto path = FindSession(first.sessions, id);
+  ASSERT_TRUE(path.has_value());
+
+  // With a task, it is the next message, after what was said.
+  Fixture second;
+  second.sessions = first.sessions;
+  auto store = SessionStore::Open(*path);
+  ASSERT_TRUE(store.has_value());
+  second.store = std::move(*store);
+  second.model.script = {Text("welcome back")};
+  ASSERT_TRUE(second.Run("and now"));
+  EXPECT_EQ(second.Sent(0), (Lines{"user:hello", "assistant:hi there", "user:and now"}));
+  EXPECT_TRUE(Has(second.screen, "Resumed " + id.substr(0, 8) + " (2 messages) in " +
+                                     second.cwd.value() + "\n"));
+  EXPECT_TRUE(Has(second.screen, "You: hello\n"));
+  EXPECT_TRUE(Has(second.screen, "hi there"));
+  second.session.reset();
+  EXPECT_EQ(Said(*path), (Lines{"user:hello", "assistant:hi there", "user:and now",
+                                "assistant:welcome back"}));
+
+  // Without one, the > prompt is next, and nothing is sent until something is typed.
+  Fixture third;
+  third.sessions = first.sessions;
+  third.options.follow_up = true;
+  auto again = SessionStore::Open(*path);
+  ASSERT_TRUE(again.has_value());
+  third.store = std::move(*again);
+  third.answers = {"one more", ""};
+  third.model.script = {Text("fine")};
+  ASSERT_TRUE(third.Run(""));
+  EXPECT_EQ(third.prompts.front(), std::string("\n> "));
+  EXPECT_EQ(third.Sent(0).back(), std::string("user:one more"));
+  EXPECT_EQ(third.model.server.requests().size(), size_t{1});
+  EXPECT_TRUE(Has(third.screen, "(4 messages)"));
+  EXPECT_TRUE(Has(third.screen, "You: and now\n"));
+  EXPECT_TRUE(Has(third.screen, "welcome back"));
+}
+
+MINISWE_TEST(Session_TheLastExchangeIsSanitizedAndShortened) {
+  Fixture first;
+  first.Save();
+  first.store->Append(base::DictValue().Set("role", "user").Set("content", "first"));
+  first.store->Append(base::DictValue().Set("role", "assistant").Set("content", "old answer"));
+  first.store->Append(
+      base::DictValue().Set("role", "user").Set("content", "clear\x1b[2J screen\nsecond line"));
+  std::string answer;
+  for (int i = 1; i <= 40; ++i) answer += "line " + std::to_string(i) + "\n";
+  answer += "bell\a";
+  first.store->Append(base::DictValue().Set("role", "assistant").Set("content", answer));
+  first.store->Append(base::DictValue().Set("role", "user").Set("content", "last"));
+  first.store->Append(base::DictValue()
+                          .Set("role", "assistant")
+                          .Set("content", "failed")
+                          .Set("extra", base::DictValue().Set("partial", true)));
+  const std::string id = first.store->id();
+  first.store.reset();
+  Fixture f;
+  f.sessions = first.sessions;
+  auto store = SessionStore::Open(*FindSession(f.sessions, id));
+  ASSERT_TRUE(store.has_value());
+  f.store = std::move(*store);
+  f.model.script = {Text("ok")};
+  ASSERT_TRUE(f.Run("go"));
+  // The last user message, and no answer to it: a failed reply is not one.
+  EXPECT_TRUE(Has(f.screen, "You: last\n"));
+  EXPECT_FALSE(Has(f.screen, "failed"));
+  EXPECT_FALSE(Has(f.screen, "line 40"));
+
+  Fixture g;
+  g.sessions = first.sessions;
+  g.store = SessionStore::Create(g.sessions, g.cwd);
+  g.store->Append(base::DictValue().Set("role", "user").Set("content", "clear\x1b[2J\nsecond"));
+  g.store->Append(base::DictValue().Set("role", "assistant").Set("content", answer));
+  const std::string gid = g.store->id();
+  g.store.reset();
+  Fixture h;
+  h.sessions = first.sessions;
+  h.store = std::move(*SessionStore::Open(*FindSession(h.sessions, gid)));
+  h.model.script = {Text("ok")};
+  ASSERT_TRUE(h.Run("go"));
+  EXPECT_FALSE(Has(h.screen, "\x1b"));
+  EXPECT_FALSE(Has(h.screen, "\a"));
+  EXPECT_TRUE(Has(h.screen, "You: clear\\u001b[2J\nsecond\n"));
+  EXPECT_TRUE(Has(h.screen, "line 1\n"));
+  EXPECT_TRUE(Has(h.screen, "lines not shown)"));  // shortened like a tool's output
+  EXPECT_TRUE(Has(h.screen, "bell\\u0007"));
+  EXPECT_FALSE(Has(h.screen, "line 20\n"));
+}
+
+MINISWE_TEST(Session_NewStartsAnotherFileAndLeavesTheFirstAlone) {
+  Fixture f;
+  f.Save();
+  f.options.follow_up = true;
+  f.config.output_path = f.dir.GetPath().Append("run.json");
+  f.model.script = {Text("a1"), Text("a2")};
+  f.answers = {"/new", "two", ""};
+  ASSERT_TRUE(f.Run("one"));
+  // The trajectory holds the new conversation.
+  std::string trajectory;
+  ASSERT_TRUE(base::ReadFileToString(f.config.output_path, &trajectory));
+  const auto saved = base::JSONReader::ReadDict(trajectory, base::JSON_PARSE_RFC);
+  ASSERT_TRUE(saved.has_value() && saved->FindList("messages")->size() == 3);
+  EXPECT_EQ(*(*saved->FindList("messages"))[1].GetDict().FindString("content"),
+            std::string("two"));
+  const std::string second_id = f.Get().store()->id();
+  EXPECT_EQ(f.Sent(1), (Lines{"user:two"}));  // nothing of the first
+  EXPECT_TRUE(Has(f.screen, "new conversation"));
+  f.session.reset();
+  const auto files = Files(f.sessions);
+  ASSERT_TRUE(files.size() == 2);
+  std::vector<Lines> said = {Said(files[0]), Said(files[1])};
+  std::sort(said.begin(), said.end());
+  EXPECT_EQ(said[0], (Lines{"user:one", "assistant:a1"}));
+  EXPECT_EQ(said[1], (Lines{"user:two", "assistant:a2"}));
+  EXPECT_TRUE(FindSession(f.sessions, second_id).has_value());
+}
+
+MINISWE_TEST(Session_NewWithoutARootStartsAfreshAndSavesNothing) {
+  // A session that was opened, but no root to start another: /new does not go on writing.
+  Fixture f;
+  f.Save();
+  f.sessions = base::FilePath();
+  f.options.follow_up = true;
+  f.model.script = {Text("a1"), Text("a2")};
+  f.answers = {"/new", "two", ""};
+  ASSERT_TRUE(f.Run("one"));
+  EXPECT_EQ(f.Sent(1), (Lines{"user:two"}));
+  EXPECT_TRUE(f.Get().store() == nullptr);
+  const auto files = Files(f.dir.GetPath().Append("sessions"));
+  ASSERT_TRUE(files.size() == 1);
+  EXPECT_EQ(Said(files[0]), (Lines{"user:one", "assistant:a1"}));
+
+  // And without any store at all.
+  Fixture g;
+  g.options.follow_up = true;
+  g.model.script = {Text("a1"), Text("a2")};
+  g.answers = {"/new", "two", ""};
+  ASSERT_TRUE(g.Run("one"));
+  EXPECT_EQ(g.Sent(1), (Lines{"user:two"}));
+  EXPECT_TRUE(g.Get().store() == nullptr);
+  EXPECT_EQ(g.Get().agent().messages().size(), size_t{3});  // the system message and two
+}
+
+MINISWE_TEST(Session_NewIsNotACommandAtTheApprovalPrompt) {
+  Fixture f;
+  f.Save();
+  f.options.follow_up = true;
+  f.model.script = {Calls({Bash("true")}), Text("a1"), Text("a2")};
+  f.answers = {"/new", "two", ""};  // the first is a comment on the call
+  ASSERT_TRUE(f.Run("one"));
+  EXPECT_FALSE(Has(f.screen, "new conversation"));
+  EXPECT_EQ(Said(Files(f.sessions)[0]).size(), size_t{6});
+  EXPECT_EQ(f.Sent(1).back(), std::string("tool:The user rejected this call with the "
+                                          "following message: /new"));
+}
+
+MINISWE_TEST(Session_AFailedWriteIsToldOnceAndTheConversationGoesOn) {
+  Fixture f;
+  ASSERT_TRUE(base::WriteFile(f.dir.GetPath().Append("file"), "x"));
+  f.sessions = f.dir.GetPath().Append("file").Append("sessions");  // cannot be made
+  f.store = SessionStore::Create(f.sessions, f.cwd);
+  f.options.follow_up = true;
+  f.model.script = {Text("a1"), Text("a2")};
+  f.answers = {"two", ""};
+  ASSERT_TRUE(f.Run("one"));
+  EXPECT_EQ(f.Sent(1).back(), std::string("user:two"));
+  EXPECT_TRUE(Has(f.screen, "Could not write"));
+  EXPECT_EQ(CountOf(f.screen, "Could not write"), size_t{1});
+  EXPECT_TRUE(Has(f.screen, "a2"));
+  EXPECT_FALSE(f.Get().store()->saved());
+}
+
+MINISWE_TEST(Session_NewAfterAFailureHasAStoreOfItsOwn) {
+  Fixture f;
+  ASSERT_TRUE(base::WriteFile(f.dir.GetPath().Append("file"), "x"));
+  f.sessions = f.dir.GetPath().Append("file").Append("sessions");
+  f.store = SessionStore::Create(f.sessions, f.cwd);
+  f.options.follow_up = true;
+  f.model.script = {Text("a1"), Text("a2")};
+  f.answers = {"/new", "two", ""};
+  ASSERT_TRUE(f.Run("one"));
+  // The new conversation has its own store, which fails on its own, and is told again.
+  EXPECT_EQ(CountOf(f.screen, "Could not write"), size_t{2});
+  EXPECT_TRUE(Files(f.dir.GetPath()).size() == 1);  // only the plain file
 }

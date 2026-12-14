@@ -20,6 +20,7 @@
 #include "base/sequence_checker.h"
 #include "miniswe/agent/interactive_agent.h"
 #include "miniswe/pi/agent.h"
+#include "miniswe/pi/session_store.h"
 #include "miniswe/pi/system_prompt.h"
 
 namespace miniswe::pi {
@@ -30,6 +31,8 @@ struct SessionOptions {
   bool follow_up = true;
   /// Whether the user may be asked for new limits when they are exceeded.
   bool prompt_for_new_limits = false;
+  /// Where /new saves the next conversation; empty: it is not saved.
+  base::FilePath sessions;
 };
 
 /// Lives on one sequence, with the client and the environment, which must outlive it.
@@ -57,8 +60,15 @@ class Session {
   Session(const Session&) = delete;
   Session& operator=(const Session&) = delete;
 
+  /// Saves the conversation in |store|, and continues the one that it holds: its history
+  /// is the agent's, and Run() first shows where it stands. Before Run(), once.
+  void SetStore(std::unique_ptr<SessionStore> store);
+  /// Where the conversation is saved; null if it is not. /new replaces it.
+  const SessionStore* store() const { return store_.get(); }
+
   /// Runs |task| and, with follow_up, the messages that the user types afterwards. Call
-  /// once. |done| runs once, asynchronously, with the outcome of the last run.
+  /// once. With no |task| it goes straight to the > prompt. |done| runs once,
+  /// asynchronously, with the outcome of the last run.
   void Run(std::string task, DoneCallback done);
   /// Ctrl+C: stops the running agent and returns to the prompt; at a prompt, quits.
   void Interrupt();
@@ -75,6 +85,12 @@ class Session {
   void OnAnswer(Input then, std::optional<std::string> line);
   /// Handles /h, /y and /c. Returns true if |line| was one of them.
   bool Command(const std::string& line);
+  /// Writes an entry of the history to the store; tells the user once if that fails.
+  void OnEntry(const base::DictValue& entry);
+  /// The size of a resumed conversation, its last question and the answer to it.
+  void ShowResumed();
+  /// /new: a conversation that has nothing to do with the one before, in a file of its own.
+  void StartNew();
   void Print(std::string text);
   /// Ends the line that streamed text may have left open.
   void EndLine();
@@ -100,6 +116,9 @@ class Session {
   const base::FilePath cwd_;
   const std::string home_;
   std::unique_ptr<Agent> agent_;
+  std::unique_ptr<SessionStore> store_;
+  bool resumed_ = false;     ///< SetStore() gave a conversation: Run() shows it
+  bool write_told_ = false;  ///< the user knows that |store_| failed
   DoneCallback done_;
   RunResult last_;
   bool cancelled_ = false;

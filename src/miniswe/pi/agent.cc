@@ -140,6 +140,19 @@ void Agent::FollowUp(std::string text) {
   follow_up_.push_back(std::move(text));
 }
 
+void Agent::SetHistory(base::ListValue history) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  DCHECK(!running_);
+  DCHECK(history.empty() || *history[0].GetDict().FindString("role") == "system");
+  messages_ = std::move(history);
+  if (!messages_.empty())
+    messages_[0].GetDict().Set("content", ToValidUtf8(config_.system_prompt));
+  message_json_.clear();  // the trajectory's cache is of the old messages
+  steering_.clear();
+  follow_up_.clear();
+  overflow_recovered_ = false;
+}
+
 void Agent::SetLimits(int step_limit, double cost_limit) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   config_.step_limit = step_limit;
@@ -602,6 +615,7 @@ void Agent::FinishCompaction(bool ok, const std::string& error) {
     event.tokens_after = EstimateContext(messages_, ToolTokens());
     messages_.back().GetDict().FindDict("extra")->Set("tokens_after",
                                                       static_cast<double>(event.tokens_after));
+    if (entry_callback_) entry_callback_.Run(messages_.back().GetDict());
   } else {
     event.is_error = true;
     event.text = error;
@@ -827,6 +841,8 @@ void Agent::AddMessage(base::DictValue message, bool started) {
   Emit(event);
   event.message = nullptr;
   messages_.Append(std::move(message));
+  const base::DictValue& added = messages_.back().GetDict();
+  if (entry_callback_ && *added.FindString("role") != "system") entry_callback_.Run(added);
 }
 
 void Agent::Emit(const Event& event) {

@@ -129,6 +129,12 @@ struct Fixture {
                             })
                       : approve,
           base::BindRepeating(&Fixture::OnEvent, base::Unretained(this)));
+      agent->SetEntryCallback(base::BindRepeating(
+          [](Fixture* f, const base::DictValue& entry) {
+            f->entries.push_back(entry.Clone());
+            f->entry_events.push_back(f->events.size());
+          },
+          this));
     }
     return *agent;
   }
@@ -216,6 +222,8 @@ struct Fixture {
   std::vector<std::string> events;
   std::vector<Event> compaction_ends;
   std::vector<std::string> compaction_starts;  ///< the reasons
+  std::vector<base::DictValue> entries;  ///< what the entry callback was given
+  std::vector<size_t> entry_events;      ///< how many events there were by then
   std::function<void(const Event&)> on_event;
 };
 
@@ -1221,4 +1229,174 @@ MINISWE_TEST(Compaction_TrajectoryHoldsEverything) {
   EXPECT_EQ(records, size_t{2});
   // What was summarized is still there.
   EXPECT_EQ(*(*messages)[1].GetDict().FindString("content"), std::string("alpha"));
+}
+
+// ---- Entries and SetHistory ----
+
+namespace {
+
+/// The history without the system message, as the entry callback should have seen it.
+base::ListValue WithoutSystem(const base::ListValue& messages) {
+  base::ListValue out;
+  for (size_t i = 1; i < messages.size(); ++i) out.Append(messages[i].Clone());
+  return out;
+}
+
+base::ListValue EntriesOf(Fixture& f) {
+  base::ListValue out;
+  for (const base::DictValue& entry : f.entries) out.Append(entry.Clone());
+  return out;
+}
+
+/// The messages of request |i|, exactly as they were sent.
+base::ListValue SentMessages(Fixture& f, size_t i) {
+  return f.Body(i).FindList("messages")->Clone();
+}
+
+}  // namespace
+
+MINISWE_TEST(Agent_EntriesAreTheHistoryWithoutTheSystemMessage) {
+  Fixture f;
+  f.Tight();
+  f.model.script = {Calls({Wait("a"), Wait("b")}), Used(Text("beta"), 950), Text("SUMMARY"),
+                    Text("epsilon")};
+  f.Prompt("alpha");
+  ASSERT_TRUE(RunUntil([&] { return f.waiting.running.size() == 2; }));
+  f.waiting.Finish("b", "B");
+  f.waiting.Finish("a", "A");
+  ASSERT_TRUE(f.Finish());
+  f.Prompt("gamma");  // compacts first: the context is full
+  ASSERT_TRUE(f.Finish());
+  EXPECT_EQ(Records(f), size_t{1});
+  // Every message and the record, in order, once, and the record as it ended up (with
+  // its tokens_after).
+  EXPECT_TRUE(EntriesOf(f) == WithoutSystem(f.Get().messages()));
+}
+
+MINISWE_TEST(Agent_ARepliesEntryComesBeforeItsCallsAreApproved) {
+  Fixture f;
+  f.approve_all = false;
+  std::vector<size_t> seen;  // entries there were when each call was asked about
+  f.approve = base::BindRepeating(
+      [](Fixture* f, std::vector<size_t>* seen, const Tool&, const base::DictValue&,
+         base::OnceCallback<void(Approval)> reply) {
+        seen->push_back(f->entries.size());
+        std::move(reply).Run({true, ""});
+      },
+      &f, &seen);
+  f.model.script = {Calls({Wait("a"), Wait("b")}), Text("done")};
+  f.Prompt("go");
+  ASSERT_TRUE(RunUntil([&] { return f.waiting.running.size() == 2; }));
+  ASSERT_TRUE(seen.size() == 2);
+  EXPECT_EQ(seen[0], size_t{2});  // the user message and the reply
+  EXPECT_EQ(seen[1], size_t{2});
+  EXPECT_EQ(*f.entries[1].FindString("role"), std::string("assistant"));
+  EXPECT_TRUE(f.entries[1].FindList("tool_calls") != nullptr);
+  // And before the event that tells the calls started.
+  size_t first_tool_start = 0;
+  ASSERT_TRUE(IndexOf(f.events, "tool_start", 0, &first_tool_start));
+  EXPECT_TRUE(f.entry_events[1] <= first_tool_start);  // it is the next event
+  f.waiting.Finish("a", "A");
+  f.waiting.Finish("b", "B");
+  ASSERT_TRUE(f.Finish());
+  EXPECT_TRUE(EntriesOf(f) == WithoutSystem(f.Get().messages()));
+}
+
+MINISWE_TEST(Agent_FailedAndAbortedMessagesAreEntriesToo) {
+  Fixture f;
+  // A reply cut short by an error, kept as a partial one; then a reply that is aborted
+  // while its call runs, so that the call gets its result from the abort.
+  f.config.max_retries = 0;
+  f.model.script = {{.status = 400}, Calls({Wait("a")}), Text("unreached")};
+  f.Prompt("one");
+  ASSERT_TRUE(f.Finish());
+  EXPECT_TRUE(f.Status() == RunResult::Status::kModelError);
+  f.Prompt("two");
+  ASSERT_TRUE(RunUntil([&] { return f.waiting.running.size() == 1; }));
+  f.Get().Abort();
+  ASSERT_TRUE(f.Finish());
+  EXPECT_TRUE(f.Status() == RunResult::Status::kAborted);
+  EXPECT_TRUE(EntriesOf(f) == WithoutSystem(f.Get().messages()));
+  const base::DictValue& last = f.entries.back();
+  EXPECT_EQ(*last.FindString("role"), std::string("tool"));
+  EXPECT_EQ(*last.FindString("content"), std::string("Operation aborted"));
+  bool partial = false;
+  for (const base::DictValue& entry : f.entries)
+    partial |= entry.FindDict("extra") && entry.FindDict("extra")->FindBool("partial") == true;
+  EXPECT_TRUE(partial);
+}
+
+MINISWE_TEST(Agent_SetHistoryContinuesAnEarlierConversation) {
+  // With and without a compaction in it, a second agent sends what the first would have.
+  for (const bool compacted : {false, true}) {
+    Fixture first;
+    first.Tight();
+    if (compacted) {
+      TalkUntilFull(first);
+      first.model.script = {Text("SUMMARY"), Text("epsilon")};
+      first.Prompt("omega");
+    } else {
+      first.model.script = {Text("beta"), Text("delta")};
+      first.Prompt("alpha");
+      ASSERT_TRUE(first.Finish());
+      first.Prompt("gamma");
+    }
+    ASSERT_TRUE(first.Finish());
+    EXPECT_EQ(Records(first), static_cast<size_t>(compacted));
+    base::ListValue history = first.Get().messages().Clone();
+    first.model.script = {Text("eta")};
+    first.Prompt("zeta");
+    ASSERT_TRUE(first.Finish());
+
+    Fixture second;
+    second.Tight();
+    second.Get().SetHistory(std::move(history));
+    EXPECT_TRUE(second.entries.empty());  // what was there is not news
+    second.model.script = {Text("eta")};
+    second.Prompt("zeta");
+    ASSERT_TRUE(second.Finish());
+    const size_t last = first.model.server.requests().size() - 1;
+    EXPECT_TRUE(SentMessages(first, last) == SentMessages(second, 0));
+    EXPECT_EQ(second.entries.size(), size_t{2});  // zeta and eta only
+  }
+}
+
+MINISWE_TEST(Agent_SetHistoryReplacesThePromptAndDropsWhatWaits) {
+  base::ScopedTempDir dir;
+  ASSERT_TRUE(dir.CreateUniqueTempDir());
+  Fixture f;
+  f.config.output_path = dir.GetPath().Append("run.json");
+  f.model.script = {Text("beta"), Text("delta")};
+  f.Prompt("alpha");
+  ASSERT_TRUE(f.Finish());
+  f.Get().Steer("queued");
+  f.Get().FollowUp("also queued");
+  const int calls = f.Get().n_calls();
+  f.entries.clear();
+  f.Get().SetHistory({});
+  EXPECT_EQ(f.Get().messages().size(), size_t{0});
+  EXPECT_TRUE(f.entries.empty());
+  f.Prompt("new");
+  ASSERT_TRUE(f.Finish());
+  // Only the new message; the totals go on.
+  EXPECT_EQ(Join(f.Sent(1)), std::string("user:new\n"));
+  EXPECT_EQ(*f.Body(1).FindList("messages")->front().GetDict().FindString("content"),
+            std::string("system"));
+  EXPECT_EQ(f.Get().n_calls(), calls + 1);
+  EXPECT_EQ(f.entries.size(), size_t{2});
+  // The trajectory holds the new conversation, not the old one.
+  std::string json;
+  ASSERT_TRUE(base::ReadFileToString(f.config.output_path, &json));
+  const auto trajectory = base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
+  ASSERT_TRUE(trajectory.has_value());
+  const base::ListValue* messages = trajectory->FindList("messages");
+  ASSERT_TRUE(messages != nullptr && messages->size() == 3);
+  EXPECT_EQ(*(*messages)[1].GetDict().FindString("content"), std::string("new"));
+
+  // A history from elsewhere gets this agent's prompt.
+  base::ListValue other;
+  other.Append(base::DictValue().Set("role", "system").Set("content", ""));
+  other.Append(base::DictValue().Set("role", "user").Set("content", "old question"));
+  f.Get().SetHistory(std::move(other));
+  EXPECT_EQ(*f.Get().messages()[0].GetDict().FindString("content"), std::string("system"));
 }

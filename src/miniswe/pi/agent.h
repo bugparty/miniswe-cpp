@@ -92,6 +92,12 @@ struct Event {
 /// Abort(), but must not destroy the agent.
 using EventCallback = base::RepeatingCallback<void(const Event&)>;
 
+/// Called for each message and compaction record that enters the history, in order and
+/// never for the system message, as soon as it is there: a reply before any of its calls
+/// is prepared or approved, a record after its tokens_after was set. Synchronous, on the
+/// agent's sequence; it must not call the agent.
+using EntryCallback = base::RepeatingCallback<void(const base::DictValue& entry)>;
+
 struct RunResult {
   enum class Status { kStopped, kAborted, kModelError, kLimitsExceeded, kTimeExceeded };
   Status status = Status::kStopped;
@@ -140,6 +146,13 @@ class Agent {
   /// call in the history gets a result. A compaction in progress stops and changes
   /// nothing. Does nothing when not running.
   void Abort();
+
+  /// Replaces the history: element 0 is a system message, whose text is replaced by the
+  /// configured prompt; an empty list starts afresh. Only when not running. Queued
+  /// messages are dropped; steps, cost and time go on counting. The entry callback is not
+  /// run for what is given.
+  void SetHistory(base::ListValue history);
+  void SetEntryCallback(EntryCallback callback) { entry_callback_ = std::move(callback); }
 
   void SetLimits(int step_limit, double cost_limit);
   const AgentConfig& config() const { return config_; }
@@ -223,6 +236,7 @@ class Agent {
   AgentConfig config_;
   const ApproveCallback approve_;
   const EventCallback events_;
+  EntryCallback entry_callback_;
   const base::TimeTicks start_time_ = base::TimeTicks::Now();
 
   base::ListValue messages_;  ///< append-only
