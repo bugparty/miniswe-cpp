@@ -660,7 +660,7 @@ void Session::OnEventInner(const Event& event) {
     case Event::Type::kToolExecutionEnd:
       EndLine();
       Print((event.is_error ? "failed: " : "done: ") + call_labels_[event.tool_call_id] + "\n" +
-            SanitizeForTerminal(Collapse(event.text)));
+            Collapse(agent::SanitizeOutput(event.text)));
       break;
     case Event::Type::kCompactionStart:
       compaction_active_ = true;

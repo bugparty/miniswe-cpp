@@ -463,6 +463,16 @@ MINISWE_TEST(Session_LongOutputIsCollapsedOnScreenOnly) {
   EXPECT_TRUE(Has(f.LastSent(1), "\n50\n"));
 }
 
+MINISWE_TEST(Session_WindowsLineEndsAreHiddenInOutputButNotInACommand) {
+  Fixture f;
+  f.model.script = {Calls({Bash("printf 'one\\r\\n\\033[31mtwo\\033[0m\\r\\n' #\r")}), Text("done")};
+  f.answers = {""};
+  ASSERT_TRUE(f.Run());
+  EXPECT_TRUE(Has(f.screen, "\none\ntwo\n"));
+  EXPECT_TRUE(Has(f.screen, "#\\u000d"));  // the command, as it is approved
+  EXPECT_TRUE(Has(f.LastSent(1), "one\r\n"));  // the model gets it as it is
+}
+
 MINISWE_TEST(Session_FixesABugInARepository) {
   Fixture f;
   f.options.yolo = true;

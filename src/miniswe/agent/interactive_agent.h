@@ -95,6 +95,12 @@ class InteractiveAgent : public DefaultAgent {
 /// must not be able to disguise the command the user is asked to approve.
 std::string SanitizeForTerminal(std::string_view text);
 
+/// The same for what a command printed or a file holds, where Windows line ends and colors
+/// are common and only disturb: CR before a line end, color sequences and the "erase to the
+/// end of the line" that comes with them are left out. Everything else, also a CR inside a
+/// line, stays visible. Not for what the user is asked to approve.
+std::string SanitizeOutput(std::string_view text);
+
 /// Display text of a history message (upstream's get_content_string).
 std::string ContentString(const base::DictValue& message);
 

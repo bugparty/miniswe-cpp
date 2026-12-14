@@ -65,6 +65,28 @@ std::string SanitizeForTerminal(std::string_view text) {
   return out;
 }
 
+std::string SanitizeOutput(std::string_view text) {
+  std::string out;
+  for (size_t i = 0; i < text.size();) {
+    if (text[i] == '\r') {
+      const size_t end = text.find_first_not_of('\r', i);
+      const bool line_end = end == std::string_view::npos || text[end] == '\n';
+      if (!line_end) out.append(text.substr(i, end - i));
+      i = end == std::string_view::npos ? text.size() : end;
+      continue;
+    }
+    if (text.substr(i, 2) == "\x1b[") {
+      const size_t end = text.find_first_not_of("0123456789;:", i + 2);
+      if (end != std::string_view::npos && (text[end] == 'm' || text[end] == 'K')) {
+        i = end + 1;
+        continue;
+      }
+    }
+    out += text[i++];
+  }
+  return SanitizeForTerminal(out);
+}
+
 std::string ContentString(const base::DictValue& message) {
   std::string out;
   auto add = [&](const std::string& text) {
@@ -144,7 +166,10 @@ void InteractiveAgent::AddMessages(base::ListValue messages) {
       display.kind = Display::Kind::kMessage;
       display.title = SanitizeForTerminal(name) + ":";
     }
-    display.text = SanitizeForTerminal(ContentString(m));
+    // A reply holds the commands that the user approves: nothing is left out there.
+    const std::string content = ContentString(m);
+    display.text = display.kind == Display::Kind::kStep ? SanitizeForTerminal(content)
+                                                        : SanitizeOutput(content);
     io_.print.Run(display);
   }
   DefaultAgent::AddMessages(std::move(messages));

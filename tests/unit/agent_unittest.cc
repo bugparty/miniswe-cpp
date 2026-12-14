@@ -120,6 +120,20 @@ MINISWE_TEST(UpstreamPromptsRender) {
 MINISWE_TEST(TerminalOutputCannotHideCharacters) {
   EXPECT_EQ(SanitizeForTerminal("rm -rf x\rls\x1b[2K\n\tok \xe2\x80\xae"),
             std::string("rm -rf x\\u000dls\\u001b[2K\n\tok \\u202e"));
+  EXPECT_EQ(SanitizeForTerminal("ls\r\n"), std::string("ls\\u000d\n"));
+}
+
+MINISWE_TEST(CommandOutputLosesOnlyLineEndsAndColors) {
+  EXPECT_EQ(SanitizeOutput("a\r\n\r\nb\r\r\nc\r"), std::string("a\n\nb\nc"));
+  EXPECT_EQ(SanitizeOutput("\x1b[01;31m\x1b[Kerror\x1b[m\x1b[K: \x1b[38:5:1mx\x1b[0m\n"),
+            std::string("error: x\n"));
+  // What could cover or hide text stays visible, and so does a sequence without an end.
+  EXPECT_EQ(SanitizeOutput("10%\r20%\n"), std::string("10%\\u000d20%\n"));
+  EXPECT_EQ(SanitizeOutput("\x1b[2J\x1b[1A\x1b[?25l\x1b]0;t\x07"),
+            std::string("\\u001b[2J\\u001b[1A\\u001b[?25l\\u001b]0;t\\u0007"));
+  EXPECT_EQ(SanitizeOutput("x\x1b[31"), std::string("x\\u001b[31"));
+  EXPECT_EQ(SanitizeOutput("\r\x1b[31mred"), std::string("\\u000dred"));
+  EXPECT_EQ(SanitizeOutput(""), std::string(""));
 }
 
 MINISWE_TEST(DotenvLines) {
