@@ -9,9 +9,35 @@ $ miniswe --harness=pi --base-url=... --model=...
 sum.sh
 [bash]
 bash sum.sh 2 3
-Run it? Enter = yes, text = reject with a comment, /h = help
->
+
+Steering: and add a test
+Alt+Up to edit the queued messages
+Waiting for your approval
+Run it? Enter = yes, text = no and why, Esc = stop, /y = stop asking
+? 
+/work/demo | session 3f2a91c0 | confirm
+in 12k  out 3.4k  $0.012  context 12.3% of 128k  some-model
 ```
+
+## In the terminal
+
+The conversation scrolls as ordinary output and stays after the program ends. The lines at the bottom are redrawn, and you can type there at any time, also while the agent works.
+
+| Key | Effect |
+| --- | --- |
+| Enter | sends; while the agent works, the message steers it: it is delivered after the running tools |
+| Alt+Enter | while the agent works: a follow-up, delivered when it would stop |
+| Alt+Up | takes the queued messages back into the box |
+| Esc | stops the agent or a compaction; queued messages return to the box |
+| Shift+Enter, Ctrl+J | a new line. Shift+Enter needs a terminal that reports it |
+| Up, Down | move; in the first and last row, earlier messages |
+| Ctrl+C | clears the box; if it is empty, stops the agent; twice within half a second quits |
+| Ctrl+D, `/quit` | quits (Ctrl+D only with an empty box) |
+| Ctrl+Z | suspends; `fg` brings it back |
+
+A pasted text never sends itself; a long one is shown as `[paste #1 +123 lines]` and sent in full. `/h`, `/y` and `/c` work at any time, `/compact` and `/new` only when the agent is idle.
+
+**`--plain`** asks line by line instead, for screen readers and recordings. So does the program by itself when input or output is not a terminal, with `TERM=dumb`, in a window under 40 x 10, and with `--exit-immediately`.
 
 ## How it differs from the default agent
 
@@ -29,7 +55,9 @@ Run it? Enter = yes, text = reject with a comment, /h = help
 
 In confirm mode (the default) `bash`, `edit`, `write`, and `read` outside the working directory wait for you: Enter runs the call, any text rejects it and is sent to the model as its result. `/y` stops asking, `/c` asks again. End of input never approves. `--yolo` runs everything unasked. **This is not a sandbox**; the working-directory rule for `read` is a courtesy.
 
-Ctrl+C while the agent works stops it and returns to the `>` prompt. Ctrl+C at any prompt, including an approval, quits. An empty line at `>` quits. With `--exit-immediately`, or when standard input is not a terminal, the program ends when the agent stops.
+The box becomes the question only when it is empty and no key was pressed for 0.7 s, so that an Enter meant for a message does not approve a command. Until then, what you type is a message. If there is text in the box, send or clear it, or press Tab to put it aside; it returns after the answer. Enter approves only with nothing typed. Esc stops the run without running the call.
+
+With `--plain`, Ctrl+C while the agent works stops it and returns to the `>` prompt; at any prompt, including an approval, it quits, as does an empty line at `>`. With `--exit-immediately`, or when standard input is not a terminal, the program ends when the agent stops.
 
 ## Context files
 
@@ -83,15 +111,16 @@ A conversation that another program has open is refused. A damaged file is refus
 
 The library is `pi`. `pi::Agent` (`pi/agent.h`) is the loop: `Prompt`, `Continue`, `Steer`, `FollowUp`, `Compact`, `Abort`, with events like pi's and more for retries and compaction. It runs no tool unless its approval callback allows it. `pi::Tool` (`pi/tool.h`) is the interface for further tools, and `pi::Session` (`pi/session.h`) is the conversation the program uses. `pi::SessionStore` (`pi/session_store.h`) reads and writes the saved ones.
 
-`Steer` and `FollowUp` cannot be used from the keyboard yet.
-
 ## Differences from pi
 
-Only the core harness is ported: no session tree (`/tree`, `/fork`, `/clone`), session names or search, skills, prompt templates, extensions, MCP, full-screen interface, RPC mode, other provider APIs or images. Other differences:
+Only the core harness is ported: no session tree (`/tree`, `/fork`, `/clone`), session names or search, skills, prompt templates, extensions, MCP, RPC mode, other provider APIs or images. Other differences:
 
 | Topic | Here |
 | --- | --- |
 | Approval | asked by default; pi runs tools directly |
+| Terminal | no full-screen mode, Markdown, completion, expanding of output, themes or own key settings |
+| Ctrl+C | also stops the agent; in pi only Esc does |
+| Resizing the window | redraws the bottom lines; pi clears the scrollback and prints everything again. In a terminal that cuts lines instead of wrapping them, narrowing can lose a few of the last lines from the screen |
 | Token estimate for compaction | by kinds of characters; pi divides the length by 4 |
 | Compaction after an answer | waits for the next message; pi compacts at once |
 | Fuzzy matching in `edit` | of Unicode NFKC only the fullwidth ASCII forms, because the Foundation has no ICU |

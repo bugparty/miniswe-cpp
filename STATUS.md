@@ -47,6 +47,8 @@ A review of the pi code by `meta/muse-ember-1.1:free`, checked by hand, found th
 
 With saved conversations (2026-12-13): all eight test programs passed in Release, Debug, ASan and UBSan. A script drove the program in a pseudo-terminal against a local scripted model: `SIGKILL` during a command, then `--continue`, where the command had run once and the model got the note about it; a second program refused; `--resume`, `--session` from another directory, `/new`, `--no-session`; a damaged file, a missing directory and wrong options refused. Not tried with a live model or after a power cut.
 
+With the interactive terminal (2026-12-13): all ten test programs passed in Release, Debug, ASan and UBSan, among them `terminal_unittests` (39 cases) and `terminal_ui_tests` (33, the real program in a pseudo-terminal). By hand in tmux with a local Qwen4-35B-A3B, sandboxed: a small fix with approval, rejection by text, `/y`, two changes of the window size with no line lost or doubled, Ctrl+Z and `fg`, `--continue`, a pasted text of several lines in Chinese, a long paste, Ctrl+D. Not tried: other terminals (so Shift+Enter only in tests), SSH, a terminal that cuts lines on a resize (only a model of one), screen readers.
+
 Not verified: long realistic tasks, overflow errors of providers other than OpenRouter (their texts are taken from pi), the limit prompts on a real terminal, CI, coverage.
 
 The environment gained `CommandRequest::stream_only`; `DefaultAgent`'s history helpers moved to `agent/chat_history` without a change in behaviour.

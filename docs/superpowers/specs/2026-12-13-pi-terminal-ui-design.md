@@ -74,7 +74,7 @@ When a call needs approval, it is shown as today and the working line becomes `W
 2. the question has been on the screen for 700 ms,
 3. no key was pressed for 700 ms.
 
-Until then keys go on to the message, Enter sends it as steering, and the line says `Approval needed: send or clear your text, or press Tab to answer now`. Tab puts the text aside; it returns after the answer. Then:
+Until then keys go on to the message, Enter sends it as steering, and the line says `Approval needed: send or clear your text, or press Tab to answer now`. Tab puts the text aside; it returns after the answer. After Tab, Enter approves only once 700 ms have passed: who typed Tab to complete a word has not seen the question. Then:
 
 ```text
 Run it? Enter = yes, text = no and why, Esc = stop, /y = stop asking

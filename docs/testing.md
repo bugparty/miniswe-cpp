@@ -52,8 +52,10 @@ They need `/bin/bash` and util-linux `setsid`; no root, network or Docker. The t
 
 | Program | Coverage |
 | --- | --- |
+| `terminal_unittests` | keys (every split position, both keyboard protocols, pastes, broken UTF-8); the editor (rows, wide characters, history, paste marks); the live block against a model of a terminal, with random text and window sizes |
 | `pi_unittests` | truncation, edit matching with fuzzy fallback, paths, output accumulation, with cases from pi's tests; compaction: token estimate, what is cut, prompts, overflow errors |
 | `pi_integration_tests` | the four tools on real files and commands (ranges, special files, edits, long and endless output, timeout, cancellation); the agent loop against a streaming mock model (order of results, parallelism, queues, truncated replies, aborts, blocking without approval, retries, limits, compaction and recovery from an overflow, trajectory); the session with scripted answers (approval, end of input, interrupts, `/compact`, fixing a bug); prompt and context files. Needs `MINISWE_INTEGRATION_TESTS` |
+| `terminal_ui_tests` | the `miniswe` program in a pseudo-terminal against the mock model: steering and the queue, what may approve a command and what may not, pastes, window sizes, Ctrl+Z, and the state of the terminal after each way out. Needs `MINISWE_INTEGRATION_TESTS` |
 
 ## Coverage
-`tools/coverage.sh <build-dir> <report-file>` builds with Clang source-based coverage, runs all tests, prints line coverage per file of `src/` and writes the `llvm-cov` report that the SonarQube workflow uploads. It downloads `llvm-cov` and `llvm-profdata` of the pinned Clang's revision, checked by SHA-256. The `miniswe` program itself is not started by any test.
+`tools/coverage.sh <build-dir> <report-file>` builds with Clang source-based coverage, runs all tests, prints line coverage per file of `src/` and writes the `llvm-cov` report that the SonarQube workflow uploads. It downloads `llvm-cov` and `llvm-profdata` of the pinned Clang's revision, checked by SHA-256. Of the `miniswe` program only the interactive terminal is tested.
