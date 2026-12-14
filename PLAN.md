@@ -4,7 +4,7 @@ The product roadmap is [ROADMAP.md](ROADMAP.md) (M0-M10).
 
 **Authorized milestone: M3, port mini-SWE-agent** (owner's specification of 2026-12-06, summarized in roadmap section 8). Implemented; awaiting review. Do not start M4.
 
-**Also authorized (2026-12-12): a port of pi's agent harness**, outside the milestone list ([design](docs/superpowers/specs/2026-12-12-pi-harness-design.md), [plan](docs/superpowers/plans/2026-12-12-pi-harness.md), [ADR 0004](docs/adr/0004-pi-harness-beside-the-default-agent.md)). Core harness only. Context compaction was added on the same day ([design](docs/superpowers/specs/2026-12-12-pi-compaction-design.md), [plan](docs/superpowers/plans/2026-12-12-pi-compaction.md)). Implemented; awaiting review.
+**Also authorized (2026-12-12): a port of pi's agent harness**, outside the milestone list ([design](docs/superpowers/specs/2026-12-12-pi-harness-design.md), [plan](docs/superpowers/plans/2026-12-12-pi-harness.md), [ADR 0004](docs/adr/0004-pi-harness-beside-the-default-agent.md)). Core harness only. Context compaction was added on the same day ([design](docs/superpowers/specs/2026-12-12-pi-compaction-design.md), [plan](docs/superpowers/plans/2026-12-12-pi-compaction.md)), and saving and resuming conversations on 2026-12-13 ([design](docs/superpowers/specs/2026-12-13-pi-sessions-design.md), [plan](docs/superpowers/plans/2026-12-13-pi-sessions.md)). Implemented; awaiting review.
 
 | Milestone | State |
 | --- | --- |

@@ -27,7 +27,7 @@ Not part of this: going back to an earlier point of a conversation (`/tree`, `/f
 | `--no-session` | nothing is saved |
 | `/new` at `>` | ends this session and starts another |
 
-The four options exclude each other and need `--harness=pi`. `--resume` needs a terminal. With `--task` the text is sent as the next message; without it the program goes straight to `>`.
+The four options exclude each other and need `--harness=pi`. `--resume` needs a terminal; with nothing to choose from it starts a new session, like `--continue`. With `--task` the text is sent as the next message; without it the program goes straight to `>`.
 
 ```text
 $ miniswe --harness=pi --resume

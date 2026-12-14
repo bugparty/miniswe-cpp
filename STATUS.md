@@ -23,8 +23,8 @@ Same host as below. All eight test programs passed in Release, Debug (DCHECKs), 
 
 | Program | Cases |
 | --- | --- |
-| `pi_unittests` | 32 |
-| `pi_integration_tests` (tools, agent loop, session, compaction) | 78 |
+| `pi_unittests` | 47 |
+| `pi_integration_tests` (tools, agent loop, session, compaction) | 90 |
 | the six earlier programs | 17, 20, 19, 43, 38, 31 |
 
 Sanitizers do not instrument the prebuilt Foundation. `pi_integration_tests` also passed 24 runs, eight at once, in Release and in ASan. The `miniswe --harness=pi` program was driven by a script through a pseudo-terminal against a local scripted model: context file, streamed reply, read, approval of bash and edit, rejection, `/y`, Ctrl+C during a command and return to the prompt, a second message, quitting, trajectory. That script is not part of the repository. The numbers of this paragraph are from before compaction was added.
@@ -44,6 +44,8 @@ Live, 2026-12-13, free models on OpenRouter, `--yolo` inside a bubblewrap sandbo
 After each compaction the model still knew two rules from the first message and the files read. The next request had, by the provider's count, 15350, 12836 and 104991 tokens. One summary named functions that do not exist: as in pi, the summarizer sees only the first 2000 characters of a tool result. The runs found one bug, fixed since: an extra blank line when a streamed piece ended with a newline. It is fixed.
 
 A review of the pi code by `meta/muse-ember-1.1:free`, checked by hand, found three more defects, now fixed: the file tools cut a path at a NUL byte and so changed another file; `read` gave a self-contradicting size for a long first line that is not UTF-8; a command ended by the environment's default deadline was reported as timed out after 0 seconds. All eight test programs passed after these fixes in Release, Debug, ASan and UBSan. A second pass over the loop and session, and a review by a local Qwen4-35B-A3B, found two more, also fixed and tested in Release: `max_parallel_tools` of 0 hung, and `edit` dropped one of two replacements when `edits` was an object and another stood beside it.
+
+With saved conversations (2026-12-13): all eight test programs passed in Release, Debug, ASan and UBSan. A script drove the program in a pseudo-terminal against a local scripted model: `SIGKILL` during a command, then `--continue`, where the command had run once and the model got the note about it; a second program refused; `--resume`, `--session` from another directory, `/new`, `--no-session`; a damaged file, a missing directory and wrong options refused. Not tried with a live model or after a power cut.
 
 Not verified: long realistic tasks, overflow errors of providers other than OpenRouter (their texts are taken from pi), the limit prompts on a real terminal, CI, coverage.
 

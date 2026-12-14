@@ -27,8 +27,8 @@
 
 **Files:** create `src/miniswe/pi/session_store.cc` (the header exists); `CMakeLists.txt`; test `tests/unit/pi_unittest.cc`.
 
-- [ ] Tests: round trip of user, assistant with calls, tool, partial and compaction entries (equal `base::Value`s, `first_kept` back to the same index); the stored record has `firstKeptEntryId` and no index; no file before the first `Append()`; modes; incomplete last line removed, a complete last line without newline kept; errors that name the line for: not JSON, wrong parent, newer version, a tool result without its call, a call without a result that is not at the end, unknown `firstKeptEntryId`, not a session; missing results at the end added once and written; a partial reply's calls need none; a second `Open()` from a child process fails; `a/b` and `a-b`; `FindSession()` exact, prefix, ambiguous, none; a failing write gives `error()` and no further writes.
-- [ ] Implement, pass, commit.
+- [x] Tests: round trip of user, assistant with calls, tool, partial and compaction entries (equal `base::Value`s, `first_kept` back to the same index); the stored record has `firstKeptEntryId` and no index; no file before the first `Append()`; modes; incomplete last line removed, a complete last line without newline kept; errors that name the line for: not JSON, wrong parent, newer version, a tool result without its call, a call without a result that is not at the end, unknown `firstKeptEntryId`, not a session; missing results at the end added once and written; a partial reply's calls need none; a second `Open()` from a child process fails; `a/b` and `a-b`; `FindSession()` exact, prefix, ambiguous, none; a failing write gives `error()` and no further writes.
+- [x] Implement, pass, commit.
 
 ### Task 2: Agent
 
@@ -38,8 +38,8 @@
 - `using EntryCallback = base::RepeatingCallback<void(const base::DictValue& entry)>;` and `void SetEntryCallback(EntryCallback)`: run after a message or compaction record was added to the history, in order, never for the system message, and for a reply before any of its calls is prepared.
 - `void SetHistory(base::ListValue history)`: only when not running. Replaces the history; element 0 is a system message whose text is replaced by the configured prompt. An empty list starts afresh. Queued messages are dropped; the totals and limits go on counting. The callback is not run.
 
-- [ ] Tests: the sequence of entries for a run with calls and a compaction equals `messages()` without the system message; a reply's entry comes before its tool starts; the request after `SetHistory()` of an earlier agent's history equals the one the earlier agent would send, with and without a compaction; after `SetHistory({})` the next request holds only the new message.
-- [ ] Implement, pass, commit.
+- [x] Tests: the sequence of entries for a run with calls and a compaction equals `messages()` without the system message; a reply's entry comes before its tool starts; the request after `SetHistory()` of an earlier agent's history equals the one the earlier agent would send, with and without a compaction; after `SetHistory({})` the next request holds only the new message.
+- [x] Implement, pass, commit.
 
 ### Task 3: Session and options
 
@@ -47,11 +47,11 @@
 
 **Produces:** `void Session::SetStore(std::unique_ptr<SessionStore> store)` before `Run()`; `Run("")` goes straight to the `>` prompt; `SessionOptions::sessions` (`base::FilePath`, the root for `/new`; empty with `--no-session`); `const SessionStore* store() const`.
 
-- [ ] Tests: a session saved by one `Session` goes on in another; its last exchange is shown, sanitized; `/new` starts a second file and leaves the first alone, and works without a store; a failed write is told once and the conversation goes on.
-- [ ] Options as in the spec, with usage errors for combinations; the list; the session chosen before the context files are read; the id told at the end if there is a file. Without `HOME` nothing is saved, and the user is told.
-- [ ] Implement, pass, commit.
+- [x] Tests: a session saved by one `Session` goes on in another; its last exchange is shown, sanitized; `/new` starts a second file and leaves the first alone, and works without a store; a failed write is told once and the conversation goes on.
+- [x] Options as in the spec, with usage errors for combinations; the list; the session chosen before the context files are read; the id told at the end if there is a file. Without `HOME` nothing is saved, and the user is told.
+- [x] Implement, pass, commit.
 
 ### Task 4: Documents and verification
 
-- [ ] `docs/pi.md` (sessions, what the files contain, how to delete them, differences from pi), `STATUS.md`, `PLAN.md`.
-- [ ] The real program in a pseudo-terminal against a scripted model, with `SIGKILL` during a command; Release, Debug, ASan, UBSan.
+- [x] `docs/pi.md` (sessions, what the files contain, how to delete them, differences from pi), `STATUS.md`, `PLAN.md`.
+- [x] The real program in a pseudo-terminal against a scripted model, with `SIGKILL` during a command; Release, Debug, ASan, UBSan.

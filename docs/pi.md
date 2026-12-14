@@ -59,15 +59,35 @@ A summary loses detail, including the wording of your first message. It takes on
 
 The size is what the provider reported with the last reply, plus an estimate for what came after it. The estimate does not know the model's tokenizer: in a [measurement](superpowers/specs/2026-12-12-pi-compaction-design.md#token-estimate) it was off by 11% in the median.
 
+## Saved conversations
+
+Every conversation is saved as it goes on, so it can be continued after the program ended, also when it was killed.
+
+| Input | Effect |
+| --- | --- |
+| `--continue` | goes on with the latest conversation of the working directory |
+| `--resume` | lists the latest 20 of the working directory to choose from |
+| `--session=ID` | goes on with this one, in the directory it was held in; the start of the id is enough |
+| `--no-session` | saves nothing |
+| `/new` at the `>` prompt | starts another conversation; the limits go on counting |
+
+With `--task` the text is sent as the next message, otherwise the program goes straight to `>`. The system prompt is built anew, so changes to `AGENTS.md` count. Model, approval mode, context window and limits come from the options, not from the saved conversation, and steps, cost and time start from zero.
+
+**If the program ended while a command ran**, the model is told that the command may have run completely, partly or not at all. The program never repeats it by itself.
+
+**What is saved:** your messages, the replies, the commands with their output, and the contents of the files that were read, in `~/.config/miniswe/sessions/`, one file per conversation, readable only by you. That can include secrets. Nothing is deleted automatically: delete the files you do not want to keep.
+
+A conversation that another program has open is refused. A damaged file is refused too, with the line that is wrong; only an incomplete last line, which a kill can leave, is dropped. If a conversation can no longer be written, for example because the disk is full, you are told and it goes on unsaved.
+
 ## Using it from C++
 
-The library is `pi`. `pi::Agent` (`pi/agent.h`) is the loop: `Prompt`, `Continue`, `Steer`, `FollowUp`, `Compact`, `Abort`, with events like pi's and more for retries and compaction. It runs no tool unless its approval callback allows it. `pi::Tool` (`pi/tool.h`) is the interface for further tools, and `pi::Session` (`pi/session.h`) is the conversation the program uses.
+The library is `pi`. `pi::Agent` (`pi/agent.h`) is the loop: `Prompt`, `Continue`, `Steer`, `FollowUp`, `Compact`, `Abort`, with events like pi's and more for retries and compaction. It runs no tool unless its approval callback allows it. `pi::Tool` (`pi/tool.h`) is the interface for further tools, and `pi::Session` (`pi/session.h`) is the conversation the program uses. `pi::SessionStore` (`pi/session_store.h`) reads and writes the saved ones.
 
 `Steer` and `FollowUp` cannot be used from the keyboard yet.
 
 ## Differences from pi
 
-Only the core harness is ported: no session tree, resume, skills, prompt templates, extensions, MCP, full-screen interface, RPC mode, other provider APIs or images. Other differences:
+Only the core harness is ported: no session tree (`/tree`, `/fork`, `/clone`), session names or search, skills, prompt templates, extensions, MCP, full-screen interface, RPC mode, other provider APIs or images. Other differences:
 
 | Topic | Here |
 | --- | --- |
@@ -79,6 +99,8 @@ Only the core harness is ported: no session tree, resume, skills, prompt templat
 | Command environment | the `LocalEnvironment` allowlist; no `PI_*` variables |
 | File names | no macOS screenshot-name variants, no `file://` URLs |
 | File tools | regular files only |
+| Saved conversations | not readable by pi; only the owner can read them; one program at a time; a damaged line is an error; the model is not restored |
+| A call interrupted by the end of the program | the model is told that it may have run; pi says `No result provided` |
 | Saved command output | at most 256 MiB |
 | Background processes of a command | killed if they still hold its output when the shell exits, and the model is told |
 | Context files in nested Git worktrees | the main repository's file is not skipped |
