@@ -17,6 +17,10 @@ Current milestone: M3 implemented, in review; M2 in review. Build: Release and D
 | M2 | - | Gate covered by the tests and measurements below |
 | M3 | - | Gate covered with a mock model; one small live run |
 
+## Directories of the harnesses, 2026-12-14
+
+`agent/` and `pi/` became `harness/mini/` and `harness/pi/`, and what both use moved to `harness/common/` ([ADR 0006](docs/adr/0006-harness-directories.md)). No change in behaviour. All ten test programs passed in Debug, and from a clean clone in Release, ASan and UBSan.
+
 ## Foundation v0.2.0, 2026-12-14
 
 It brings ICU with its data inside the library. All ten test programs passed in Debug, and from a clean clone in Release, ASan and UBSan. `miniswe` grew from 13.8 to 25.4 MB stripped, the packed release from 6.5 to 11.5 MB, most of it ICU's data (10.8 MB); it still needs only glibc 2.17. The CI workflows have the new hashes but have not run.
