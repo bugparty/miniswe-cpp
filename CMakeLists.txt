@@ -120,7 +120,8 @@ target_link_libraries(template_renderer PRIVATE foundation::foundation)
 add_library(terminal STATIC
   src/miniswe/terminal/editor.cc
   src/miniswe/terminal/key_decoder.cc
-  src/miniswe/terminal/live_screen.cc)
+  src/miniswe/terminal/live_screen.cc
+  src/miniswe/terminal/menu.cc)
 target_include_directories(terminal PUBLIC "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}")
 target_link_libraries(terminal PUBLIC foundation::foundation)
 

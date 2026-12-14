@@ -38,6 +38,10 @@ class Editor {
   /// With the pastes in full.
   std::string text() const;
   bool empty() const { return items_.empty(); }
+  /// Whether the cursor stands after the last character.
+  bool cursor_at_end() const { return cursor_ == items_.size(); }
+  /// Whether a paste is in the text, shown as a mark.
+  bool has_paste() const;
   /// The cursor goes to the end. Control characters other than tab and line end are
   /// dropped.
   void SetText(std::string_view text);

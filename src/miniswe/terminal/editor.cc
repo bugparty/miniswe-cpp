@@ -109,6 +109,10 @@ Editor::Rows Editor::Layout(int max_rows) const {
   return rows;
 }
 
+bool Editor::has_paste() const {
+  return std::any_of(items_.begin(), items_.end(), [](const Item& item) { return item.paste != 0; });
+}
+
 std::string Editor::text() const {
   std::string out;
   for (const Item& item : items_) out += item.text;

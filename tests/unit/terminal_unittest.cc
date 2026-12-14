@@ -17,6 +17,7 @@
 #include "miniswe/terminal/editor.h"
 #include "miniswe/terminal/key_decoder.h"
 #include "miniswe/terminal/live_screen.h"
+#include "miniswe/terminal/menu.h"
 #include "miniswe/terminal/width.h"
 #include "tests/terminal_model.h"
 #include "tests/test_util.h"
@@ -680,6 +681,212 @@ MINISWE_TEST(EditorSetTextAndHeight) {
   EXPECT_EQ(Joined(rows), std::string("0|1|2"));
   EXPECT_EQ(rows.cursor_row, 0);
   EXPECT_EQ(tall.Layout(1).rows.size(), static_cast<size_t>(1));
+}
+
+// ---------------------------------------------------------------------------------------
+// Menu
+
+/// The entries of the command table, in its order.
+std::vector<Menu::Entry> CommandEntries() {
+  std::vector<Menu::Entry> entries;
+  for (const char* name :
+       {"resume", "session", "thinking", "new", "compact", "y", "c", "h", "quit"}) {
+    entries.push_back({name, name, std::string("About ") + name, ""});
+  }
+  return entries;
+}
+
+std::string SelectedValue(const Menu& menu) {
+  const Menu::Entry* entry = menu.selected();
+  return entry ? entry->value : std::string("<none>");
+}
+
+MINISWE_TEST(Menu_ExactNameWins) {
+  Menu menu;
+  menu.Open(CommandEntries(), "h");
+  ASSERT_TRUE(menu.open());
+  EXPECT_EQ(SelectedValue(menu), std::string("h"));
+  menu.Move(1);
+  EXPECT_EQ(SelectedValue(menu), std::string("thinking"));
+  menu.Open(CommandEntries(), "c");
+  EXPECT_EQ(SelectedValue(menu), std::string("c"));
+  menu.Move(1);
+  EXPECT_EQ(SelectedValue(menu), std::string("compact"));
+  // The filter is narrowed in place and the selection goes back to the first.
+  menu.SetFilter("th");
+  EXPECT_EQ(SelectedValue(menu), std::string("thinking"));
+  menu.SetFilter("RES");
+  EXPECT_EQ(SelectedValue(menu), std::string("resume"));
+}
+
+MINISWE_TEST(Menu_EqualRanksKeepTheOrder) {
+  Menu menu;
+  menu.Open(CommandEntries(), "");
+  std::string seen;
+  for (int i = 0; i < 9; ++i) {
+    seen += SelectedValue(menu) + " ";
+    menu.Move(1);
+  }
+  EXPECT_EQ(seen, std::string("resume session thinking new compact y c h quit "));
+  // Three entries that match a filter equally stay in their order.
+  std::vector<Menu::Entry> same = {{"b2", "xa", "", ""}, {"b1", "ya", "", ""},
+                                   {"b3", "za", "", ""}};
+  menu.Open(same, "a");
+  EXPECT_EQ(SelectedValue(menu), std::string("b2"));
+  menu.Move(1);
+  EXPECT_EQ(SelectedValue(menu), std::string("b1"));
+  menu.Move(1);
+  EXPECT_EQ(SelectedValue(menu), std::string("b3"));
+}
+
+MINISWE_TEST(Menu_WrapsAround) {
+  Menu menu;
+  menu.Open(CommandEntries(), "");
+  menu.Move(-1);
+  EXPECT_EQ(SelectedValue(menu), std::string("quit"));
+  menu.Move(1);
+  EXPECT_EQ(SelectedValue(menu), std::string("resume"));
+  menu.Move(1);
+  menu.Move(-1);
+  EXPECT_EQ(SelectedValue(menu), std::string("resume"));
+}
+
+MINISWE_TEST(Menu_ShowsFiveAndTheCount) {
+  Menu menu;
+  const Style plain(false);
+  menu.Open(CommandEntries(), "");
+  std::vector<std::string> rows = menu.Rows(plain);
+  ASSERT_TRUE(rows.size() == 6);
+  EXPECT_TRUE(rows[0].find("\xe2\x86\x92 resume") != std::string::npos);
+  EXPECT_TRUE(rows[1].find("session") != std::string::npos);
+  EXPECT_TRUE(rows[1].find("\xe2\x86\x92") == std::string::npos);
+  EXPECT_TRUE(rows[5].find("(1/9)") != std::string::npos);
+  for (int i = 0; i < 6; ++i) menu.Move(1);
+  EXPECT_EQ(SelectedValue(menu), std::string("c"));
+  rows = menu.Rows(plain);
+  ASSERT_TRUE(rows.size() == 6);
+  int arrows = 0;
+  for (size_t i = 0; i < 5; ++i) {
+    if (rows[i].find("\xe2\x86\x92") != std::string::npos) {
+      ++arrows;
+      EXPECT_TRUE(rows[i].find("About c") != std::string::npos);
+    }
+  }
+  EXPECT_EQ(arrows, 1);
+  EXPECT_TRUE(rows[5].find("(7/9)") != std::string::npos);
+  // At the end the window stops at the last entry.
+  for (int i = 0; i < 7; ++i) menu.Move(-1);
+  EXPECT_EQ(SelectedValue(menu), std::string("quit"));
+  rows = menu.Rows(plain);
+  EXPECT_TRUE(rows[4].find("quit") != std::string::npos);
+  EXPECT_TRUE(rows[5].find("(9/9)") != std::string::npos);
+  // Five entries or fewer have no count.
+  menu.SetFilter("re");
+  EXPECT_TRUE(menu.Rows(plain).size() <= 5);
+  menu.Open({{"a", "a", "", ""}, {"b", "b", "", ""}, {"c", "c", "", ""}, {"d", "d", "", ""},
+             {"e", "e", "", ""}},
+            "");
+  EXPECT_EQ(menu.Rows(plain).size(), size_t{5});
+}
+
+MINISWE_TEST(Menu_NoMatchIsClosed) {
+  Menu menu;
+  menu.Open(CommandEntries(), "zzz");
+  EXPECT_FALSE(menu.open());
+  EXPECT_TRUE(menu.selected() == nullptr);
+  EXPECT_TRUE(menu.Rows(Style(false)).empty());
+  menu.Move(1);  // nothing to move
+  menu.SetFilter("h");
+  EXPECT_TRUE(menu.open());
+  menu.Close();
+  EXPECT_FALSE(menu.open());
+  EXPECT_TRUE(menu.selected() == nullptr);
+  menu.Open({}, "");
+  EXPECT_FALSE(menu.open());
+}
+
+MINISWE_TEST(Menu_WideLabelsAlign) {
+  Menu menu;
+  menu.Open({{"a", "ab", "first", ""},
+             {"b", "\xe4\xb8\x96\xe7\x95\x8c\xe4\xb8\x96", "second", ""},
+             {"c", "x", "third", ""}},
+            "");
+  const std::vector<std::string> rows = menu.Rows(Style(false));
+  ASSERT_TRUE(rows.size() == 3);
+  std::vector<int> columns;
+  for (const std::string& row : rows) {
+    const size_t at = std::min({row.find("first"), row.find("second"), row.find("third")});
+    columns.push_back(ColumnsOf(std::string_view(row).substr(0, at)));
+  }
+  EXPECT_EQ(columns[0], columns[1]);
+  EXPECT_EQ(columns[1], columns[2]);
+  EXPECT_EQ(columns[0], 4 + 6 + 2);  // the margin, the widest label, the gap
+  // A long label is cut, and the description still starts in one column.
+  menu.Open({{"a", std::string(50, 'x'), "first", ""}, {"b", "y", "second", ""}}, "");
+  const std::vector<std::string> cut = menu.Rows(Style(false));
+  ASSERT_TRUE(cut.size() == 2);
+  const int first = ColumnsOf(std::string_view(cut[0]).substr(0, cut[0].find("first")));
+  const int second = ColumnsOf(std::string_view(cut[1]).substr(0, cut[1].find("second")));
+  EXPECT_EQ(first, second);
+  EXPECT_EQ(first, 4 + 32);
+  // Without a description there is nothing to line up, and the label stays whole.
+  menu.Open({{"a", std::string(50, 'x'), "", ""}}, "");
+  EXPECT_EQ(menu.Rows(Style(false))[0], "  \xe2\x86\x92 " + std::string(50, 'x'));
+}
+
+MINISWE_TEST(Menu_SearchesAlso) {
+  Menu menu;
+  menu.Open({{"3f2a91c0", "12-13 18:40  fix the parser", "", "3f2a91c0"},
+             {"77be0000", "12-12 09:15  add a test", "", "77be0000"}},
+            "77b");
+  ASSERT_TRUE(menu.open());
+  EXPECT_EQ(SelectedValue(menu), std::string("77be0000"));
+  // The id is not shown, the label is.
+  EXPECT_TRUE(menu.Rows(Style(false))[0].find("77b") == std::string::npos);
+  // Several words must all match, in any of the two texts.
+  menu.SetFilter("parser 3f2");
+  EXPECT_EQ(SelectedValue(menu), std::string("3f2a91c0"));
+  menu.SetFilter("parser 77b");
+  EXPECT_FALSE(menu.open());
+}
+
+MINISWE_TEST(Fuzzy_PrefersTheContiguousMatch) {
+  const std::optional<double> opus = FuzzyScore("opus", "openrouter/anthropic/claude-opus");
+  ASSERT_TRUE(opus.has_value());
+  EXPECT_TRUE(*opus < -28.0 && *opus > -28.4);  // the run at the end, not o-p-u-s scattered
+  EXPECT_TRUE(!FuzzyScore("opusx", "openrouter/anthropic/claude-opus").has_value());
+  EXPECT_TRUE(!FuzzyScore("sp", "ps").has_value());  // in this order
+  EXPECT_TRUE(!FuzzyScore("abc", "ab").has_value());
+  EXPECT_EQ(FuzzyScore("", "anything"), std::optional<double>(0.0));
+  // Case does not matter; the whole text beats a start; a start beats the middle.
+  const std::optional<double> exact = FuzzyScore("Hello", "hello");
+  const std::optional<double> start = FuzzyScore("hel", "hello");
+  const std::optional<double> middle = FuzzyScore("ell", "hello");
+  ASSERT_TRUE(exact && start && middle);
+  EXPECT_TRUE(*exact < *start);
+  EXPECT_TRUE(*start < *middle);
+  // A word start beats the same letters inside a word.
+  EXPECT_TRUE(*FuzzyScore("c", "x-c") < *FuzzyScore("c", "xxc"));
+}
+
+MINISWE_TEST(EditorCursorAtEndAndPasteMark) {
+  Editor editor;
+  EXPECT_TRUE(editor.cursor_at_end());
+  EXPECT_FALSE(editor.has_paste());
+  Type(editor, "ab");
+  EXPECT_TRUE(editor.cursor_at_end());
+  editor.Handle(Code(Key::Code::kLeft));
+  EXPECT_FALSE(editor.cursor_at_end());
+  editor.Handle(Code(Key::Code::kEnd));
+  EXPECT_TRUE(editor.cursor_at_end());
+  editor.Handle(Paste(std::string(1200, 'x')));
+  EXPECT_TRUE(editor.has_paste());
+  editor.Clear();
+  EXPECT_FALSE(editor.has_paste());
+  editor.Handle(Paste("short"));  // short pastes are plain text
+  EXPECT_FALSE(editor.has_paste());
+  editor.SetText("abc");
+  EXPECT_TRUE(editor.cursor_at_end());
 }
 
 // ---------------------------------------------------------------------------------------
