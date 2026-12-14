@@ -20,9 +20,9 @@ namespace {
 /// minja renders an unknown variable as nothing; fail instead.
 class StrictContext : public minja::Context {
  public:
-  using minja::Context::Context;
+  using Context::Context;
   bool contains(const minja::Value& key) override {
-    if (minja::Context::contains(key)) return true;
+    if (Context::contains(key)) return true;
     throw std::runtime_error("undefined template variable " + key.dump());
   }
 };
