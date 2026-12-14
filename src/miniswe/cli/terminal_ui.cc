@@ -556,6 +556,7 @@ std::string TerminalUi::UsageLine() {
 terminal::LiveScreen::Block TerminalUi::BuildBlock() {
   terminal::LiveScreen::Block block;
   const pi::Agent& agent = session_->agent();
+  block.rows.emplace_back();  // apart from the conversation
   for (const std::string& text : agent.steering())
     block.rows.push_back(style_.Dim("Steering: " + OneLine(text.substr(0, text.find('\n')))));
   for (const std::string& text : agent.follow_up())
