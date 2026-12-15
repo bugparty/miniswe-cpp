@@ -126,6 +126,13 @@ add_library(terminal STATIC
 target_include_directories(terminal PUBLIC "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}")
 target_link_libraries(terminal PUBLIC foundation::foundation)
 
+# ACP (Agent Client Protocol): JSON-RPC over a pair of file descriptors.
+add_library(acp STATIC
+  src/miniswe/acp/connection.cc
+  src/miniswe/acp/json_line.cc)
+target_include_directories(acp PUBLIC "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}")
+target_link_libraries(acp PUBLIC foundation::foundation)
+
 # What the two agent harnesses share. They do not depend on each other.
 add_library(harness_common STATIC
   src/miniswe/harness/common/chat_history.cc
@@ -202,6 +209,12 @@ add_executable(pi_unittests
   tests/unit/unittest_main.cc)
 target_link_libraries(pi_unittests PRIVATE pi)
 add_test(NAME pi_unittests COMMAND pi_unittests)
+
+add_executable(acp_unittests
+  tests/unit/acp_unittest.cc
+  tests/integration/environment_integration_main.cc)
+target_link_libraries(acp_unittests PRIVATE acp)
+add_test(NAME acp_unittests COMMAND acp_unittests)
 
 add_executable(environment_integration_tests
   tests/integration/environment_integration_test.cc
