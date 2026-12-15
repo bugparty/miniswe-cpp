@@ -32,6 +32,7 @@
 #include "miniswe/harness/common/user_io.h"
 #include "miniswe/harness/pi/commands.h"
 #include "miniswe/harness/pi/session.h"
+#include "miniswe/harness/pi/session_view.h"
 #include "miniswe/harness/pi/session_store.h"
 #include "tests/integration/mock_model.h"
 #include "tests/loop_util.h"
@@ -2106,5 +2107,144 @@ MINISWE_TEST(Session_HelpListsTheCommands) {
   for (const CommandInfo& command : Commands()) {
     EXPECT_TRUE(Has(g.screen, std::string("/") + command.name));
     EXPECT_TRUE(Has(g.screen, command.description));
+  }
+}
+
+namespace {
+
+/// What a view was told, one line per call, and what it answers.
+struct ViewLog {
+  std::vector<std::string> lines;
+  std::deque<ApprovalAnswer> approvals;  ///< the answers; kCancel when exhausted
+  std::deque<std::optional<std::string>> messages;  ///< nullopt when exhausted
+  std::vector<Notice> notices;
+};
+
+class RecordingView : public SessionView {
+ public:
+  explicit RecordingView(ViewLog* log) : log_(log) {}
+
+  void OnUserMessage(const std::string& text) override { Log("user " + text); }
+  void OnReplyDelta(const std::string& text, bool thinking) override {
+    Log(std::string(thinking ? "thought " : "delta ") + text);
+  }
+  void OnReplyEnd() override { Log("reply_end"); }
+  void OnToolStart(const std::string& id, const std::string& name,
+                   const std::string& arguments) override {
+    Log("tool_start " + name);
+  }
+  void OnToolEnd(const std::string& id, bool is_error, const std::string& output) override {
+    Log(std::string("tool_end ") + (is_error ? "1" : "0"));
+  }
+  void OnNotice(const Notice& notice) override {
+    log_->notices.push_back(notice);
+    Log("notice " + notice.text);
+  }
+  void OnResumed(const std::string& session_id, const base::FilePath& cwd,
+                 const base::ListValue& messages) override {
+    Log("resumed");
+  }
+  void RequestApproval(ApprovalRequest request,
+                       base::OnceCallback<void(ApprovalAnswer)> answer) override {
+    Log("approval " + request.tool_name);
+    ApprovalAnswer given;
+    if (!log_->approvals.empty()) {
+      given = log_->approvals.front();
+      log_->approvals.pop_front();
+    }
+    Later(std::move(answer), std::move(given));
+  }
+  void AskMessage(Input answer) override {
+    Log("ask_message");
+    std::optional<std::string> line;
+    if (!log_->messages.empty()) {
+      line = log_->messages.front();
+      log_->messages.pop_front();
+    }
+    Later(std::move(answer), std::move(line));
+  }
+  void AskLine(const std::string& prompt, Input answer) override {
+    Log("ask_line " + prompt);
+    Later(std::move(answer), std::nullopt);
+  }
+
+ private:
+  void Log(const std::string& line) {
+    log_->lines.push_back(line);
+    Poke();
+  }
+  template <typename Callback, typename Value>
+  static void Later(Callback callback, Value value) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(std::move(callback), std::move(value)));
+  }
+
+  ViewLog* const log_;
+};
+
+/// A session of |f| that reports to a RecordingView.
+void UseView(Fixture& f, ViewLog* log) {
+  openai::ChatCompletionRequest request;
+  request.model = f.model_name;
+  f.session = std::make_unique<Session>(
+      f.client.get(), f.env.get(), std::move(request), f.command, f.config, f.options,
+      std::vector<ContextFile>(), "/nonexistent-home", std::make_unique<RecordingView>(log));
+}
+
+/// Whether |lines| holds |wanted| in this order, not necessarily next to each other.
+bool HasInOrder(const std::vector<std::string>& lines, const std::vector<std::string>& wanted) {
+  size_t next = 0;
+  for (const std::string& line : lines) {
+    if (next < wanted.size() && line == wanted[next]) ++next;
+  }
+  return next == wanted.size();
+}
+
+}  // namespace
+
+MINISWE_TEST(PiSessionViewReportsATurn) {
+  Fixture f;
+  f.options.follow_up = true;
+  ViewLog log;
+  log.messages = {"do it", std::nullopt};
+  log.approvals = {{ApprovalAnswer::Kind::kAllow, ""}};
+  UseView(f, &log);
+  f.model.script = {Calls({Bash("echo hi")}), Text("done")};
+  ASSERT_TRUE(f.Run(""));
+  EXPECT_TRUE(f.result->status == RunResult::Status::kStopped);
+  const bool in_order =
+      HasInOrder(log.lines, {"ask_message", "tool_start bash", "approval bash", "tool_end 0",
+                             "delta done", "reply_end", "ask_message"});
+  if (!in_order) std::fprintf(stderr, "the view was told:\n%s", Join(log.lines).c_str());
+  EXPECT_TRUE(in_order);
+}
+
+MINISWE_TEST(PiSessionViewRejectAndCommand) {
+  {
+    Fixture f;
+    ViewLog log;
+    log.approvals = {{ApprovalAnswer::Kind::kCommand, "/y"}};
+    UseView(f, &log);
+    f.model.script = {Calls({Bash("touch ran")}), Text("done")};
+    ASSERT_TRUE(f.Run());
+    EXPECT_TRUE(f.Exists("ran"));
+    EXPECT_TRUE(f.session->yolo());
+    bool told = false;
+    for (const Notice& notice : log.notices)
+      told |= notice.kind == Notice::Kind::kInfo && Has(notice.text, "yolo");
+    EXPECT_TRUE(told);
+    // Asked once: after the command the session is in yolo mode.
+    EXPECT_EQ(CountOf(Join(log.lines), "approval bash"), size_t{1});
+  }
+  {
+    Fixture f;
+    ViewLog log;
+    log.approvals = {{ApprovalAnswer::Kind::kReject, "not now"}};
+    UseView(f, &log);
+    f.model.script = {Calls({Bash("touch no")}), Text("done")};
+    ASSERT_TRUE(f.Run());
+    EXPECT_FALSE(f.Exists("no"));
+    EXPECT_TRUE(Has(f.LastSent(1),
+                    "The user rejected this call with the following message: not now"));
   }
 }

@@ -149,6 +149,7 @@ add_library(pi STATIC
   src/miniswe/harness/pi/session.cc
   src/miniswe/harness/pi/session_store.cc
   src/miniswe/harness/pi/system_prompt.cc
+  src/miniswe/harness/pi/text_view.cc
   src/miniswe/harness/pi/tool.cc
   src/miniswe/harness/pi/tools/bash_tool.cc
   src/miniswe/harness/pi/tools/edit_diff.cc
