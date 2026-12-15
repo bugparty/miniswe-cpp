@@ -160,10 +160,10 @@ Model, limits and `--yolo` come from the command line and the environment. The c
 | ACP | Here |
 | --- | --- |
 | `session/new` | `cwd` must be an absolute, existing directory: where commands run and where `AGENTS.md` and the saved conversations are looked up. One session at a time; a new or resumed one closes the open one |
-| `session/prompt` | text blocks are joined; a `resource_link` becomes a line `[name](uri)`; other blocks are `-32602`. A text starting with `/` goes to `/compact`, `/session`, `/thinking`, `/y` and `/c`; `/new` and `/resume` are refused |
+| `session/prompt` | text blocks are joined; a `resource_link` becomes a line `[name](uri)`; other blocks are `-32602`. Answered at once as commands: `/h`, `/y`, `/c`, `/compact`, `/thinking` and `/session` (without an argument). `/new` and `/resume` are refused. Any other text, an unknown `/foo` too, goes to the model as a message |
 | `delivery` | unstable RFD #1261, may change. Top-level parameter of a prompt sent while the agent works: `steer` is delivered after the running tools, `queue` (or none) when the agent would stop. The response comes when the agent takes the message. `$/cancel_request` withdraws it (`-32800`) |
-| `session/cancel`, `session/close` | stop the run; queued prompts get `-32800`, an open permission request is cancelled; after close the id gives `-32002` |
-| `session/list`, `session/resume` | the saved conversations of a directory, newest first (50); resume by exact id and in the same `cwd`, with a replay of the history if `replayFrom` is `start` |
+| `session/cancel`, `session/close` | stop the run; queued prompts get `-32800`, an open permission request is cancelled; after close the id gives `-32002`, and closing an id that is not open is answered with `{}` |
+| `session/list`, `session/resume` | the saved conversations, newest first (50): of the `cwd` if there is one, of every directory if it is omitted or null; resume by exact id and in the same `cwd`, with a replay of the history if `replayFrom` is `start` |
 | approval | `session/request_permission` with `allow_once`, `allow_always` and `reject_once`; `allow_always` switches to yolo. The `edit` and `write` calls carry a diff |
 | config options | `mode` (`confirm`, `yolo`) and `thinking` (the levels of `/thinking`), set with `session/set_config_option` |
 | state | `running`, `requires_action`, `idle` with `end_turn`, `cancelled`, `max_turn_requests` (a step, cost or time limit ends the turn, not the session) or `error` |
