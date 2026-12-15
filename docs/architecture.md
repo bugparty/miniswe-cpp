@@ -51,4 +51,12 @@ miniswe --harness=pi -> pi::Session (approval, conversation)
                         pi::Tool: bash -> Environment;  read, edit, write -> files, on the ThreadPool
 ```
 
+`pi::Session` talks to its user through `pi::SessionView` (structured events: message chunks, tool calls, approval requests, notices, state). `pi::TextView` renders them as text for the terminal and the plain mode; `cli/pi_acp` (`PiAcp`) renders them as ACP v2 messages (`--acp`, [pi.md](pi.md#acp)). The library `acp` (`src/miniswe/acp/`) is JSON-RPC over stdio with the v2 connection rules and depends only on the Foundation ([ADR 0007](adr/0007-acp-v2-and-the-session-view.md)).
+
+```text
+PiTerminalUi / plain mode (TextView) --+
+                                       +-- pi::SessionView -- pi::Session
+PiAcp -> acp::Connection (stdio) ------+
+```
+
 See [environment.md](environment.md) and [process-management.md](process-management.md).

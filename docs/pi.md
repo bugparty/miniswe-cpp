@@ -147,9 +147,34 @@ If `/resume` cannot open a conversation, you are told why and the present one go
 
 A conversation that another program has open is refused. A damaged file is refused too, with the line that is wrong; only an incomplete last line, which a kill can leave, is dropped. If a conversation can no longer be written, for example because the disk is full, you are told and it goes on unsaved.
 
+## ACP
+
+`miniswe --harness=pi --acp` speaks the [Agent Client Protocol](https://agentclientprotocol.com) **version 2** (schema `v2.0.0-beta.6`) on stdin and stdout, so a client draws the interface. Tested with [acptui](https://pypi.org/project/acptui/) 0.11.1 (`uv tool install acptui==0.11.1`):
+
+```sh
+acptui run -- miniswe --harness=pi --acp --base-url=... --model=...
+```
+
+Model, limits and `--yolo` come from the command line and the environment. The client chooses the conversation, so `--task`, `--plain`, `--continue`, `--resume` and `--session` are refused with `--acp`. Diagnostics go to stderr; stdout carries only protocol messages. End of input stops a running command and ends the program.
+
+| ACP | Here |
+| --- | --- |
+| `session/new` | `cwd` must be an absolute, existing directory: where commands run and where `AGENTS.md` and the saved conversations are looked up. One session at a time; a new or resumed one closes the open one |
+| `session/prompt` | text blocks are joined; a `resource_link` becomes a line `[name](uri)`; other blocks are `-32602`. A text starting with `/` goes to `/compact`, `/session`, `/thinking`, `/y` and `/c`; `/new` and `/resume` are refused |
+| `delivery` | unstable RFD #1261, may change. Top-level parameter of a prompt sent while the agent works: `steer` is delivered after the running tools, `queue` (or none) when the agent would stop. The response comes when the agent takes the message. `$/cancel_request` withdraws it (`-32800`) |
+| `session/cancel`, `session/close` | stop the run; queued prompts get `-32800`, an open permission request is cancelled; after close the id gives `-32002` |
+| `session/list`, `session/resume` | the saved conversations of a directory, newest first (50); resume by exact id and in the same `cwd`, with a replay of the history if `replayFrom` is `start` |
+| approval | `session/request_permission` with `allow_once`, `allow_always` and `reject_once`; `allow_always` switches to yolo. The `edit` and `write` calls carry a diff |
+| config options | `mode` (`confirm`, `yolo`) and `thinking` (the levels of `/thinking`), set with `session/set_config_option` |
+| state | `running`, `requires_action`, `idle` with `end_turn`, `cancelled`, `max_turn_requests` (a step, cost or time limit ends the turn, not the session) or `error` |
+
+Also sent: reply and thinking chunks, tool call updates, `usage_update`, `compaction_update`, notices.
+
+**Not supported:** ACP v1, MCP servers, images and other non-text prompt content, `auth/*`, elicitation, `session/fork`, `session/delete`, `session/set_title`, `tool_call/cancel`, remote transports, the `mini` harness, `/new` and `/resume` as prompt text. The hunks of a diff have placeholder line numbers and `write` always says `modify`. The trajectory file (`--output`) is shared by all sessions of the process. Decisions: [ADR 0007](adr/0007-acp-v2-and-the-session-view.md).
+
 ## Using it from C++
 
-The library is `pi`. `pi::Agent` (`harness/pi/agent.h`) is the loop: `Prompt`, `Continue`, `Steer`, `FollowUp`, `Compact`, `Abort`, with events like pi's and more for retries and compaction. It runs no tool unless its approval callback allows it. `pi::Tool` (`harness/pi/tool.h`) is the interface for further tools, and `pi::Session` (`harness/pi/session.h`) is the conversation the program uses. `pi::SessionStore` (`harness/pi/session_store.h`) reads and writes the saved ones.
+The library is `pi`. `pi::Agent` (`harness/pi/agent.h`) is the loop: `Prompt`, `Continue`, `Steer`, `FollowUp`, `Compact`, `Abort`, with events like pi's and more for retries and compaction. It runs no tool unless its approval callback allows it. `pi::Tool` (`harness/pi/tool.h`) is the interface for further tools, and `pi::Session` (`harness/pi/session.h`) is the conversation the program uses. `pi::SessionStore` (`harness/pi/session_store.h`) reads and writes the saved ones. The session reports what happens through `pi::SessionView` (`harness/pi/session_view.h`); `pi::TextView` renders it as text for the terminal, `cli/pi_acp` as ACP.
 
 ## Differences from pi
 

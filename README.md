@@ -4,7 +4,7 @@
 
 It works with **any OpenAI-compatible Chat Completions API** that supports tool calls: OpenAI, OpenRouter, a local server such as Ollama, and others. It is one self-contained binary; no Python or Node needed. It is a port of [mini-SWE-agent](https://github.com/SWE-agent/mini-swe-agent) 2.4.6 (commit `04d809ceab9df28f9adaed044884180159172930`), which does everything through Bash and has no other tools.
 
-A second way of working is built in: `--harness=pi` is a port of [pi](https://github.com/earendil-works/pi)'s core agent harness, with `read`, `bash`, `edit` and `write` tools and a conversation that goes on after each answer. It asks before acting in the same way. See [the pi harness](docs/pi.md).
+A second way of working is built in: `--harness=pi` is a port of [pi](https://github.com/earendil-works/pi)'s core agent harness, with `read`, `bash`, `edit` and `write` tools and a conversation that goes on after each answer. It asks before acting in the same way. `--harness=pi --acp` makes it an [ACP](https://agentclientprotocol.com) v2 agent for a client such as acptui. See [the pi harness](docs/pi.md).
 
 [Quick start](#quick-start) · [How the agent works](docs/agent.md) · [Releases](https://github.com/bugparty/miniswe-cpp/releases)
 
