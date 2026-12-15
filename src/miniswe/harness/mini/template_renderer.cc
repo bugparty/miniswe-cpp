@@ -5,7 +5,7 @@
 /// Built with -fexceptions -frtti (see CMakeLists.txt). Do not include Foundation headers
 /// here: the Foundation libraries have no type information to link against.
 
-#include "miniswe/agent/template_renderer.h"
+#include "miniswe/harness/mini/template_renderer.h"
 
 #include <exception>
 #include <memory>
@@ -14,15 +14,15 @@
 
 #include "minja/minja.hpp"
 
-namespace miniswe::agent {
+namespace miniswe::mini {
 namespace {
 
 /// minja renders an unknown variable as nothing; fail instead.
 class StrictContext : public minja::Context {
  public:
-  using minja::Context::Context;
+  using Context::Context;
   bool contains(const minja::Value& key) override {
-    if (minja::Context::contains(key)) return true;
+    if (Context::contains(key)) return true;
     throw std::runtime_error("undefined template variable " + key.dump());
   }
 };
@@ -45,4 +45,4 @@ TemplateResult RenderJinja(const std::string& source,
   }
 }
 
-}  // namespace miniswe::agent
+}  // namespace miniswe::mini

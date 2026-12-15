@@ -1,39 +1,23 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
 
-#include "miniswe/agent/default_agent.h"
+#include "miniswe/harness/mini/default_agent.h"
 
 #include <sys/utsname.h>
 
 #include <algorithm>
 #include <utility>
 
-#include "base/files/file_util.h"
 #include "base/functional/bind.h"
-#include "base/json/json_writer.h"
 #include "base/task/single_thread_task_runner.h"
+#include "miniswe/harness/common/chat_history.h"
+#include "miniswe/harness/common/shell_command.h"
 
-namespace miniswe::agent {
+namespace miniswe::mini {
 namespace {
 
 constexpr char kVersion[] = "miniswe-cpp (port of mini-swe-agent 2.4.6)";
 constexpr char kTrajectoryFormat[] = "mini-swe-agent-1.1";
-
-/// |value| pretty-printed, continuation lines starting with |indent|. Newlines inside JSON
-/// strings are escaped, so every newline in the text is layout.
-std::optional<std::string> PrettyJson(base::ValueView value, std::string_view indent) {
-  std::optional<std::string> json =
-      base::WriteJsonWithOptions(value, base::JSONWriter::OPTIONS_PRETTY_PRINT);
-  if (!json) return std::nullopt;
-  if (json->ends_with('\n')) json->pop_back();
-  std::string out;
-  out.reserve(json->size() + json->size() / 4);
-  for (char c : *json) {
-    out += c;
-    if (c == '\n') out += indent;
-  }
-  return out;
-}
 
 double Now() { return base::Time::Now().InSecondsFSinceUnixEpoch(); }
 
@@ -49,120 +33,6 @@ Flow ExitFlow(const std::string& status) {
   Flow flow;
   flow.messages = ListOf(ExitMessage(status, "", status));
   return flow;
-}
-
-openai::ChatMessage ToChatMessage(const base::DictValue& m) {
-  openai::ChatMessage out;
-  const std::string* role = m.FindString("role");
-  const std::string* content = m.FindString("content");
-  const std::string text = content ? *content : std::string();
-  if (role && *role == "system") {
-    out = openai::ChatMessage::System(text);
-  } else if (role && *role == "assistant") {
-    out = openai::ChatMessage::Assistant(text);
-    if (!content) out.content.reset();
-  } else if (role && *role == "tool") {
-    const std::string* id = m.FindString("tool_call_id");
-    out = openai::ChatMessage::Tool(id ? *id : "", text);
-  } else {
-    out = openai::ChatMessage::User(text);
-  }
-  if (const base::ListValue* calls = m.FindList("tool_calls")) {
-    for (const base::Value& v : *calls) {
-      const base::DictValue& c = v.GetDict();
-      openai::ToolCall call;
-      if (const std::string* id = c.FindString("id")) call.id = *id;
-      if (const base::DictValue* f = c.FindDict("function")) {
-        if (const std::string* name = f->FindString("name")) call.name = *name;
-        if (const std::string* args = f->FindString("arguments")) call.arguments = *args;
-      }
-      out.tool_calls.push_back(std::move(call));
-    }
-  }
-  // Provider fields of an assistant turn go back as received, like upstream's model_dump.
-  if (role && *role == "assistant") {
-    for (const auto [key, value] : m) {
-      if (key != "role" && key != "content" && key != "tool_calls" && key != "extra" &&
-          !value.is_none())
-        out.extra.Set(key, value.Clone());
-    }
-  }
-  return out;
-}
-
-base::DictValue ResponseToDict(const openai::ChatCompletion& c) {
-  base::DictValue usage;
-  if (c.usage) {
-    if (c.usage->prompt_tokens)
-      usage.Set("prompt_tokens", static_cast<double>(*c.usage->prompt_tokens));
-    if (c.usage->completion_tokens)
-      usage.Set("completion_tokens", static_cast<double>(*c.usage->completion_tokens));
-    if (c.usage->total_tokens)
-      usage.Set("total_tokens", static_cast<double>(*c.usage->total_tokens));
-    if (c.usage->cost) usage.Set("cost", *c.usage->cost);
-  }
-  base::ListValue choices;
-  for (const auto& choice : c.choices) {
-    base::ListValue calls;
-    for (const auto& call : choice.message.tool_calls) {
-      calls.Append(base::DictValue()
-                       .Set("id", call.id)
-                       .Set("type", "function")
-                       .Set("function", base::DictValue()
-                                            .Set("name", call.name)
-                                            .Set("arguments", call.arguments)));
-    }
-    base::DictValue message = choice.message.extra.Clone();
-    message.Set("role", "assistant");
-    if (choice.message.content) message.Set("content", choice.message.Text());
-    else message.Set("content", base::Value());
-    if (choice.message.reasoning_content)
-      message.Set("reasoning_content", *choice.message.reasoning_content);
-    if (!calls.empty()) message.Set("tool_calls", std::move(calls));
-    choices.Append(base::DictValue()
-                       .Set("index", choice.index)
-                       .Set("finish_reason", choice.finish_reason_raw)
-                       .Set("message", std::move(message)));
-  }
-  return base::DictValue()
-      .Set("id", c.id)
-      .Set("model", c.model)
-      .Set("choices", std::move(choices))
-      .Set("usage", std::move(usage));
-}
-
-bool IsRetryable(const openai::ChatError& error) {
-  using openai::ErrorCategory;
-  const int status = error.http_status.value_or(0);
-  switch (error.category) {
-    case ErrorCategory::kNetwork:
-    case ErrorCategory::kDns:
-    case ErrorCategory::kRateLimited:
-    case ErrorCategory::kTimeout:
-    case ErrorCategory::kIncomplete:
-    case ErrorCategory::kJsonParse:
-    case ErrorCategory::kSseParse:
-      return true;
-    case ErrorCategory::kHttp:
-      return status >= 500 || status == 408 || status == 409 || status == 425;
-    case ErrorCategory::kProviderApi:
-      return status < 400 || status >= 500;
-    default:
-      return false;  // configuration, authentication, bad request, cancelled...
-  }
-}
-
-/// A short synchronous write on the agent's sequence. The rename keeps the previous file
-/// whole if the process dies; there is deliberately no fsync (milliseconds per step, and
-/// a run log need not survive a power cut). The temporary file is created with mode 0600.
-bool WriteTrajectory(const base::FilePath& path, const std::string& json) {
-  base::FilePath temporary;
-  if (!base::CreateDirectory(path.DirName()) ||
-      !base::CreateTemporaryFileInDir(path.DirName(), &temporary))
-    return false;
-  if (base::WriteFile(temporary, json) && base::ReplaceFile(temporary, path, nullptr)) return true;
-  base::DeleteFile(temporary);
-  return false;
 }
 
 }  // namespace
@@ -207,7 +77,8 @@ void DefaultAgent::Run(std::string task, RunCallback on_done) {
 
   struct utsname u = {};
   uname(&u);
-  template_vars_ = {{"task", DecodeOutput(task)}, {"system", u.sysname},   {"release", u.release},
+  template_vars_ = {{"task", harness::DecodeOutput(task)},
+                    {"system", u.sysname},   {"release", u.release},
                     {"version", u.version},    {"machine", u.machine},  {"node", u.nodename}};
   auto system = RenderTemplate(config_.system_template, template_vars_);
   auto instance = RenderTemplate(config_.instance_template, template_vars_);
@@ -345,7 +216,8 @@ void DefaultAgent::SendQuery() {
   ++attempt_;
   openai::ChatCompletionRequest request = model_.Clone();
   request.messages.clear();
-  for (const base::Value& m : messages_) request.messages.push_back(ToChatMessage(m.GetDict()));
+  for (const base::Value& m : messages_)
+    request.messages.push_back(harness::ToChatMessage(m.GetDict()));
   request.tools.clear();
   request.tools.push_back(BashTool());
   // The client reports every outcome asynchronously, so |request_| is set before it runs.
@@ -366,7 +238,7 @@ void DefaultAgent::OnResponse(openai::CompletionResult result) {
   if (!result.ok() || !choice) {
     openai::ChatError error = result.error.value_or(openai::ChatError{
         .category = openai::ErrorCategory::kJsonParse, .message = "response has no choices"});
-    if (IsRetryable(error) && attempt_ < config_.model_attempts) {
+    if (harness::IsRetryable(error) && attempt_ < config_.model_attempts) {
       const base::TimeDelta backoff = base::Seconds(1 << std::min(attempt_ - 1, 20));
       retry_timer_.Start(
           FROM_HERE, std::clamp(backoff, config_.retry_min_delay, config_.retry_max_delay),
@@ -374,7 +246,7 @@ void DefaultAgent::OnResponse(openai::CompletionResult result) {
       return;
     }
     // Upstream records the exception in an exit message and re-raises.
-    const std::string text = DecodeOutput(
+    const std::string text = harness::DecodeOutput(
         std::string(openai::ErrorCategoryToString(error.category)) + ": " + error.message);
     base::DictValue message = ExitMessage("ModelError", "", text);
     message.FindDict("extra")->Set("exception_str", text);
@@ -406,14 +278,14 @@ void DefaultAgent::OnResponse(openai::CompletionResult result) {
     message.Set("extra", base::DictValue()
                              .Set("interrupt_type", "FormatError")
                              .Set("cost", cost)
-                             .Set("response", ResponseToDict(completion)));
+                             .Set("response", harness::ResponseToDict(completion)));
     flow.messages = ListOf(std::move(message));
     std::move(pending_query_).Run(base::unexpected(std::move(flow)));
     return;
   }
 
   cost_ += cost;
-  base::DictValue response = ResponseToDict(completion);
+  base::DictValue response = harness::ResponseToDict(completion);
   base::DictValue message =
       response.FindList("choices")->front().GetDict().FindDict("message")->Clone();
   base::ListValue action_list;
@@ -470,7 +342,7 @@ void DefaultAgent::RunNextAction() {
     std::move(pending_outputs_).Run(std::move(outputs_), std::nullopt);
     return;
   }
-  running_command_ = CommandFor(command_, actions_[outputs_.size()].command);
+  running_command_ = harness::CommandFor(command_, actions_[outputs_.size()].command);
   command_handle_ = environment_->Execute(
       running_command_, environment::OutputCallback(),
       base::BindOnce(&DefaultAgent::OnCommandDone, StepWeakPtr()));
@@ -600,22 +472,9 @@ base::DictValue DefaultAgent::Serialize() const {
 bool DefaultAgent::Save() {
   if (config_.output_path.empty()) return true;
   save_error_.clear();
-  while (message_json_.size() < messages_.size()) {
-    std::optional<std::string> message = PrettyJson(messages_[message_json_.size()], "      ");
-    if (!message) break;
-    message_json_.push_back(std::move(*message));
-  }
-  std::optional<std::string> info = PrettyJson(Info(), "   ");
-  bool saved = info && message_json_.size() == messages_.size();
-  if (saved) {
-    std::string json = "{\n   \"info\": " + *info + ",\n   \"messages\": [";
-    for (size_t i = 0; i < message_json_.size(); ++i) {
-      json += i == 0 ? "\n      " : ",\n      ";
-      json += message_json_[i];
-    }
-    json += std::string("\n   ],\n   \"trajectory_format\": \"") + kTrajectoryFormat + "\"\n}\n";
-    saved = WriteTrajectory(config_.output_path, json);
-  }
+  const bool saved =
+      harness::SaveTrajectory(config_.output_path, Info(), messages_, kTrajectoryFormat,
+                              message_json_);
   if (!saved) {
     save_error_ = "could not write " + config_.output_path.value();
     return false;
@@ -623,4 +482,4 @@ bool DefaultAgent::Save() {
   return true;
 }
 
-}  // namespace miniswe::agent
+}  // namespace miniswe::mini

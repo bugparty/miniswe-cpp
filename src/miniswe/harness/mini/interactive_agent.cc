@@ -1,7 +1,7 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
 
-#include "miniswe/agent/interactive_agent.h"
+#include "miniswe/harness/mini/interactive_agent.h"
 
 #include <cstdio>
 #include <utility>
@@ -10,9 +10,10 @@
 #include "base/json/json_reader.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
-#include "base/strings/utf_string_conversion_utils.h"
+#include "miniswe/harness/common/sanitize.h"
+#include "miniswe/harness/common/shell_command.h"
 
-namespace miniswe::agent {
+namespace miniswe::mini {
 namespace {
 
 std::string Trim(const std::string& s) {
@@ -45,24 +46,6 @@ const char* ModeName(Mode mode) {
     case Mode::kYolo: return "yolo";
   }
   return "?";
-}
-
-std::string SanitizeForTerminal(std::string_view text) {
-  std::string out;
-  for (size_t i = 0; i < text.size(); ++i) {
-    base_icu::UChar32 c = 0;
-    if (!base::ReadUnicodeCharacter(text, &i, &c)) c = 0xFFFD;
-    const bool control = (c < 0x20 && c != '\n' && c != '\t') || (c >= 0x7F && c <= 0x9F);
-    const bool bidi = (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069);
-    if (control || bidi) {
-      char buffer[16];
-      std::snprintf(buffer, sizeof(buffer), "\\u%04x", static_cast<unsigned>(c));
-      out += buffer;
-    } else {
-      base::WriteUnicodeCharacter(c, &out);
-    }
-  }
-  return out;
 }
 
 std::string ContentString(const base::DictValue& message) {
@@ -111,7 +94,7 @@ InteractiveAgent::InteractiveAgent(openai::ChatCompletionClient* client,
                                    environment::CommandRequest command,
                                    AgentConfig config,
                                    InteractiveOptions options,
-                                   UserIO io)
+                                   harness::UserIO io)
     : DefaultAgent(client, environment, std::move(model), std::move(command), std::move(config)),
       options_(options),
       io_(std::move(io)) {}
@@ -132,26 +115,30 @@ void InteractiveAgent::AddMessages(base::ListValue messages) {
   for (const base::Value& v : messages) {
     const base::DictValue& m = v.GetDict();
     const std::string* role = m.FindString("role");
-    Display display;
+    harness::Display display;
     if (role && *role == "assistant") {
       char buffer[96];
       std::snprintf(buffer, sizeof(buffer), "mini-swe-agent (step %d, $%.2f):", n_calls(), cost());
-      display.kind = Display::Kind::kStep;
+      display.kind = harness::Display::Kind::kStep;
       display.title = buffer;
     } else {
       std::string name = role ? *role : "unknown";
       if (!name.empty()) name[0] = base::ToUpperASCII(name[0]);
-      display.kind = Display::Kind::kMessage;
-      display.title = SanitizeForTerminal(name) + ":";
+      display.kind = harness::Display::Kind::kMessage;
+      display.title = harness::SanitizeForTerminal(name) + ":";
     }
-    display.text = SanitizeForTerminal(ContentString(m));
+    // A reply holds the commands that the user approves: nothing is left out there.
+    const std::string content = ContentString(m);
+    display.text = display.kind == harness::Display::Kind::kStep
+                       ? harness::SanitizeForTerminal(content)
+                       : harness::SanitizeOutput(content);
     io_.print.Run(display);
   }
   DefaultAgent::AddMessages(std::move(messages));
 }
 
 void InteractiveAgent::Notice(std::string text) {
-  Display display;
+  harness::Display display;
   display.text = std::move(text);
   io_.print.Run(display);
 }
@@ -173,7 +160,7 @@ void InteractiveAgent::OnAnswer(std::string prompt, Input then, std::optional<st
     Cancel();  // nobody to answer: never assume consent
     return;
   }
-  line = DecodeOutput(*line);
+  line = harness::DecodeOutput(*line);
   if (*line == "/h") {
     Notice(std::string("Current mode: ") + ModeName(options_.mode) +
                   "\n/y to switch to yolo mode (execute LM commands without confirmation)"
@@ -367,4 +354,4 @@ void InteractiveAgent::ConfirmExit(Flow submitted, StepCallback done) {
           base::Unretained(this), std::move(submitted), std::move(done)));
 }
 
-}  // namespace miniswe::agent
+}  // namespace miniswe::mini

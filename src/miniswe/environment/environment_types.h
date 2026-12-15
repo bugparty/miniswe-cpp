@@ -32,6 +32,9 @@ struct CommandRequest {
   /// Capture limits. 0 captures nothing (output is still drained and counted).
   std::optional<size_t> max_stdout_bytes;
   std::optional<size_t> max_stderr_bytes;
+  /// Hand all output to the output callback and capture none of it. The capture limits
+  /// then do not apply; for callers that need more than a prefix of the output.
+  bool stream_only = false;
   /// Time between SIGTERM and SIGKILL when terminating (timeout or cancellation).
   std::optional<base::TimeDelta> termination_grace;
 };

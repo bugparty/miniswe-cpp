@@ -57,6 +57,8 @@ Separate pipes for stdout and stderr, read without blocking. Bytes are passed th
 
 Each stream keeps a **prefix** of at most the capture limit (default 1 MiB, maximum 1 GiB). Past it the pipe is still drained and bytes are counted, so the command is neither blocked nor killed. **Live callbacks stop at the same limit**, which bounds delivery as well. Chunks are delivered synchronously from the read (at most 64 KiB each), so there is no growing callback queue; a slow callback slows reading, and through the pipe, the command.
 
+With `request.stream_only` nothing is captured and the callback receives all output, without a limit. The caller decides what to keep; the result still has the byte counts, and its truncation flags are false.
+
 ## Limits and concurrency
 
 `max_concurrent_executions` (default 16). Excess calls complete with `kRejected`; nothing is queued. Default timeout: none (set `default_timeout` or `request.timeout`). Maximum timeout 24 h, maximum grace 600 s.

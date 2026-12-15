@@ -7,8 +7,8 @@
 /// output, and detection of the submission marker. Mirrors
 /// models/utils/actions_toolcall.py, environments/local.py and config/mini.yaml.
 
-#ifndef MINISWE_AGENT_TOOLCALL_H_
-#define MINISWE_AGENT_TOOLCALL_H_
+#ifndef MINISWE_HARNESS_MINI_TOOLCALL_H_
+#define MINISWE_HARNESS_MINI_TOOLCALL_H_
 
 #include <map>
 #include <optional>
@@ -20,7 +20,7 @@
 #include "miniswe/environment/environment_types.h"
 #include "miniswe/model/openai/chat_completion_types.h"
 
-namespace miniswe::agent {
+namespace miniswe::mini {
 
 struct Action {
   std::string command;
@@ -44,12 +44,6 @@ std::string FormatErrorMessage(const std::string& error, bool has_tool_calls,
                                const std::string& finish_reason);
 std::string FormatObservation(const CommandOutput& output);
 
-/// Invalid UTF-8 becomes U+FFFD and `\r\n` / `\r` become `\n`, like Python's text mode.
-std::string DecodeOutput(std::string_view bytes);
-
-/// The request that runs |command| with stderr merged into stdout.
-environment::CommandRequest CommandFor(const environment::CommandRequest& defaults,
-                                       const std::string& command);
 CommandOutput ToCommandOutput(const environment::CommandResult& result,
                               const std::string& command,
                               const environment::CommandRequest& request);
@@ -64,6 +58,6 @@ base::expected<std::string, std::string> RenderTemplate(
 /// Python's json.dumps() as used by Jinja's `tojson` filter.
 std::string ToJsonString(std::string_view utf8);
 
-}  // namespace miniswe::agent
+}  // namespace miniswe::mini
 
-#endif  // MINISWE_AGENT_TOOLCALL_H_
+#endif  // MINISWE_HARNESS_MINI_TOOLCALL_H_

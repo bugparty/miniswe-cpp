@@ -393,6 +393,22 @@ MINISWE_TEST(Env_ConcurrentCommands) {
   }
 }
 
+MINISWE_TEST(Env_StreamOnlyDeliversEverythingAndCapturesNothing) {
+  LocalEnvironment env;
+  CommandRequest request = Req("head -c 3000000 /dev/zero; echo END; echo err >&2");
+  request.max_stdout_bytes = 10;
+  request.stream_only = true;
+  auto run = Start(env, std::move(request));
+  ASSERT_TRUE(Wait(*run));
+  EXPECT_TRUE(run->result->ok());
+  EXPECT_EQ(run->live_stdout.size(), size_t{3000004});
+  EXPECT_TRUE(run->live_stdout.ends_with("END\n"));
+  EXPECT_EQ(run->live_stderr, std::string("err\n"));
+  EXPECT_TRUE(run->result->stdout_data.empty());
+  EXPECT_EQ(run->result->stdout_bytes_received, uint64_t{3000004});
+  EXPECT_FALSE(run->result->stdout_truncated);
+}
+
 MINISWE_TEST(Env_ConcurrencyLimitRejectsAndRecovers) {
   base::ScopedTempDir dir;
   ASSERT_TRUE(dir.CreateUniqueTempDir());

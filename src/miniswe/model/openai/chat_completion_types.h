@@ -99,6 +99,8 @@ struct ChatCompletionRequest {
   std::vector<ToolDefinition> tools;
   std::optional<ToolChoice> tool_choice;
   std::optional<bool> parallel_tool_calls;
+  /// Sent as given (`none`, `minimal`, `low`, ...); absent: the server's default.
+  std::optional<std::string> reasoning_effort;
 
   bool stream = false;
   /// Streaming only: sends stream_options.include_usage so the last chunk carries usage.

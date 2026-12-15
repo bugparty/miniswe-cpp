@@ -6,10 +6,10 @@
 /// (commit 04d809ceab9df28f9adaed044884180159172930, MIT License, Copyright (c) 2025
 /// Kilian A. Lieret and Carlos E. Jimenez), unmodified.
 
-#ifndef MINISWE_AGENT_DEFAULT_TEMPLATES_H_
-#define MINISWE_AGENT_DEFAULT_TEMPLATES_H_
+#ifndef MINISWE_HARNESS_MINI_DEFAULT_TEMPLATES_H_
+#define MINISWE_HARNESS_MINI_DEFAULT_TEMPLATES_H_
 
-namespace miniswe::agent {
+namespace miniswe::mini {
 
 inline constexpr char kDefaultSystemTemplate[] = R"TPL(You are a helpful assistant that can interact with a computer.
 )TPL";
@@ -112,6 +112,6 @@ anything
 ```
 )TPL";
 
-}  // namespace miniswe::agent
+}  // namespace miniswe::mini
 
-#endif  // MINISWE_AGENT_DEFAULT_TEMPLATES_H_
+#endif  // MINISWE_HARNESS_MINI_DEFAULT_TEMPLATES_H_

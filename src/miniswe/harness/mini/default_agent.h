@@ -5,8 +5,8 @@
 /// C++ port of mini-swe-agent's agents/default.py. The method names follow the original;
 /// Python's synchronous calls become continuations and its exceptions become Flow.
 
-#ifndef MINISWE_AGENT_DEFAULT_AGENT_H_
-#define MINISWE_AGENT_DEFAULT_AGENT_H_
+#ifndef MINISWE_HARNESS_MINI_DEFAULT_AGENT_H_
+#define MINISWE_HARNESS_MINI_DEFAULT_AGENT_H_
 
 #include <map>
 #include <memory>
@@ -23,12 +23,12 @@
 #include "base/timer/timer.h"
 #include "base/types/expected.h"
 #include "base/values.h"
-#include "miniswe/agent/default_templates.h"
-#include "miniswe/agent/toolcall.h"
 #include "miniswe/environment/environment.h"
+#include "miniswe/harness/mini/default_templates.h"
+#include "miniswe/harness/mini/toolcall.h"
 #include "miniswe/model/openai/chat_completion_client.h"
 
-namespace miniswe::agent {
+namespace miniswe::mini {
 
 struct AgentConfig {
   std::string system_template = kDefaultSystemTemplate;
@@ -100,8 +100,28 @@ class DefaultAgent {
   using StepCallback = base::OnceCallback<void(std::optional<Flow>)>;
   using OutputsCallback = base::OnceCallback<void(std::vector<CommandOutput>, std::optional<Flow>)>;
 
+  /// One turn of the agent: Query(), then ExecuteActions() on the reply. Upstream's
+  /// `execute_actions(query())`.
+  ///
+  /// |done| runs once, when the turn is over: with no value if the commands ran normally,
+  /// with a Flow if something else ends the turn (limits, an interruption, a format or
+  /// model error, a submission). The caller is OnStepDone(), which saves the history and
+  /// queues the next turn.
+  ///
+  /// Usually returns while the model request is still on its way.
   virtual void Step(StepCallback done);
+
+  /// Gets the model's next reply.
+  ///
+  /// Checks the step, cost and time limits, then sends the history to the model, retrying
+  /// transient errors with backoff. |done| runs once with either the reply, already added
+  /// to the history and holding the commands in `extra.actions`, or a Flow saying why
+  /// there is none.
+  ///
+  /// |done| normally runs later, from the event loop, and is kept in pending_query_ until
+  /// then. If a limit is already reached it runs at once, before Query() returns.
   virtual void Query(QueryCallback done);
+
   virtual void ExecuteActions(base::DictValue message, StepCallback done);
   virtual void AddMessages(base::ListValue messages);
   virtual std::string AgentType() const;
@@ -156,6 +176,11 @@ class DefaultAgent {
   const base::TimeTicks start_time_ = base::TimeTicks::Now();
   std::string save_error_;
 
+  /// The |done| of the Query() in progress: whom to tell when the model has answered.
+  /// Empty when no query is running.
+  ///
+  /// Set by Query() and run exactly once: by OnResponse() with the reply or the failure,
+  /// or by InterruptCurrentOperation() while waiting to retry. Cancel() drops it unrun.
   QueryCallback pending_query_;
   std::unique_ptr<openai::RequestHandle> request_;
   base::OneShotTimer retry_timer_;
@@ -169,6 +194,6 @@ class DefaultAgent {
   base::WeakPtrFactory<DefaultAgent> step_factory_{this};
 };
 
-}  // namespace miniswe::agent
+}  // namespace miniswe::mini
 
-#endif  // MINISWE_AGENT_DEFAULT_AGENT_H_
+#endif  // MINISWE_HARNESS_MINI_DEFAULT_AGENT_H_

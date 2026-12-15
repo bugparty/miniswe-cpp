@@ -12,6 +12,7 @@
 #include "miniswe/model/openai/chat_completion_client.h"
 #include "miniswe/model/openai/chat_completion_decoder.h"
 #include "miniswe/model/openai/chat_completion_encoder.h"
+#include "miniswe/model/openai/reasoning_efforts.h"
 #include "miniswe/model/openai/stream_accumulator.h"
 #include "tests/fixtures/stream_fixtures.h"
 #include "tests/test_util.h"
@@ -141,6 +142,120 @@ MINISWE_TEST(Encoder_StreamingAndUsageOption) {
   EXPECT_EQ(body.FindBool("stream").value_or(false), true);
   EXPECT_EQ(body.FindDict("stream_options")->FindBool("include_usage").value_or(false),
             true);
+}
+
+MINISWE_TEST(Encoder_ReasoningEffort) {
+  // Absent unless set, so a request is as before.
+  base::DictValue plain = Encode(BasicRequest());
+  EXPECT_FALSE(plain.contains("reasoning_effort"));
+  ChatCompletionRequest request = BasicRequest();
+  request.reasoning_effort = "high";
+  EXPECT_EQ(*Encode(request).FindString("reasoning_effort"), std::string("high"));
+  EXPECT_NE(EncodeRequest(request)->find("\"reasoning_effort\":\"high\""), std::string::npos);
+  request.reasoning_effort = "none";  // sent as given
+  EXPECT_EQ(*Encode(request).FindString("reasoning_effort"), std::string("none"));
+  // The same key in extra_body is a conflict, as for the other typed fields.
+  request.extra_body.Set("reasoning_effort", "low");
+  auto result = EncodeRequest(request);
+  EXPECT_FALSE(result.has_value());
+  if (!result.has_value()) {
+    EXPECT_TRUE(result.error().category == ErrorCategory::kInvalidRequest);
+  }
+  // Without the typed field the extension is still allowed, and Clone() keeps the field.
+  ChatCompletionRequest unset = BasicRequest();
+  unset.extra_body.Set("reasoning_effort", "low");
+  EXPECT_TRUE(EncodeRequest(unset).has_value());
+  ChatCompletionRequest typed = BasicRequest();
+  typed.reasoning_effort = "medium";
+  EXPECT_EQ(typed.Clone().reasoning_effort, std::optional<std::string>("medium"));
+}
+
+MINISWE_TEST(ReasoningEfforts_Urls) {
+  const GURL openrouter("https://openrouter.ai/api/v1/chat/completions");
+  EXPECT_EQ(ReasoningEffortsUrl(openrouter, "anthropic/claude-opus").spec(),
+            std::string("https://openrouter.ai/api/v1/model/anthropic/claude-opus"));
+  EXPECT_EQ(ReasoningEffortsUrl(GURL("https://eu.openrouter.ai/v1/chat/completions?a=1#b"),
+                                "m")
+                .spec(),
+            std::string("https://eu.openrouter.ai/v1/model/m"));
+  // What is not a path character is escaped, and cannot start a query.
+  const GURL odd = ReasoningEffortsUrl(openrouter, "a b?c#d");
+  EXPECT_FALSE(odd.has_query());
+  EXPECT_FALSE(odd.has_ref());
+  EXPECT_EQ(odd.path(), std::string("/api/v1/model/a%20b%3Fc%23d"));
+  // Any other server is asked at its root.
+  EXPECT_EQ(ReasoningEffortsUrl(GURL("http://127.0.0.1:8080/v1/chat/completions?x=1"), "m")
+                .spec(),
+            std::string("http://127.0.0.1:8080/props"));
+  EXPECT_EQ(ReasoningEffortsUrl(GURL("https://example.com/openrouter.ai/chat/completions"), "m")
+                .spec(),
+            std::string("https://example.com/props"));
+  // Only openrouter.ai and its subdomains are OpenRouter.
+  const GURL lookalike =
+      ReasoningEffortsUrl(GURL("https://notopenrouter.ai/v1/chat/completions"), "m");
+  EXPECT_EQ(lookalike.path(), std::string("/props"));
+  const GURL suffix =
+      ReasoningEffortsUrl(GURL("https://openrouter.ai.example.com/v1/chat/completions"), "m");
+  EXPECT_EQ(suffix.path(), std::string("/props"));
+}
+
+std::string Joined(const std::optional<ReasoningEfforts>& efforts) {
+  if (!efforts) return "nullopt";
+  std::string out;
+  for (const std::string& value : efforts->values) out += (out.empty() ? "" : ",") + value;
+  return "[" + out + "]";
+}
+
+std::string OpenRouter(const std::string& reasoning) {
+  return R"({"data":{"id":"a/b")" + (reasoning.empty() ? "" : ",\"reasoning\":" + reasoning) +
+         "}}";
+}
+
+MINISWE_TEST(ReasoningEfforts_OpenRouter) {
+  auto parse = [](const std::string& json) { return Joined(ParseReasoningEfforts(Parse(json))); };
+  // The list comes highest first and is turned around; off is there unless mandatory.
+  EXPECT_EQ(parse(OpenRouter(R"({"supported_efforts":["xhigh","high","low","minimal"]})")),
+            std::string("[none,minimal,low,high,xhigh]"));
+  EXPECT_EQ(parse(OpenRouter(R"({"supported_efforts":["high","medium","low"],"mandatory":true})")),
+            std::string("[low,medium,high]"));
+  // null: any level; omitted: the default and off; none at all: the default.
+  EXPECT_EQ(parse(OpenRouter(R"({"supported_efforts":null})")),
+            std::string("[none,minimal,low,medium,high,xhigh,max]"));
+  EXPECT_EQ(parse(OpenRouter(R"({"supported_efforts":null,"mandatory":true})")),
+            std::string("[minimal,low,medium,high,xhigh,max]"));
+  EXPECT_EQ(parse(OpenRouter("{}")), std::string("[none]"));
+  EXPECT_EQ(parse(OpenRouter(R"({"mandatory":true})")), std::string("[]"));
+  EXPECT_EQ(parse(OpenRouter("")), std::string("[]"));
+  EXPECT_EQ(parse(OpenRouter("null")), std::string("[]"));
+  // A known set without a level is an empty list; other words, repeats and "none" in
+  // the list are dropped or counted once.
+  EXPECT_EQ(parse(OpenRouter(R"({"supported_efforts":[],"mandatory":true})")),
+            std::string("[]"));
+  EXPECT_EQ(parse(OpenRouter(R"({"supported_efforts":["turbo","high","high","none",3]})")),
+            std::string("[none,high]"));
+  EXPECT_EQ(parse(OpenRouter(R"({"supported_efforts":"high"})")), std::string("nullopt"));
+  // The shape of the reply is not OpenRouter's.
+  EXPECT_EQ(parse(R"({"data":{"reasoning":{"supported_efforts":["low"]}}})"),
+            std::string("nullopt"));
+  EXPECT_EQ(parse(R"({"data":[]})"), std::string("nullopt"));
+  EXPECT_EQ(parse("{}"), std::string("nullopt"));
+}
+
+MINISWE_TEST(ReasoningEfforts_LlamaServer) {
+  auto parse = [](const std::string& json) { return Joined(ParseReasoningEfforts(Parse(json))); };
+  EXPECT_EQ(parse(R"({"chat_template_caps":{"reasoning_effort_levels":["low","high","xhigh"]}})"),
+            std::string("[none,low,high,xhigh]"));
+  EXPECT_EQ(parse(R"({"chat_template_caps":{"reasoning_effort_levels":["xhigh","low","bogus"]},
+                      "model_path":"x"})"),
+            std::string("[none,low,xhigh]"));
+  EXPECT_EQ(parse(R"({"chat_template_caps":{"reasoning_effort_levels":[]}})"),
+            std::string("[none]"));
+  // Caps without the key, or of another shape, do not tell.
+  EXPECT_EQ(parse(R"({"chat_template_caps":{"supports_tools":true}})"), std::string("nullopt"));
+  EXPECT_EQ(parse(R"({"chat_template_caps":{"reasoning_effort_levels":"low"}})"),
+            std::string("nullopt"));
+  EXPECT_EQ(parse(R"({"chat_template_caps":[]})"), std::string("nullopt"));
+  EXPECT_EQ(parse(R"({"model_path":"x"})"), std::string("nullopt"));
 }
 
 MINISWE_TEST(Encoder_ExtraBodyIsMergedButNeverOverwrites) {

@@ -7,7 +7,7 @@ cmake_minimum_required(VERSION 3.20)
 #   ctest --test-dir build --output-on-failure
 #
 # Options (all cache variables):
-#   FOUNDATION_VERSION          release tag to download            (default v0.1.1)
+#   FOUNDATION_VERSION          release tag to download            (default v0.2.0)
 #   FOUNDATION_PACKAGE_DIR      an already unpacked package (skips the download)
 #   FOUNDATION_PACKAGE_SHA256   optional SHA-256 of the package archive
 #   MINISWE_INTEGRATION_TESTS   build the mock-server integration tests (default ON). They
@@ -18,7 +18,7 @@ cmake_minimum_required(VERSION 3.20)
 #
 # CMAKE_BUILD_TYPE=Debug selects the package's Debug libraries (DCHECKs enabled); anything
 # else selects Release. Only single-configuration generators are supported.
-set(FOUNDATION_VERSION "v0.1.1" CACHE STRING "Foundation release tag")
+set(FOUNDATION_VERSION "v0.2.0" CACHE STRING "Foundation release tag")
 set(FOUNDATION_PACKAGE_DIR "" CACHE PATH "Unpacked Foundation package; empty downloads one")
 set(FOUNDATION_PACKAGE_SHA256 "" CACHE STRING "Optional SHA-256 of the package archive")
 option(MINISWE_INTEGRATION_TESTS "Build the mock-server integration tests" ON)
@@ -74,6 +74,7 @@ add_library(chat_completion_client STATIC
   src/miniswe/model/openai/chat_completion_decoder.cc
   src/miniswe/model/openai/chat_completion_encoder.cc
   src/miniswe/model/openai/chat_completion_types.cc
+  src/miniswe/model/openai/reasoning_efforts.cc
   src/miniswe/model/openai/stream_accumulator.cc
   src/miniswe/transport/http_client.cc
   src/miniswe/transport/sse_decoder.cc)
@@ -108,24 +109,63 @@ if(NOT EXISTS "${_third}/nlohmann/json.hpp")
   _miniswe_fetch("https://github.com/nlohmann/json/releases/download/v3.12.0/json.hpp"
     "${_third}/nlohmann/json.hpp" aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63)
 endif()
-add_library(template_renderer STATIC src/miniswe/agent/template_renderer.cc)
+add_library(template_renderer STATIC src/miniswe/harness/mini/template_renderer.cc)
 target_include_directories(template_renderer SYSTEM PRIVATE "${_third}")
 target_include_directories(template_renderer PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_include_directories(template_renderer PRIVATE "${CMAKE_SOURCE_DIR}/src")
-set_source_files_properties(src/miniswe/agent/template_renderer.cc
+set_source_files_properties(src/miniswe/harness/mini/template_renderer.cc
   PROPERTIES COMPILE_OPTIONS "-fexceptions;-frtti")
 target_link_libraries(template_renderer PRIVATE foundation::foundation)
 
-# The agent: a port of mini-swe-agent on top of the client and the environment.
-add_library(agent STATIC
-  src/miniswe/agent/default_agent.cc
-  src/miniswe/agent/interactive_agent.cc
-  src/miniswe/agent/toolcall.cc)
-target_link_libraries(agent PUBLIC chat_completion_client environment
+# Keys, text editing and drawing of the interactive terminal: no I/O, no agent.
+add_library(terminal STATIC
+  src/miniswe/terminal/editor.cc
+  src/miniswe/terminal/key_decoder.cc
+  src/miniswe/terminal/live_screen.cc
+  src/miniswe/terminal/menu.cc)
+target_include_directories(terminal PUBLIC "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}")
+target_link_libraries(terminal PUBLIC foundation::foundation)
+
+# What the two agent harnesses share. They do not depend on each other.
+add_library(harness_common STATIC
+  src/miniswe/harness/common/chat_history.cc
+  src/miniswe/harness/common/sanitize.cc
+  src/miniswe/harness/common/shell_command.cc)
+target_link_libraries(harness_common PUBLIC chat_completion_client environment)
+
+# A port of mini-swe-agent.
+add_library(mini STATIC
+  src/miniswe/harness/mini/default_agent.cc
+  src/miniswe/harness/mini/interactive_agent.cc
+  src/miniswe/harness/mini/toolcall.cc)
+target_link_libraries(mini PUBLIC harness_common
                       PRIVATE template_renderer)
 
-add_executable(miniswe src/miniswe/cli/miniswe_main.cc)
-target_link_libraries(miniswe PRIVATE agent local_environment)
+# A port of pi's agent harness.
+add_library(pi STATIC
+  src/miniswe/harness/pi/agent.cc
+  src/miniswe/harness/pi/commands.cc
+  src/miniswe/harness/pi/compaction.cc
+  src/miniswe/harness/pi/session.cc
+  src/miniswe/harness/pi/session_store.cc
+  src/miniswe/harness/pi/system_prompt.cc
+  src/miniswe/harness/pi/tool.cc
+  src/miniswe/harness/pi/tools/bash_tool.cc
+  src/miniswe/harness/pi/tools/edit_diff.cc
+  src/miniswe/harness/pi/tools/file_tools.cc
+  src/miniswe/harness/pi/tools/output_accumulator.cc
+  src/miniswe/harness/pi/tools/path_utils.cc
+  src/miniswe/harness/pi/tools/truncate.cc)
+target_link_libraries(pi PUBLIC harness_common)
+# The package's ICU. Its headers include "unicode/...", which without this finds the older
+# ICU of the sysroot: the package does not export the directory (v0.2.0).
+target_include_directories(pi PRIVATE "${_pkg}/include/third_party/icu/source/common")
+
+add_executable(miniswe
+  src/miniswe/cli/miniswe_main.cc
+  src/miniswe/cli/pi_terminal_ui.cc
+  src/miniswe/cli/terminal_mode.cc)
+target_link_libraries(miniswe PRIVATE mini pi local_environment terminal)
 
 add_executable(chat_cli examples/chat_cli.cc)
 target_link_libraries(chat_cli PRIVATE chat_completion_client)
@@ -147,8 +187,20 @@ add_test(NAME environment_unittests COMMAND environment_unittests)
 add_executable(agent_unittests
   tests/unit/agent_unittest.cc
   tests/unit/unittest_main.cc)
-target_link_libraries(agent_unittests PRIVATE agent)
+target_link_libraries(agent_unittests PRIVATE mini)
 add_test(NAME agent_unittests COMMAND agent_unittests)
+
+add_executable(terminal_unittests
+  tests/unit/terminal_unittest.cc
+  tests/unit/unittest_main.cc)
+target_link_libraries(terminal_unittests PRIVATE terminal)
+add_test(NAME terminal_unittests COMMAND terminal_unittests)
+
+add_executable(pi_unittests
+  tests/unit/pi_unittest.cc
+  tests/unit/unittest_main.cc)
+target_link_libraries(pi_unittests PRIVATE pi)
+add_test(NAME pi_unittests COMMAND pi_unittests)
 
 add_executable(environment_integration_tests
   tests/integration/environment_integration_test.cc
@@ -208,6 +260,24 @@ if(MINISWE_INTEGRATION_TESTS)
     tests/integration/agent_integration_test.cc
     tests/integration/environment_integration_main.cc)
   target_link_libraries(agent_integration_tests
-    PRIVATE agent local_environment test_http_server)
+    PRIVATE mini local_environment test_http_server)
   add_test(NAME agent_integration_tests COMMAND agent_integration_tests)
+
+  add_executable(pi_integration_tests
+    tests/integration/pi_agent_test.cc
+    tests/integration/pi_session_test.cc
+    tests/integration/pi_tools_test.cc
+    tests/integration/environment_integration_main.cc)
+  target_link_libraries(pi_integration_tests PRIVATE pi local_environment test_http_server)
+  add_test(NAME pi_integration_tests COMMAND pi_integration_tests)
+
+  # The real program on a pseudo-terminal, against the scripted model.
+  add_executable(terminal_ui_tests
+    tests/integration/terminal_ui_test.cc
+    tests/integration/environment_integration_main.cc)
+  target_link_libraries(terminal_ui_tests
+    PRIVATE chat_completion_client environment test_http_server)
+  target_compile_definitions(terminal_ui_tests PRIVATE MINISWE_PROGRAM="$<TARGET_FILE:miniswe>")
+  add_dependencies(terminal_ui_tests miniswe)
+  add_test(NAME terminal_ui_tests COMMAND terminal_ui_tests)
 endif()

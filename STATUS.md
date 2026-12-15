@@ -2,6 +2,8 @@
 
 Current milestone: M3 implemented, in review; M2 in review. Build: Release and Debug build and pass on the host below. CI (`.github/workflows/ci.yml`) builds and tests Release, Debug, ASan and UBSan on Ubuntu 24.04.
 
+**The pi harness** (`miniswe --harness=pi`, [docs/pi.md](docs/pi.md)): implemented on 2026-12-12 with context compaction, in review.
+
 **Known blockers:** none.
 
 **Technical debt:** no `LICENSE`; own minimal test harness instead of GoogleTest; sanitizer builds need extra configure flags and do not instrument the Foundation; mock-server tests compile `net/server` out of the source snapshot; per-command latency about 0.15 ms above Python, cause unknown.
@@ -14,6 +16,56 @@ Current milestone: M3 implemented, in review; M2 in review. Build: Release and D
 | M1 | complete | Tests re-run (38 unit, 30 integration). Live runs: OpenRouter only |
 | M2 | - | Gate covered by the tests and measurements below |
 | M3 | - | Gate covered with a mock model; one small live run |
+
+## Directories of the harnesses, 2026-12-14
+
+`agent/` and `pi/` became `harness/mini/` and `harness/pi/`, and what both use moved to `harness/common/` ([ADR 0006](docs/adr/0006-harness-directories.md)). No change in behaviour. All ten test programs passed in Debug, and from a clean clone in Release, ASan and UBSan. Afterwards `cli/terminal_ui` was renamed to `cli/pi_terminal_ui`; all passed again in Release and Debug.
+
+## Foundation v0.2.0, 2026-12-14
+
+It brings ICU with its data inside the library. All ten test programs passed in Debug, and from a clean clone in Release, ASan and UBSan. `miniswe` grew from 13.8 to 25.4 MB stripped, the packed release from 6.5 to 11.5 MB, most of it ICU's data (10.8 MB); it still needs only glibc 2.17. The CI workflows have the new hashes but have not run.
+
+`edit` of the pi harness now compares text in Unicode NFKC, as pi does. Against pi's own function on all code points and 200000 random strings, the only differences were a trailing U+1680, U+2028, U+2029 or U+FEFF, which pi removes from the end of a line and this does not, and U+A7F1, which is newer than the Unicode tables of the Node used.
+
+An existing build directory keeps v0.1.1 in its cache and no longer compiles: delete it and configure again. The package does not export the include directory of its ICU headers, so `CMakeLists.txt` adds it; without that they pick up the sysroot's ICU 67 and fail to link.
+
+## The pi harness, 2026-12-12
+
+Same host as below. All eight test programs passed in Release, Debug (DCHECKs), ASan with leak detection and UBSan:
+
+| Program | Cases |
+| --- | --- |
+| `pi_unittests` | 47 |
+| `pi_integration_tests` (tools, agent loop, session, compaction) | 90 |
+| the six earlier programs | 17, 20, 19, 43, 38, 31 |
+
+Sanitizers do not instrument the prebuilt Foundation. `pi_integration_tests` also passed 24 runs, eight at once, in Release and in ASan. The `miniswe --harness=pi` program was driven by a script through a pseudo-terminal against a local scripted model: context file, streamed reply, read, approval of bash and edit, rejection, `/y`, Ctrl+C during a command and return to the prompt, a second message, quitting, trajectory. That script is not part of the repository. The numbers of this paragraph are from before compaction was added.
+
+With compaction: `pi_integration_tests` passed 24 runs, eight at once, in Release. Another script drove the program in a pseudo-terminal: an automatic compaction, `/compact` with a focus, nothing to compact, Ctrl+C during a summary, and the conversation going on after each.
+
+The token estimate was compared with seven tokenizers on 125 samples (median error 11%; more than 25% too low in 4%) with a Python prototype. The C++ version counts the same as the prototype within 1.5% on files of this repository and on texts in 12 languages, except Hindi (33% lower) and Thai (15% lower), where it does not split words at combining marks; against the tokenizers that is no worse.
+
+Live, 2026-12-13, free models on OpenRouter, `--yolo` inside a bubblewrap sandbox on a copy of this repository:
+
+| Model | Window given | What happened |
+| --- | --- | --- |
+| `nvidia/nemotron-3-ultra-550b-a55b:free` | 40000 | automatic compaction, about 26445 -> 15999 tokens; wrote and edited a small script |
+| `meta/muse-ember-1.1:free` | 128000 | `/compact` with a focus, 35052 -> 14660; found and fixed a one-line bug |
+| `recursive/flint-v1.1:free` | 1000000 (really 262144) | refused as too large, compacted 332507 -> 102489, sent again, finished with the right answer |
+
+After each compaction the model still knew two rules from the first message and the files read. The next request had, by the provider's count, 15350, 12836 and 104991 tokens. One summary named functions that do not exist: as in pi, the summarizer sees only the first 2000 characters of a tool result. The runs found one bug, fixed since: an extra blank line when a streamed piece ended with a newline. It is fixed.
+
+A review of the pi code by `meta/muse-ember-1.1:free`, checked by hand, found three more defects, now fixed: the file tools cut a path at a NUL byte and so changed another file; `read` gave a self-contradicting size for a long first line that is not UTF-8; a command ended by the environment's default deadline was reported as timed out after 0 seconds. All eight test programs passed after these fixes in Release, Debug, ASan and UBSan. A second pass over the loop and session, and a review by a local Qwen4-35B-A3B, found two more, also fixed and tested in Release: `max_parallel_tools` of 0 hung, and `edit` dropped one of two replacements when `edits` was an object and another stood beside it.
+
+With saved conversations (2026-12-13): all eight test programs passed in Release, Debug, ASan and UBSan. A script drove the program in a pseudo-terminal against a local scripted model: `SIGKILL` during a command, then `--continue`, where the command had run once and the model got the note about it; a second program refused; `--resume`, `--session` from another directory, `/new`, `--no-session`; a damaged file, a missing directory and wrong options refused. Not tried with a live model or after a power cut.
+
+With the interactive terminal (2026-12-13): all ten test programs passed in Release, Debug, ASan and UBSan, among them `terminal_unittests` (39 cases) and `terminal_ui_tests` (33, the real program in a pseudo-terminal). By hand in tmux with a local Qwen4-35B-A3B, sandboxed: a small fix with approval, rejection by text, `/y`, two changes of the window size with no line lost or doubled, Ctrl+Z and `fg`, `--continue`, a pasted text of several lines in Chinese, a long paste, Ctrl+D. Not tried: other terminals (so Shift+Enter only in tests), SSH, a terminal that cuts lines on a resize (only a model of one), screen readers.
+
+With the menu of slash commands (2026-12-14): all ten test programs passed in Debug, and from a clean clone in Release, ASan and UBSan, among them `terminal_unittests` (49 cases), `pi_unittests` (51), `pi_integration_tests` (136) and `terminal_ui_tests` (45). By hand in tmux with a local Qwen4-35B-A3B on llama-server, sandboxed: the menu, the levels the server offers, `/thinking low`, a command whose output has Windows line ends, `/new`, `/resume` to the first conversation (the model knew the word from it) and back, `/session`, an unknown `/name`, `/quit`. The levels of OpenRouter were tested only with replies of its format from a mock server.
+
+Not verified: long realistic tasks, overflow errors of providers other than OpenRouter (their texts are taken from pi), the limit prompts on a real terminal, CI, coverage.
+
+The environment gained `CommandRequest::stream_only`; `DefaultAgent`'s history helpers moved to `agent/chat_history` without a change in behaviour.
 
 ## Milestone 3, 2026-12-06
 

@@ -8,15 +8,16 @@
 ///   yolo    - the model's commands run immediately
 /// Not ported: whitelist_actions (regular expressions), /m multiline input, history file.
 
-#ifndef MINISWE_AGENT_INTERACTIVE_AGENT_H_
-#define MINISWE_AGENT_INTERACTIVE_AGENT_H_
+#ifndef MINISWE_HARNESS_MINI_INTERACTIVE_AGENT_H_
+#define MINISWE_HARNESS_MINI_INTERACTIVE_AGENT_H_
 
 #include <optional>
 #include <string>
 
-#include "miniswe/agent/default_agent.h"
+#include "miniswe/harness/common/user_io.h"
+#include "miniswe/harness/mini/default_agent.h"
 
-namespace miniswe::agent {
+namespace miniswe::mini {
 
 enum class Mode { kHuman, kConfirm, kYolo };
 const char* ModeName(Mode mode);
@@ -28,28 +29,6 @@ struct InteractiveOptions {
   bool prompt_for_new_limits = false;
 };
 
-/// Something to show the user: what it is, not how it looks. Text that came from the model
-/// or a command has already been through SanitizeForTerminal().
-struct Display {
-  enum class Kind {
-    kStep,     ///< a model reply; |title| names the step and cost
-    kMessage,  ///< any other history message; |title| names its role
-    kNotice,   ///< |text| only, ending in a newline
-  };
-  Kind kind = Kind::kNotice;
-  std::string title;
-  std::string text;
-};
-
-/// How the agent talks to the user. |ask| must answer asynchronously on the agent's
-/// sequence with one line, or nullopt if no input is possible (end of file). nullopt is
-/// never taken as consent: it cancels the run.
-struct UserIO {
-  using Answer = base::OnceCallback<void(std::optional<std::string>)>;
-  base::RepeatingCallback<void(const std::string& prompt, Answer answer)> ask;
-  base::RepeatingCallback<void(const Display& display)> print;
-};
-
 class InteractiveAgent : public DefaultAgent {
  public:
   InteractiveAgent(openai::ChatCompletionClient* client,
@@ -58,7 +37,7 @@ class InteractiveAgent : public DefaultAgent {
                    environment::CommandRequest command,
                    AgentConfig config,
                    InteractiveOptions options,
-                   UserIO io);
+                   harness::UserIO io);
   ~InteractiveAgent() override;
 
   /// While a model request or a command is running: stop it, ask the user for a comment
@@ -88,16 +67,12 @@ class InteractiveAgent : public DefaultAgent {
   void ConfirmExit(Flow submitted, StepCallback done);
 
   InteractiveOptions options_;
-  const UserIO io_;
+  const harness::UserIO io_;
 };
-
-/// Makes control and text-direction characters visible: model output is untrusted and
-/// must not be able to disguise the command the user is asked to approve.
-std::string SanitizeForTerminal(std::string_view text);
 
 /// Display text of a history message (upstream's get_content_string).
 std::string ContentString(const base::DictValue& message);
 
-}  // namespace miniswe::agent
+}  // namespace miniswe::mini
 
-#endif  // MINISWE_AGENT_INTERACTIVE_AGENT_H_
+#endif  // MINISWE_HARNESS_MINI_INTERACTIVE_AGENT_H_

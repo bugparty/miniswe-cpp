@@ -1,7 +1,7 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
 
-#include "miniswe/agent/toolcall.h"
+#include "miniswe/harness/mini/toolcall.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -9,9 +9,10 @@
 #include "base/json/json_reader.h"
 #include "base/strings/utf_string_conversion_utils.h"
 #include "base/values.h"
-#include "miniswe/agent/template_renderer.h"
+#include "miniswe/harness/common/shell_command.h"
+#include "miniswe/harness/mini/template_renderer.h"
 
-namespace miniswe::agent {
+namespace miniswe::mini {
 namespace {
 
 constexpr char kSubmitMarker[] = "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT";
@@ -151,36 +152,12 @@ std::string FormatObservation(const CommandOutput& o) {
   return s + "\n}";
 }
 
-std::string DecodeOutput(std::string_view bytes) {
-  std::string out;
-  out.reserve(bytes.size());
-  for (size_t i = 0; i < bytes.size(); ++i) {
-    base_icu::UChar32 c = 0;
-    if (!base::ReadUnicodeCharacter(bytes, &i, &c)) c = 0xFFFD;
-    if (c == '\r') {
-      if (i + 1 < bytes.size() && bytes[i + 1] == '\n') continue;  // "\r\n": keep the "\n"
-      c = '\n';
-    }
-    base::WriteUnicodeCharacter(c, &out);
-  }
-  return out;
-}
-
-environment::CommandRequest CommandFor(const environment::CommandRequest& defaults,
-                                       const std::string& command) {
-  environment::CommandRequest request = defaults;
-  // Upstream runs with stderr=STDOUT. Redirecting inside the shell keeps the two in
-  // write order without changing the Environment.
-  request.command = "exec 2>&1\n" + command;
-  return request;
-}
-
 CommandOutput ToCommandOutput(const environment::CommandResult& r,
                               const std::string& command,
                               const environment::CommandRequest& request) {
   using environment::ExecutionStatus;
   CommandOutput out;
-  out.output = DecodeOutput(r.stdout_data + r.stderr_data);
+  out.output = harness::DecodeOutput(r.stdout_data + r.stderr_data);
   const std::string prefix = "An error occurred while executing the command: ";
   switch (r.status) {
     case ExecutionStatus::kExited:
@@ -232,4 +209,4 @@ base::expected<std::string, std::string> RenderTemplate(
   return base::ok(std::move(result.text));
 }
 
-}  // namespace miniswe::agent
+}  // namespace miniswe::mini
