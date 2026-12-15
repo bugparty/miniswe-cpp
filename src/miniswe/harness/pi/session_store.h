@@ -88,6 +88,10 @@ class SessionStore {
   /// message has an empty one. Grows with every Append() that succeeds.
   const std::vector<std::string>& entry_ids() const { return entry_ids_; }
 
+  /// The id that the next Append() gives its entry, so that a message that is shown before
+  /// it is written can carry the id it will have in the file. Stays the same until then.
+  const std::string& next_entry_id() const;
+
   /// Writes the next message or compaction record of the history; system messages are
   /// not given to it. After a failure nothing more is written.
   void Append(const base::DictValue& message);
@@ -108,6 +112,7 @@ class SessionStore {
   base::File file_;
   /// Entry ids by index in the history; the system message has an empty one.
   std::vector<std::string> entry_ids_;
+  mutable std::string next_entry_id_;  ///< made by next_entry_id(), used by Append()
   base::ListValue history_;
   std::string error_;
 };

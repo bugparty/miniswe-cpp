@@ -6,6 +6,10 @@
 /// client plays the other end, and a scripted model answers the program's requests. HOME is
 /// a temporary directory, so nothing of the real one is touched.
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <cstdlib>
 #include <deque>
 #include <functional>
@@ -14,7 +18,10 @@
 #include <string>
 #include <vector>
 
+#include "base/files/file.h"
+#include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
+#include "base/json/json_reader.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/json/json_writer.h"
 #include "base/time/time.h"
@@ -1072,6 +1079,30 @@ MINISWE_TEST(AcpEditShowsADiff) {
   EXPECT_EQ(written, std::string("one\n2\n"));
 }
 
+/// The file of the (only) saved session below HOME.
+base::FilePath SessionFileOf(Rig& rig) {
+  // No pattern: it would also be applied to the directories, which are then not entered.
+  base::FileEnumerator files(rig.home, true, base::FileEnumerator::FILES);
+  for (base::FilePath path = files.Next(); !path.empty(); path = files.Next()) {
+    if (path.MatchesExtension(".jsonl")) return path;
+  }
+  return base::FilePath();
+}
+
+/// Whether another process holds the lock on the session file, as the program does while it
+/// has the session open: a lock that was let go of is the bug that this looks for.
+bool LockedByTheProgram(Rig& rig) {
+  const base::FilePath path = SessionFileOf(rig);
+  if (path.empty()) return false;
+  const int fd = open(path.value().c_str(), O_RDWR);
+  if (fd < 0) return false;
+  struct flock lock = {};
+  lock.l_type = F_WRLCK;
+  lock.l_whence = SEEK_SET;
+  const bool held = fcntl(fd, F_SETLK, &lock) != 0;  // the program's lock is in the way
+  close(fd);
+  return held;
+}
 
 bool AnyOf(const std::vector<Message>& messages, const Predicate& matches) {
   for (const Message& message : messages) {
@@ -1216,10 +1247,17 @@ MINISWE_TEST(AcpResumeAnswersWithTheOptions) {
   const std::vector<Message> before = client.Before(again);
   EXPECT_EQ(ReplayKinds(before),
             std::string("user_message tool_call_update:completed agent_message replay_complete "));
-  // Listing does not let go of the lock of the open session's file.
-  const std::optional<base::DictValue> listed = client.Result(client.Send("session/list", base::DictValue()));
+  // The open session is listed from memory (and so is not read from its file, which would
+  // let go of its lock).
+  const std::optional<base::DictValue> listed =
+      client.Result(client.Send("session/list", base::DictValue()));
   ASSERT_TRUE(listed.has_value());
-  EXPECT_TRUE(listed->FindList("sessions")->empty());
+  const base::ListValue* sessions = listed->FindList("sessions");
+  ASSERT_TRUE(sessions->size() == size_t{1});
+  EXPECT_EQ(*(*sessions)[0].GetDict().FindString("sessionId"), saved);
+  EXPECT_EQ(*(*sessions)[0].GetDict().FindString("title"), std::string("first"));
+  EXPECT_EQ(*(*sessions)[0].GetDict().FindString("cwd"), rig.work.value());
+  EXPECT_TRUE(LockedByTheProgram(rig));
 }
 
 MINISWE_TEST(AcpResumeErrors) {
@@ -1401,6 +1439,203 @@ MINISWE_TEST(AcpResourceLink) {
   ASSERT_TRUE(rig.ChatBodies().size() == size_t{1});
   EXPECT_TRUE(Contains(rig.ChatBodies()[0], "look at\\n[a.c](file:///w/a.c)"));
   EXPECT_FALSE(Contains(rig.ChatBodies()[0], "\"no\""));
+}
+
+/// Adds |count| messages to the end of the saved conversation, so that opening it takes a
+/// while: the time in which the file is locked and the session is not yet the open one.
+void MakeTheConversationLong(Rig& rig, int count) {
+  const base::FilePath path = SessionFileOf(rig);
+  std::string text;
+  ASSERT_TRUE(base::ReadFileToString(path, &text));
+  size_t start = text.rfind('\n', text.size() - 2) + 1;
+  std::string parent = *base::JSONReader::ReadDict(text.substr(start), base::JSON_PARSE_RFC)->FindString("id");
+  std::string more;
+  for (int i = 0; i < count; ++i) {
+    const std::string id = "pad" + std::to_string(1000000 + i);
+    more += *base::WriteJson(
+                base::DictValue()
+                    .Set("type", "message")
+                    .Set("id", id)
+                    .Set("parentId", parent)
+                    .Set("timestamp", "2026-01-01T00:00:00.000Z")
+                    .Set("message", base::DictValue()
+                                        .Set("role", i % 2 == 0 ? "user" : "assistant")
+                                        .Set("content", "padding of the conversation"))) +
+            "\n";
+    parent = id;
+  }
+  ASSERT_TRUE(base::AppendToFile(path, more));
+}
+
+MINISWE_TEST(AcpListDuringAResumeKeepsTheLock) {
+  Rig rig;
+  std::string saved;
+  SaveAConversation(rig, &saved);
+  ASSERT_TRUE(!saved.empty());
+  MakeTheConversationLong(rig, 300000);
+  rig.Start();
+  Client client(rig);
+  ASSERT_TRUE(client.Initialize());
+  const int64_t resume = client.Resume(saved, rig.work, false);
+  // The file is locked and being read when the list comes: it must not be read as well.
+  EXPECT_FALSE(client.Has(ResponseTo(resume)));
+  const int64_t list = client.Send("session/list", base::DictValue());
+  ASSERT_TRUE(client.Result(resume).has_value());
+  ASSERT_TRUE(client.Result(list).has_value());
+  EXPECT_TRUE(LockedByTheProgram(rig));
+}
+
+MINISWE_TEST(AcpLiveIdsAreTheSavedIds) {
+  Rig rig;
+  rig.model.script = {Text("one")};
+  rig.Start();
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  const std::optional<base::DictValue> accepted = client.Result(client.Prompt(*session, "first"));
+  ASSERT_TRUE(accepted.has_value());
+  const std::string user_id = *accepted->FindString("messageId");
+  const std::optional<Message> chunk = client.Wait(Update("agent_message_chunk"), "the reply");
+  ASSERT_TRUE(chunk.has_value());
+  const std::string reply_id = *UpdateOf(*chunk)->FindString("messageId");
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle").has_value());
+  rig.program->CloseInput();
+  ASSERT_TRUE(rig.program->WaitExit(base::Seconds(10)));
+
+  rig.Start();
+  Client second(rig);
+  ASSERT_TRUE(second.Initialize());
+  const std::vector<Message> replay = second.Before(second.Resume(*session, rig.work, true));
+  std::string replayed_user;
+  std::string replayed_reply;
+  for (const Message& message : replay) {
+    if (Update("user_message")(message)) replayed_user = *UpdateOf(message)->FindString("messageId");
+    if (Update("agent_message")(message)) replayed_reply = *UpdateOf(message)->FindString("messageId");
+  }
+  EXPECT_EQ(replayed_user, user_id);
+  EXPECT_EQ(replayed_reply, reply_id);
+}
+
+MINISWE_TEST(AcpCancelAnswersQueuedAndSteeredPrompts) {
+  Rig rig;
+  rig.model.script = {Hang("busy"), Text("fine")};
+  rig.Start();
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "go")).has_value());
+  ASSERT_TRUE(client.Wait(Update("agent_message_chunk"), "the chunk").has_value());
+  const int64_t queued = client.Prompt(*session, "queued text", "queue");
+  const int64_t steered = client.Prompt(*session, "steered text", "steer");
+  EXPECT_FALSE(client.Has(ResponseTo(queued)));
+  client.Notify("session/cancel", base::DictValue().Set("sessionId", *session));
+  EXPECT_FALSE(client.Result(queued).has_value());
+  EXPECT_EQ(client.error_code, -32800);
+  EXPECT_FALSE(client.Result(steered).has_value());
+  EXPECT_EQ(client.error_code, -32800);
+  ASSERT_TRUE(client.Wait(State("idle", "cancelled"), "idle cancelled").has_value());
+  // Neither is sent with the next message.
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "after")).has_value());
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle").has_value());
+  const std::vector<std::string> bodies = rig.ChatBodies();
+  ASSERT_TRUE(bodies.size() == size_t{2});
+  EXPECT_FALSE(Contains(bodies[1], "queued text"));
+  EXPECT_FALSE(Contains(bodies[1], "steered text"));
+  EXPECT_TRUE(Contains(bodies[1], "after"));
+}
+
+MINISWE_TEST(AcpCloseAnswersAQueuedPrompt) {
+  Rig rig;
+  rig.model.script = {Hang("busy")};
+  rig.Start();
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "go")).has_value());
+  ASSERT_TRUE(client.Wait(Update("agent_message_chunk"), "the chunk").has_value());
+  const int64_t queued = client.Prompt(*session, "queued text", "queue");
+  const int64_t close = client.Send("session/close", base::DictValue().Set("sessionId", *session));
+  EXPECT_FALSE(client.Result(queued).has_value());
+  EXPECT_EQ(client.error_code, -32800);
+  EXPECT_TRUE(client.Result(close).has_value());
+}
+
+MINISWE_TEST(AcpWithdrawOfATakenPromptIsIgnored) {
+  Rig rig;
+  rig.model.script = {Hang("working"), Text("done")};
+  rig.Start({"--yolo"});
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "go")).has_value());
+  ASSERT_TRUE(client.Wait(Update("agent_message_chunk"), "the chunk").has_value());
+  const int64_t steer = client.Prompt(*session, "steer me", "steer");
+  rig.model.FinishHung(Calls({Bash("echo hi")}));
+  // Taken by the agent after the tool: answered once, with an id.
+  ASSERT_TRUE(client.Result(steer).has_value());
+  client.Withdraw(steer);
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle").has_value());
+  EXPECT_FALSE(client.Has(ResponseTo(steer)));
+  EXPECT_TRUE(Contains(rig.ChatBodies()[1], "steer me"));
+}
+
+MINISWE_TEST(AcpResumeOfAnUnknownSessionKeepsTheOpenOne) {
+  Rig rig;
+  rig.model.script = {Text("fine")};
+  rig.Start();
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  EXPECT_FALSE(client.Result(client.Resume("no-such-session", rig.work, false)).has_value());
+  EXPECT_EQ(client.error_code, -32002);
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "still here")).has_value());
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle").has_value());
+}
+
+MINISWE_TEST(AcpResumingTheOpenSessionChecksTheDirectory) {
+  Rig rig;
+  rig.Start();
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  EXPECT_FALSE(client.Result(client.Resume(*session, rig.home, false)).has_value());
+  EXPECT_EQ(client.error_code, -32602);
+  EXPECT_TRUE(client.Result(client.Resume(*session, rig.work, false)).has_value());
+}
+
+MINISWE_TEST(AcpResumingTheOpenSessionRepeatsHowItStopped) {
+  Rig rig;
+  rig.model.script = {Hang("busy")};
+  rig.Start();
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "go")).has_value());
+  ASSERT_TRUE(client.Wait(Update("agent_message_chunk"), "the chunk").has_value());
+  client.Notify("session/cancel", base::DictValue().Set("sessionId", *session));
+  ASSERT_TRUE(client.Wait(State("idle", "cancelled"), "idle cancelled").has_value());
+  const std::vector<Message> before = client.Before(client.Resume(*session, rig.work, false));
+  EXPECT_TRUE(AnyOf(before, State("idle", "cancelled")));
+}
+
+MINISWE_TEST(AcpListIncludesTheOpenSession) {
+  Rig rig;
+  rig.model.script = {Text("one")};
+  rig.Start();
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "hello there")).has_value());
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle").has_value());
+  const std::optional<base::DictValue> listed =
+      client.Result(client.Send("session/list", base::DictValue()));
+  ASSERT_TRUE(listed.has_value());
+  const base::ListValue* sessions = listed->FindList("sessions");
+  ASSERT_TRUE(sessions->size() == size_t{1});
+  const base::DictValue& info = (*sessions)[0].GetDict();
+  EXPECT_EQ(*info.FindString("sessionId"), *session);
+  EXPECT_EQ(*info.FindString("title"), std::string("hello there"));
+  EXPECT_TRUE(info.FindString("updatedAt") != nullptr);
 }
 
 }  // namespace

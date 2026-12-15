@@ -8,15 +8,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
-#include <tuple>
 #include <optional>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "base/auto_reset.h"
 #include "base/files/file_util.h"
-#include "base/time/time.h"
-#include "miniswe/harness/pi/session_store.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/memory/raw_ptr.h"
@@ -24,9 +22,11 @@
 #include "base/strings/string_util.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
+#include "base/time/time.h"
 #include "base/uuid.h"
 #include "miniswe/harness/pi/agent.h"
 #include "miniswe/harness/pi/commands.h"
+#include "miniswe/harness/pi/session_store.h"
 #include "miniswe/harness/pi/text_view.h"
 #include "miniswe/harness/pi/tools/path_utils.h"
 #include "miniswe/harness/pi/tools/truncate.h"
@@ -165,6 +165,13 @@ std::string Iso8601(base::Time time) {
   return text;
 }
 
+/// Whether |a| and |b| are the same directory, links followed (blocks).
+bool SameDirectory(const base::FilePath& a, const base::FilePath& b) {
+  const base::FilePath real_a = base::MakeAbsoluteFilePath(a);
+  const base::FilePath real_b = base::MakeAbsoluteFilePath(b);
+  return real_a.empty() || real_b.empty() ? a == b : real_a == real_b;
+}
+
 /// The class of a text that is the first line of a notice and, after it, the details.
 base::DictValue NoticeOf(const char* severity, const std::string& text) {
   const std::string trimmed = ToValidUtf8(std::string(base::TrimWhitespaceASCII(text, base::TRIM_ALL)));
@@ -202,7 +209,8 @@ struct PiAcp::Opened {
   int code = 0;        ///< the error code; 0 if the session is open
   std::string error;   ///< for the client
   std::unique_ptr<pi::SessionStore> store;
-  base::FilePath cwd;  ///< the session's
+  base::FilePath path;  ///< of the file
+  base::FilePath cwd;   ///< the session's
   pi::ContextFiles context;
 };
 
@@ -399,7 +407,9 @@ class PiAcp::View : public pi::SessionView {
   /// The state as it is now, for a client that resumes the session that is open.
   void ReportState() {
     if (state_.empty() || state_ == "idle") {
-      SendIdle("end_turn", std::nullopt);
+      const std::string reason = last_stop_.empty() ? "end_turn" : last_stop_;
+      const std::optional<std::string> error = last_error_;
+      SendIdle(reason.c_str(), error);
       return;
     }
     const std::string state = std::move(state_);
@@ -464,7 +474,7 @@ class PiAcp::View : public pi::SessionView {
 
   // pi::SessionView:
   void OnUserMessage(const std::string& text) override {
-    const std::string id = NewId();
+    const std::string id = LiveId();
     // The first prompt that was sent with this text, which is the one that the session
     // takes first.
     const auto found = std::ranges::find(pending_, text, &Pending::text);
@@ -479,8 +489,12 @@ class PiAcp::View : public pi::SessionView {
 
   void OnReplyDelta(const std::string& text, bool thinking) override {
     if (text.empty()) return;
-    std::string& id = thinking ? thought_id_ : reply_id_;
-    if (id.empty()) id = NewId();
+    // The message gets the id that its entry in the file will have.
+    if (reply_id_.empty()) {
+      reply_id_ = LiveId();
+      thought_id_ = reply_id_ + "-thought";
+    }
+    const std::string& id = thinking ? thought_id_ : reply_id_;
     Update(base::DictValue()
                .Set("sessionUpdate", thinking ? "agent_thought_chunk" : "agent_message_chunk")
                .Set("messageId", id)
@@ -813,6 +827,14 @@ class PiAcp::View : public pi::SessionView {
                .Set("status", "in_progress"));
   }
 
+  /// The id of the entry that the session writes next, which is the one of the message that
+  /// is shown now: the same as the one that a replay of the file gives. A session that is not
+  /// saved has no such id.
+  std::string LiveId() const {
+    const pi::SessionStore* store = session_->store();
+    return store && store->error().empty() ? store->next_entry_id() : NewId();
+  }
+
   void SendUserMessage(const std::string& id, const std::string& text) {
     Update(base::DictValue()
                .Set("sessionUpdate", "user_message")
@@ -829,6 +851,8 @@ class PiAcp::View : public pi::SessionView {
   /// |error| is the message of a model error.
   void SendIdle(const char* reason, std::optional<std::string> error) {
     state_ = "idle";
+    last_stop_ = reason;
+    last_error_ = error;
     base::DictValue update = base::DictValue()
                                  .Set("sessionUpdate", "state_update")
                                  .Set("state", "idle")
@@ -946,6 +970,8 @@ class PiAcp::View : public pi::SessionView {
   bool replay_ = false;          ///< the client asked for the history of a resumed session
   bool replayed_ = false;        ///< and it was told
   std::string state_;
+  std::string last_stop_;                ///< of the last idle update
+  std::optional<std::string> last_error_;  ///< and its error
   std::string reply_id_;
   std::string thought_id_;
   std::map<std::string, Call> calls_;
@@ -1097,7 +1123,7 @@ void PiAcp::NewSession(base::DictValue params, acp::Reply reply) {
       [](base::WeakPtr<PiAcp> self, base::FilePath cwd, acp::Reply reply) {
         if (!self) return;
         if (self->closing_) {
-          self->creating_ = false;
+          self->FinishCreating();
           std::move(reply).Run(Fail(kInternalError, "The agent is shutting down"));
           self->MaybeExit();
           return;
@@ -1123,7 +1149,7 @@ void PiAcp::NewSession(base::DictValue params, acp::Reply reply) {
 
 void PiAcp::OnCreated(base::FilePath cwd, acp::Reply reply, Created created) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  creating_ = false;
+  FinishCreating();
   if (closing_) {
     std::move(reply).Run(Fail(kInternalError, "The agent is shutting down"));
     MaybeExit();
@@ -1233,6 +1259,12 @@ base::SequencedTaskRunner* PiAcp::Files() {
 }
 
 void PiAcp::ListSessions(base::DictValue params, acp::Reply reply) {
+  if (creating_) {
+    // A file is about to be opened or is being: reading it now would let go of its lock.
+    deferred_.push_back(base::BindOnce(&PiAcp::ListSessions, weak_factory_.GetWeakPtr(),
+                                       std::move(params), std::move(reply)));
+    return;
+  }
   base::FilePath cwd;  // empty: the process's
   if (const base::Value* value = params.Find("cwd"); value && !value->is_none()) {
     const std::string* text = value->GetIfString();
@@ -1244,19 +1276,40 @@ void PiAcp::ListSessions(base::DictValue params, acp::Reply reply) {
     cwd = base::FilePath(*text);
   }
   // Reading a file closes it, which would let go of the lock that the open session has on its
-  // own: that file is left out.
-  const pi::SessionStore* store = active_ ? active_->session->store() : nullptr;
-  base::FilePath except = store ? store->path() : base::FilePath();
+  // own: that file is left out, and the session is listed from what is in memory.
+  pi::SessionInfo open;
+  base::FilePath except;
+  if (active_) {
+    const pi::SessionStore* store = active_->session->store();
+    if (store) except = store->path();
+    open.id = active_->id;
+    open.cwd = active_->cwd;
+    open.modified = base::Time::Now();
+    const base::ListValue& messages = active_->session->agent().messages();
+    for (size_t i = 1; i < messages.size(); ++i) {
+      const base::DictValue& message = messages[i].GetDict();
+      const std::string* role = message.FindString("role");
+      const std::string* content = message.FindString("content");
+      if (role && *role == "user" && content) {
+        open.title = content->substr(0, content->find('\n'));
+        break;
+      }
+    }
+  }
   Files()->PostTaskAndReplyWithResult(
       FROM_HERE,
       base::BindOnce(
-          [](base::FilePath root, base::FilePath cwd, base::FilePath except) {
-            if (root.empty()) return std::vector<pi::SessionInfo>();
-            if (cwd.empty() && !base::GetCurrentDirectory(&cwd))
-              return std::vector<pi::SessionInfo>();
-            return pi::ListSessions(root, cwd, kListed, except);
+          [](base::FilePath root, base::FilePath cwd, base::FilePath except,
+             pi::SessionInfo open) {
+            if (cwd.empty() && !base::GetCurrentDirectory(&cwd)) return std::vector<pi::SessionInfo>();
+            std::vector<pi::SessionInfo> sessions;
+            if (!root.empty()) sessions = pi::ListSessions(root, cwd, kListed, except);
+            if (!open.id.empty() && SameDirectory(cwd, open.cwd)) {
+              sessions.insert(sessions.begin(), std::move(open));
+            }
+            return sessions;
           },
-          sessions_root_, std::move(cwd), std::move(except)),
+          sessions_root_, std::move(cwd), std::move(except), std::move(open)),
       base::BindOnce(&PiAcp::OnListed, weak_factory_.GetWeakPtr(), std::move(reply)));
 }
 
@@ -1272,6 +1325,15 @@ void PiAcp::OnListed(acp::Reply reply, std::vector<pi::SessionInfo> sessions) {
     list.Append(std::move(entry));
   }
   std::move(reply).Run(base::Value(base::DictValue().Set("sessions", std::move(list))));
+}
+
+void PiAcp::FinishCreating() {
+  creating_ = false;
+  // The requests that waited for it run now, one by one, from the loop.
+  for (base::OnceClosure& closure : deferred_) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, std::move(closure));
+  }
+  deferred_.clear();
 }
 
 void PiAcp::ResumeSession(base::DictValue params, acp::Reply reply) {
@@ -1301,22 +1363,88 @@ void PiAcp::ResumeSession(base::DictValue params, acp::Reply reply) {
     return;
   }
   if (active_ && active_->id == *id) {
-    // Already open: what it has is told, and its file is not opened again.
-    View* view = active_->view;
-    if (replay) view->ReplayCurrent();
-    view->ReportState();
-    std::move(reply).Run(base::Value(base::DictValue()
-                                         .Set("configOptions", view->ConfigOptions())
-                                         .Set("availableCommands", View::AvailableCommands())));
+    // Already open: what it has is told, and its file is not opened again. The directory
+    // is checked as for a file.
+    Files()->PostTaskAndReplyWithResult(
+        FROM_HERE,
+        base::BindOnce([](base::FilePath given, base::FilePath open) { return SameDirectory(given, open); },
+                       base::FilePath(*cwd), active_->cwd),
+        base::BindOnce(&PiAcp::OnOpenChecked, weak_factory_.GetWeakPtr(), active_->generation,
+                       replay, std::move(reply)));
     return;
   }
+  // The session is looked for before the open one is closed: a wrong id leaves it alone.
   creating_ = true;
+  Files()->PostTaskAndReplyWithResult(
+      FROM_HERE,
+      base::BindOnce(
+          [](base::FilePath root, std::string id, base::FilePath cwd) {
+            Opened found;
+            const auto fail = [&](int code, std::string error) {
+              found.code = code;
+              found.error = std::move(error);
+              return std::move(found);
+            };
+            if (root.empty()) return fail(kSessionNotFound, "Session not found");
+            const base::expected<base::FilePath, std::string> path = pi::FindSession(root, id);
+            // The whole id, not the start of one.
+            if (!path.has_value() ||
+                !path->BaseName().RemoveExtension().value().ends_with("_" + id)) {
+              return fail(kSessionNotFound, "Session not found");
+            }
+            const std::optional<pi::SessionInfo> info = pi::ReadSessionInfo(*path);
+            if (!info || info->id != id) return fail(kSessionNotFound, "Session not found");
+            if (!SameDirectory(cwd, info->cwd)) {
+              return fail(kInvalidParams,
+                          "cwd is not the directory of the session: " + info->cwd.value());
+            }
+            if (!base::DirectoryExists(info->cwd)) {
+              return fail(kInvalidParams,
+                          "the directory of the session does not exist: " + info->cwd.value());
+            }
+            found.path = *path;
+            return found;
+          },
+          sessions_root_, *id, base::FilePath(*cwd)),
+      base::BindOnce(&PiAcp::OnLocated, weak_factory_.GetWeakPtr(), replay, std::move(reply)));
+}
+
+void PiAcp::OnOpenChecked(uint64_t generation, bool replay, acp::Reply reply, bool same) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (closing_ || !active_ || active_->generation != generation) {
+    std::move(reply).Run(Fail(kSessionNotFound, "Session not found"));
+    return;
+  }
+  if (!same) {
+    std::move(reply).Run(Fail(kInvalidParams, "cwd is not the directory of the session"));
+    return;
+  }
+  View* view = active_->view;
+  if (replay) view->ReplayCurrent();
+  view->ReportState();
+  std::move(reply).Run(base::Value(base::DictValue()
+                                       .Set("configOptions", view->ConfigOptions())
+                                       .Set("availableCommands", View::AvailableCommands())));
+}
+
+void PiAcp::OnLocated(bool replay, acp::Reply reply, Opened located) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (closing_) {
+    FinishCreating();
+    std::move(reply).Run(Fail(kInternalError, "The agent is shutting down"));
+    MaybeExit();
+    return;
+  }
+  if (located.code != 0) {
+    FinishCreating();
+    std::move(reply).Run(Fail(located.code, located.error));
+    return;
+  }
   CloseActive(base::BindOnce(
-      [](base::WeakPtr<PiAcp> self, std::string id, base::FilePath cwd, bool replay,
-         acp::Reply reply) {
+      [](base::WeakPtr<PiAcp> self, base::FilePath path, bool replay, acp::Reply reply) {
         if (!self) return;
         if (self->closing_) {
-          self->creating_ = false;
+          self->FinishCreating();
           std::move(reply).Run(Fail(kInternalError, "The agent is shutting down"));
           self->MaybeExit();
           return;
@@ -1324,61 +1452,43 @@ void PiAcp::ResumeSession(base::DictValue params, acp::Reply reply) {
         self->Files()->PostTaskAndReplyWithResult(
             FROM_HERE,
             base::BindOnce(
-                [](base::FilePath root, ContextLoader loader, std::string id,
-                   base::FilePath cwd) {
+                [](ContextLoader loader, base::FilePath path) {
                   Opened opened;
-                  const auto fail = [&](int code, std::string error) {
-                    opened.code = code;
-                    opened.error = std::move(error);
-                    return std::move(opened);
-                  };
-                  if (root.empty()) return fail(kSessionNotFound, "Session not found");
-                  const base::expected<base::FilePath, std::string> path =
-                      pi::FindSession(root, id);
-                  // The whole id, not the start of one.
-                  if (!path.has_value() ||
-                      !path->BaseName().RemoveExtension().value().ends_with("_" + id)) {
-                    return fail(kSessionNotFound, "Session not found");
-                  }
-                  const std::optional<pi::SessionInfo> info = pi::ReadSessionInfo(*path);
-                  if (!info || info->id != id) return fail(kSessionNotFound, "Session not found");
-                  if (info->cwd != base::MakeAbsoluteFilePath(cwd)) {
-                    return fail(kInvalidParams,
-                                "cwd is not the directory of the session: " + info->cwd.value());
-                  }
-                  if (!base::DirectoryExists(info->cwd)) {
-                    return fail(kInvalidParams,
-                                "the directory of the session does not exist: " + info->cwd.value());
-                  }
                   base::expected<std::unique_ptr<pi::SessionStore>, std::string> store =
-                      pi::SessionStore::Open(*path);
-                  if (!store.has_value()) return fail(kInternalError, store.error());
+                      pi::SessionStore::Open(path);
+                  if (!store.has_value()) {
+                    opened.code = kInternalError;
+                    opened.error = store.error();
+                    return opened;
+                  }
                   opened.cwd = (*store)->cwd();
                   opened.store = std::move(*store);
                   if (loader) opened.context = loader.Run(opened.cwd);
                   return opened;
                 },
-                self->sessions_root_, self->context_loader_, std::move(id), std::move(cwd)),
+                self->context_loader_, std::move(path)),
             base::BindOnce(&PiAcp::OnOpened, self, replay, std::move(reply)));
       },
-      weak_factory_.GetWeakPtr(), *id, base::FilePath(*cwd), replay, std::move(reply)));
+      weak_factory_.GetWeakPtr(), std::move(located.path), replay, std::move(reply)));
 }
 
 void PiAcp::OnOpened(bool replay, acp::Reply reply, Opened opened) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  creating_ = false;
   if (closing_) {
+    FinishCreating();
     std::move(reply).Run(Fail(kInternalError, "The agent is shutting down"));
     MaybeExit();
     return;
   }
   if (opened.code != 0) {
+    FinishCreating();
     std::move(reply).Run(Fail(opened.code, opened.error));
     return;
   }
   const std::string id = opened.store->id();
   View* view = StartSession(opened.cwd, id, std::move(opened.store),
                             std::move(opened.context.files), replay);
+  FinishCreating();
   // The state comes before the response, after what was replayed.
   view->Announce();
   std::move(reply).Run(base::Value(base::DictValue()

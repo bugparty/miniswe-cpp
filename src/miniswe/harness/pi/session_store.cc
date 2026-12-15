@@ -413,11 +413,17 @@ std::string SessionStore::NewEntryId() const {
   }
 }
 
+const std::string& SessionStore::next_entry_id() const {
+  if (next_entry_id_.empty()) next_entry_id_ = NewEntryId();
+  return next_entry_id_;
+}
+
 void SessionStore::Append(const base::DictValue& message) {
   if (!error_.empty()) return;
   const std::string* role = message.FindString("role");
   const bool is_record = role && *role == "compaction";
-  const std::string id = NewEntryId();
+  const std::string id = next_entry_id();
+  next_entry_id_.clear();
   base::DictValue stored = message.Clone();
   base::DictValue entry;
   entry.Set("type", is_record ? "compaction" : "message");

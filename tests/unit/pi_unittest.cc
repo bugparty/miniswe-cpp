@@ -933,6 +933,19 @@ MINISWE_TEST(Store_EntryIdsFollowTheHistory) {
   EXPECT_EQ((*reopened)->TakeHistory().size(), messages.size());
 }
 
+MINISWE_TEST(Store_TheNextEntryIdIsTheOneAppendGives) {
+  Dirs d;
+  auto store = SessionStore::Create(d.root, d.cwd);
+  const std::string first = store->next_entry_id();
+  EXPECT_EQ(store->next_entry_id(), first);  // stays until it is used
+  store->Append(User("q"));
+  EXPECT_EQ(store->entry_ids().back(), first);
+  const std::string second = store->next_entry_id();
+  EXPECT_NE(second, first);
+  store->Append(Reply("a", 1));
+  EXPECT_EQ(store->entry_ids().back(), second);
+}
+
 MINISWE_TEST(Store_AFirstKeptPastTheLastMessageIsTheRecordItself) {
   // A reply failed after the cut: the record keeps nothing, and its index is its own.
   Dirs d;

@@ -30,9 +30,9 @@
 namespace miniswe::cli {
 
 /// Lives on one sequence. One session is open at a time; `session/new` and `session/resume`
-/// close the one before it. Model output and everything from the client is untrusted: a tool call runs
-/// only when the client allows it (or the session is in yolo mode), and a broken
-/// connection or an answer that is not understood never counts as consent.
+/// close the one before it. Model output and everything from the client is untrusted: a
+/// tool call runs only when the client allows it (or the session is in yolo mode), and a
+/// broken connection or an answer that is not understood never counts as consent.
 class PiAcp {
  public:
   /// Makes a session for |cwd| (absolute, existing); |store| is null for a new one that is
@@ -83,7 +83,13 @@ class PiAcp {
   void ListSessions(base::DictValue params, acp::Reply reply);
   void OnListed(acp::Reply reply, std::vector<pi::SessionInfo> sessions);
   void ResumeSession(base::DictValue params, acp::Reply reply);
+  /// The saved session was found (or not); the open one is closed and the file opened.
+  void OnLocated(bool replay, acp::Reply reply, Opened located);
   void OnOpened(bool replay, acp::Reply reply, Opened opened);
+  /// |same|: the directory of the request is the one of the open session |generation|.
+  void OnOpenChecked(uint64_t generation, bool replay, acp::Reply reply, bool same);
+  /// A `session/new` or `session/resume` is over; what waited for it goes on.
+  void FinishCreating();
   /// Starts the session that |store| (if any) holds and makes it the open one. It tells
   /// the client what it replays of its history, with |replay|, before this returns.
   View* StartSession(const base::FilePath& cwd,
@@ -124,6 +130,8 @@ class PiAcp {
   bool exited_ = false;
   base::OnceCallback<void(int)> done_;
   scoped_refptr<base::SequencedTaskRunner> files_;
+  /// Requests that must not run while a session is being created or opened.
+  std::vector<base::OnceClosure> deferred_;
 
   SEQUENCE_CHECKER(sequence_checker_);
   base::WeakPtrFactory<PiAcp> weak_factory_{this};
