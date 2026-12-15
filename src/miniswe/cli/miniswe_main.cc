@@ -403,8 +403,7 @@ int RunPi(miniswe::pi::Session& session,
   return exit_code;
 }
 
-/// What the ACP agent needs to make a session for the directory that the client names. It
-/// reads the context files of that directory, which blocks for a moment.
+/// What the ACP agent needs to make a session for the directory that the client names.
 class AcpSessions {
  public:
   AcpSessions(openai::ChatCompletionClient* client,
@@ -413,35 +412,35 @@ class AcpSessions {
               const environment::CommandRequest& command,
               const miniswe::pi::AgentConfig& config,
               const miniswe::pi::SessionOptions& options,
-              std::string home,
-              bool load_context_files)
+              std::string home)
       : client_(client),
         environment_(environment),
         model_(model.Clone()),
         command_(command),
         config_(config),
         options_(options),
-        home_(std::move(home)),
-        load_context_files_(load_context_files) {}
+        home_(std::move(home)) {}
+
+  /// Reads the context files of |cwd|; on a thread that may block.
+  static miniswe::pi::ContextFiles LoadContext(std::string home, const base::FilePath& cwd) {
+    miniswe::pi::ContextFiles context = miniswe::pi::LoadContextFiles(
+        cwd, home.empty() ? base::FilePath() : base::FilePath(home).Append(".config/miniswe"));
+    for (const std::string& warning : context.warnings)
+      std::fprintf(stderr, "miniswe: %s\n", warning.c_str());
+    for (const auto& file : context.files)
+      std::fprintf(stderr, "Context: %s\n", file.path.value().c_str());
+    return context;
+  }
 
   std::unique_ptr<miniswe::pi::Session> Make(const base::FilePath& cwd,
                                              std::unique_ptr<miniswe::pi::SessionStore> store,
+                                             std::vector<miniswe::pi::ContextFile> context_files,
                                              std::unique_ptr<miniswe::pi::SessionView> view) {
     environment::CommandRequest command = command_;
     command.working_directory = cwd;
-    miniswe::pi::ContextFiles context;
-    if (load_context_files_) {
-      context = miniswe::pi::LoadContextFiles(
-          cwd, home_.empty() ? base::FilePath()
-                             : base::FilePath(home_).Append(".config/miniswe"));
-      for (const std::string& warning : context.warnings)
-        std::fprintf(stderr, "miniswe: %s\n", warning.c_str());
-      for (const auto& file : context.files)
-        std::fprintf(stderr, "Context: %s\n", file.path.value().c_str());
-    }
     auto session = std::make_unique<miniswe::pi::Session>(
         client_, environment_, model_.Clone(), std::move(command), config_, options_,
-        context.files, home_, std::move(view));
+        context_files, home_, std::move(view));
     if (store) session->SetStore(std::move(store));
     return session;
   }
@@ -454,7 +453,6 @@ class AcpSessions {
   const miniswe::pi::AgentConfig config_;
   const miniswe::pi::SessionOptions options_;
   const std::string home_;
-  const bool load_context_files_;
 };
 
 /// Speaks ACP on standard input and output until the client is gone or a signal comes, and
@@ -713,13 +711,16 @@ int main(int argc, char** argv) {
       pi_options.yolo = options.mode == mini::Mode::kYolo;
       pi_options.follow_up = true;
       pi_options.prompt_for_new_limits = false;
+      pi_options.stay_after_limits = true;
       pi_options.sessions = sessions_root;
       pi_options.live_input = true;
       pi_options.thinking = thinking;
-      AcpSessions sessions(&client, &environment, model, command, pi_config, pi_options, home,
-                           !cl.HasSwitch("no-context-files"));
+      AcpSessions sessions(&client, &environment, model, command, pi_config, pi_options, home);
       cli::PiAcp acp(STDIN_FILENO, STDOUT_FILENO,
                      base::BindRepeating(&AcpSessions::Make, base::Unretained(&sessions)),
+                     cl.HasSwitch("no-context-files")
+                         ? cli::PiAcp::ContextLoader()
+                         : base::BindRepeating(&AcpSessions::LoadContext, home),
                      sessions_root, kVersion);
       exit_code = RunAcp(acp);
       ran = false;  // the sessions saved their own trajectories

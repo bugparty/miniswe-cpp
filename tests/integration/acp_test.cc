@@ -146,9 +146,10 @@ struct Rig {
     options.args = first;
     for (const std::string& arg : {std::string("--model=mock"),
                                    "--base-url=" + model.server.base_url(),
-                                   std::string("--no-auth"), std::string("--no-context-files")}) {
+                                   std::string("--no-auth")}) {
       options.args.push_back(arg);
     }
+    if (!context_files) options.args.push_back("--no-context-files");
     options.args.insert(options.args.end(), extra.begin(), extra.end());
     options.cwd = work.value();
     options.env["HOME"] = home.value();
@@ -164,6 +165,7 @@ struct Rig {
     return bodies;
   }
 
+  bool context_files = false;  ///< read AGENTS.md and the like
   base::ScopedTempDir dir;
   base::FilePath home;
   base::FilePath work;
@@ -810,6 +812,22 @@ MINISWE_TEST(AcpModelErrorIsANoticeAndAnErrorStop) {
   ASSERT_TRUE(idle.has_value());
 }
 
+MINISWE_TEST(AcpContextFilesOfTheSessionsDirectoryAreRead) {
+  Rig rig;
+  rig.context_files = true;
+  CHECK(base::WriteFile(rig.work.Append("AGENTS.md"), "Use the marker zebra-quartz-42."));
+  rig.model.script = {Text("ok")};
+  rig.Start();
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "go")).has_value());
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle").has_value());
+  ASSERT_TRUE(rig.ChatBodies().size() == size_t{1});
+  EXPECT_TRUE(Contains(rig.ChatBodies()[0], "zebra-quartz-42"));
+  EXPECT_TRUE(Contains(rig.program->stderr_text(), "Context:"));
+}
+
 MINISWE_TEST(AcpPromptErrors) {
   Rig rig;
   rig.Start();
@@ -850,7 +868,8 @@ MINISWE_TEST(AcpPromptWhileWorkingIsRefused) {
   ASSERT_TRUE(client.Wait(State("idle", "cancelled"), "idle cancelled").has_value());
 }
 
-MINISWE_TEST(AcpALimitEndsTheSession) {
+/// A step limit ends the turn with a notice and `max_turn_requests`; the session stays usable.
+MINISWE_TEST(AcpALimitEndsTheTurnNotTheSession) {
   Rig rig;
   rig.model.script = {Calls({Bash("echo hi")}), Text("never")};
   rig.Start({"--yolo", "--step-limit=1"});
@@ -858,12 +877,92 @@ MINISWE_TEST(AcpALimitEndsTheSession) {
   const std::optional<std::string> session = client.Open(rig.work);
   ASSERT_TRUE(session.has_value());
   ASSERT_TRUE(client.Result(client.Prompt(*session, "go")).has_value());
+  const std::optional<Message> notice = client.Wait(Update("notice"), "the notice");
+  ASSERT_TRUE(notice.has_value());
+  EXPECT_EQ(*UpdateOf(*notice)->FindString("severity"), std::string("warning"));
+  EXPECT_TRUE(Contains(*UpdateOf(*notice)->FindString("title"), "Limits exceeded"));
+  EXPECT_TRUE(Contains(*UpdateOf(*notice)->FindString("description"), "1 steps"));
   ASSERT_TRUE(client.Wait(State("idle", "max_turn_requests"), "idle at the limit").has_value());
-  // The client is not asked for new limits; the session cannot go on.
-  EXPECT_FALSE(client.Result(client.Prompt(*session, "more")).has_value());
+  // The client is not asked for new limits; the next prompt is taken, and ends the same way.
+  const std::optional<base::DictValue> accepted = client.Result(client.Prompt(*session, "more"));
+  ASSERT_TRUE(accepted.has_value());
+  ASSERT_TRUE(client.Wait(Update("notice"), "the second notice").has_value());
+  ASSERT_TRUE(client.Wait(State("idle", "max_turn_requests"), "idle at the limit again")
+                  .has_value());
   EXPECT_FALSE(client.Has(Request("session/request_permission")));
+  EXPECT_EQ(rig.ChatBodies().size(), size_t{1});
   const int64_t close = client.Send("session/close", base::DictValue().Set("sessionId", *session));
   EXPECT_TRUE(client.Result(close).has_value());
+}
+
+MINISWE_TEST(AcpTheTimeLimitEndsTheTurnNotTheSession) {
+  Rig rig;
+  rig.Start({"--wall-time-limit=1"});
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  miniswe::testing::Settle(base::Milliseconds(1500));
+  for (int i = 0; i < 2; ++i) {
+    ASSERT_TRUE(client.Result(client.Prompt(*session, "go")).has_value());
+    const std::optional<Message> notice = client.Wait(Update("notice"), "the notice");
+    ASSERT_TRUE(notice.has_value());
+    EXPECT_TRUE(Contains(*UpdateOf(*notice)->FindString("title"), "Time limit exceeded"));
+    ASSERT_TRUE(client.Wait(State("idle", "max_turn_requests"), "idle at the limit").has_value());
+  }
+  EXPECT_EQ(rig.ChatBodies().size(), size_t{0});
+}
+
+// The program ignores SIGPIPE to survive a client that went away; the commands that the
+// model runs must not inherit that.
+MINISWE_TEST(AcpCommandsGetTheDefaultSigpipe) {
+  Rig rig;
+  rig.model.script = {Calls({Bash("yes | head -n 1; echo \"rc=${PIPESTATUS[0]}\"")}), Text("ok")};
+  rig.Start({"--yolo"});
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "go")).has_value());
+  const std::optional<Message> done =
+      client.Wait(Update("tool_call_update", "status", "completed"), "the completed call");
+  ASSERT_TRUE(done.has_value());
+  EXPECT_TRUE(Contains(ToolText(*done), "rc=141"));
+  EXPECT_FALSE(Contains(ToolText(*done), "Broken pipe"));
+}
+
+// A close that waits for the run to stop, and a second request meanwhile: both are answered.
+MINISWE_TEST(AcpCloseThenCloseAgainWhileStopping) {
+  Rig rig;
+  rig.model.script = {Hang("busy")};
+  rig.Start();
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "go")).has_value());
+  ASSERT_TRUE(client.Wait(Update("agent_message_chunk"), "the chunk").has_value());
+  const int64_t first = client.Send("session/close", base::DictValue().Set("sessionId", *session));
+  const int64_t second = client.Send("session/close", base::DictValue().Set("sessionId", *session));
+  EXPECT_TRUE(client.Result(first).has_value());
+  // The second finds the session gone or closes it as well; either way it is answered.
+  const std::optional<Message> answer = client.Wait(ResponseTo(second), "the second response");
+  EXPECT_TRUE(answer.has_value());
+}
+
+MINISWE_TEST(AcpCloseThenNewWhileStopping) {
+  Rig rig;
+  rig.model.script = {Hang("busy")};
+  rig.Start();
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "go")).has_value());
+  ASSERT_TRUE(client.Wait(Update("agent_message_chunk"), "the chunk").has_value());
+  const int64_t close = client.Send("session/close", base::DictValue().Set("sessionId", *session));
+  const int64_t created = client.Send(
+      "session/new", base::DictValue().Set("cwd", rig.work.value()));
+  EXPECT_TRUE(client.Result(close).has_value());
+  const std::optional<base::DictValue> result = client.Result(created);
+  ASSERT_TRUE(result.has_value());
+  EXPECT_NE(*result->FindString("sessionId"), *session);
 }
 
 MINISWE_TEST(AcpSlashCommandsAreAnsweredAtOnce) {

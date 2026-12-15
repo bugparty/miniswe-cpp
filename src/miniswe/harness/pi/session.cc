@@ -639,6 +639,11 @@ void Session::OnRunDone(RunResult result) {
   if (result.status == Status::kAborted) Notify(Notice::Kind::kInterrupted, "");
   if (result.status == Status::kLimitsExceeded && options_.prompt_for_new_limits) {
     AskLimits();
+  } else if (options_.stay_after_limits && options_.follow_up &&
+             (result.status == Status::kLimitsExceeded ||
+              result.status == Status::kTimeExceeded)) {
+    Notify(Notice::Kind::kLimitsExceeded, LimitsText(result.status));
+    AskMessage();
   } else if (options_.follow_up && result.status != Status::kLimitsExceeded &&
              result.status != Status::kTimeExceeded) {
     // Messages sent as the run ended go out now. After a stop or an error they stay for
@@ -714,13 +719,22 @@ void Session::OnCompactDone() {
   AskMessage();
 }
 
+std::string Session::LimitsText(RunResult::Status status) const {
+  char text[300];
+  if (status == RunResult::Status::kTimeExceeded) {
+    std::snprintf(text, sizeof(text), "Time limit exceeded: %g s since the start. Spent: %d steps, $%.2f.",
+                  agent_->config().wall_time_limit.InSecondsF(), agent_->n_calls(), agent_->cost());
+  } else {
+    std::snprintf(text, sizeof(text),
+                  "Limits exceeded. Limits: %d steps, $%g.\nCurrent spend: %d steps, $%.2f.\n",
+                  agent_->config().step_limit, agent_->config().cost_limit, agent_->n_calls(),
+                  agent_->cost());
+  }
+  return text;
+}
+
 void Session::AskLimits() {
-  char text[200];
-  std::snprintf(text, sizeof(text),
-                "Limits exceeded. Limits: %d steps, $%g.\nCurrent spend: %d steps, $%.2f.\n",
-                agent_->config().step_limit, agent_->config().cost_limit, agent_->n_calls(),
-                agent_->cost());
-  Info(text);
+  Info(LimitsText(RunResult::Status::kLimitsExceeded));
   AskLine("New step limit: ", base::BindOnce(
       [](Session* self, std::optional<std::string> steps) {
         int step_limit = 0;

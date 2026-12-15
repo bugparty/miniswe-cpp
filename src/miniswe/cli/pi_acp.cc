@@ -179,6 +179,7 @@ bool IsSessionCommand(const std::string& text) {
 struct PiAcp::Created {
   std::string error;  ///< for the client; empty if the directory is fine
   std::unique_ptr<pi::SessionStore> store;
+  pi::ContextFiles context;
 };
 
 /// What the session tells and asks, as ACP messages. Lives in the session; the PiAcp
@@ -454,6 +455,10 @@ class PiAcp::View : public pi::SessionView {
       case Kind::kInterrupted:
         interrupted_ = true;
         break;
+      case Kind::kLimitsExceeded:
+        limits_reached_ = true;
+        Update(NoticeOf("warning", notice.text));
+        break;
       case Kind::kCompactionStart:
         compaction_id_ = NewId();
         Update(base::DictValue()
@@ -530,12 +535,15 @@ class PiAcp::View : public pi::SessionView {
     SyncConfig();
     if (interrupted_) {
       SendIdle("cancelled", std::nullopt);
+    } else if (limits_reached_) {
+      SendIdle("max_turn_requests", std::nullopt);
     } else if (!model_error_.empty()) {
       SendIdle("error", model_error_);
     } else {
       SendIdle("end_turn", std::nullopt);
     }
     interrupted_ = false;
+    limits_reached_ = false;
     model_error_.clear();
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(&PiAcp::OnActiveIdle, acp_->weak_factory_.GetWeakPtr(),
@@ -735,6 +743,7 @@ class PiAcp::View : public pi::SessionView {
   int64_t permission_id_ = 0;
   bool suppress_info_ = false;   ///< the client changed a setting itself: no need to tell
   bool interrupted_ = false;
+  bool limits_reached_ = false;
   std::string model_error_;
   std::string compaction_id_;
   bool sent_yolo_ = false;
@@ -753,17 +762,21 @@ struct PiAcp::Active {
   std::unique_ptr<pi::Session> session;
   raw_ptr<View> view;       ///< owned by |session|
   bool finished = false;    ///< the session's done callback ran
-  base::OnceClosure on_idle;  ///< a close waits until the session is at its prompt
+  /// Closes and the creation of a session that wait until the session is at its prompt: every
+  /// one of them is answered.
+  std::vector<base::OnceClosure> on_idle;
 };
 
 PiAcp::PiAcp(int in_fd,
              int out_fd,
              Factory factory,
+             ContextLoader context_loader,
              base::FilePath sessions_root,
              std::string version)
     : in_fd_(in_fd),
       out_fd_(out_fd),
       factory_(std::move(factory)),
+      context_loader_(std::move(context_loader)),
       sessions_root_(std::move(sessions_root)),
       version_(std::move(version)) {}
 
@@ -871,16 +884,17 @@ void PiAcp::NewSession(base::DictValue params, acp::Reply reply) {
         base::ThreadPool::PostTaskAndReplyWithResult(
             FROM_HERE, {base::MayBlock(), base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
             base::BindOnce(
-                [](base::FilePath root, base::FilePath cwd) {
+                [](base::FilePath root, ContextLoader loader, base::FilePath cwd) {
                   Created created;
                   if (!base::DirectoryExists(cwd)) {
                     created.error = "cwd is not an existing directory: " + cwd.value();
-                  } else if (!root.empty()) {
-                    created.store = pi::SessionStore::Create(root, cwd);
+                  } else {
+                    if (!root.empty()) created.store = pi::SessionStore::Create(root, cwd);
+                    if (loader) created.context = loader.Run(cwd);
                   }
                   return created;
                 },
-                self->sessions_root_, cwd),
+                self->sessions_root_, self->context_loader_, cwd),
             base::BindOnce(&PiAcp::OnCreated, self, cwd, std::move(reply)));
       },
       weak_factory_.GetWeakPtr(), std::move(path), std::move(reply)));
@@ -903,7 +917,8 @@ void PiAcp::OnCreated(base::FilePath cwd, acp::Reply reply, Created created) {
   auto view = std::make_unique<View>(this, generation, id, cwd);
   View* raw_view = view.get();
   std::unique_ptr<pi::Session> session =
-      factory_.Run(cwd, std::move(created.store), std::move(view));
+      factory_.Run(cwd, std::move(created.store), std::move(created.context.files),
+                   std::move(view));
   raw_view->Attach(session.get());
   active_ = std::make_unique<Active>();
   active_->generation = generation;
@@ -981,27 +996,31 @@ void PiAcp::CloseActive(base::OnceClosure then) {
   }
   active_->view->Cancel();
   if (active_->finished || active_->view->idle()) {
-    DestroyActive();
+    RunAll(DestroyActive());
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, std::move(then));
     return;
   }
   // The run is stopping; the idle update that tells so comes before the response.
-  active_->on_idle = std::move(then);
+  active_->on_idle.push_back(std::move(then));
 }
 
 void PiAcp::OnActiveIdle(uint64_t generation) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!active_ || active_->generation != generation || !active_->on_idle) return;
-  base::OnceClosure then = std::move(active_->on_idle);
-  DestroyActive();
-  std::move(then).Run();
+  if (!active_ || active_->generation != generation || active_->on_idle.empty()) return;
+  RunAll(DestroyActive());
 }
 
-void PiAcp::DestroyActive() {
+std::vector<base::OnceClosure> PiAcp::DestroyActive() {
   std::unique_ptr<Active> active = std::move(active_);
-  if (!active) return;
+  if (!active) return {};
   active->view->Detach();
+  std::vector<base::OnceClosure> waiting = std::move(active->on_idle);
   active.reset();  // its done callback finds no active session
+  return waiting;
+}
+
+void PiAcp::RunAll(std::vector<base::OnceClosure> closures) {
+  for (base::OnceClosure& closure : closures) std::move(closure).Run();
 }
 
 void PiAcp::OnSessionDone(uint64_t generation, pi::RunResult result) {
@@ -1009,18 +1028,12 @@ void PiAcp::OnSessionDone(uint64_t generation, pi::RunResult result) {
   if (!active_ || active_->generation != generation) return;
   active_->finished = true;
   if (closing_) {
-    base::OnceClosure then = std::move(active_->on_idle);
-    DestroyActive();
-    if (then) std::move(then).Run();  // it finds the process closing
+    RunAll(DestroyActive());  // they find the process closing
     MaybeExit();
     return;
   }
   active_->view->OnFinished(std::move(result));
-  if (active_->on_idle) {
-    base::OnceClosure then = std::move(active_->on_idle);
-    DestroyActive();
-    std::move(then).Run();
-  }
+  if (!active_->on_idle.empty()) RunAll(DestroyActive());
 }
 
 void PiAcp::SetConfigOption(base::DictValue params, acp::Reply reply) {
@@ -1058,9 +1071,7 @@ void PiAcp::Shutdown() {
   if (std::exchange(closing_, true)) return;
   if (active_) {
     if (active_->finished) {
-      base::OnceClosure then = std::move(active_->on_idle);
-      DestroyActive();
-      if (then) std::move(then).Run();
+      RunAll(DestroyActive());
     } else {
       active_->session->Cancel();  // its done callback follows
     }

@@ -46,6 +46,7 @@ struct Notice {
     kModelError,
     kInterrupted,
     kSaveError,
+    kLimitsExceeded,   ///< a step, cost or time limit ended the run; |text| tells which
   };
   Kind kind = Kind::kInfo;
   std::string text;  ///< unsanitized

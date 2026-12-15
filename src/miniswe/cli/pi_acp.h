@@ -12,6 +12,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
@@ -21,6 +22,7 @@
 #include "miniswe/harness/pi/session.h"
 #include "miniswe/harness/pi/session_store.h"
 #include "miniswe/harness/pi/session_view.h"
+#include "miniswe/harness/pi/system_prompt.h"
 
 namespace miniswe::cli {
 
@@ -35,13 +37,17 @@ class PiAcp {
   using Factory = base::RepeatingCallback<std::unique_ptr<pi::Session>(
       const base::FilePath& cwd,
       std::unique_ptr<pi::SessionStore> store,
+      std::vector<pi::ContextFile> context_files,
       std::unique_ptr<pi::SessionView> view)>;
+  /// Reads the context files (AGENTS.md and the like) for |cwd|. Runs on a thread pool
+  /// thread, where it may block, and so from any thread at the same time. May be null.
+  using ContextLoader = base::RepeatingCallback<pi::ContextFiles(const base::FilePath& cwd)>;
 
   /// Speaks on |in_fd| and |out_fd|, which stay the caller's and must outlive this object.
   /// New conversations are saved below |sessions_root| (none if it is empty). |version| is
   /// what `initialize` tells.
-  PiAcp(int in_fd, int out_fd, Factory factory, base::FilePath sessions_root,
-        std::string version);
+  PiAcp(int in_fd, int out_fd, Factory factory, ContextLoader context_loader,
+        base::FilePath sessions_root, std::string version);
   ~PiAcp();
   PiAcp(const PiAcp&) = delete;
   PiAcp& operator=(const PiAcp&) = delete;
@@ -77,13 +83,16 @@ class PiAcp {
   /// there is none).
   void CloseActive(base::OnceClosure then);
   void OnActiveIdle(uint64_t generation);
-  void DestroyActive();
+  /// Destroys the session; returns what waited for it to be idle (to run with RunAll()).
+  std::vector<base::OnceClosure> DestroyActive();
+  static void RunAll(std::vector<base::OnceClosure> closures);
   void OnSessionDone(uint64_t generation, pi::RunResult result);
   void MaybeExit();
 
   const int in_fd_;
   const int out_fd_;
   const Factory factory_;
+  const ContextLoader context_loader_;
   const base::FilePath sessions_root_;
   const std::string version_;
   std::unique_ptr<acp::Connection> connection_;

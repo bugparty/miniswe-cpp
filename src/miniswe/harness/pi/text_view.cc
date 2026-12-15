@@ -169,6 +169,7 @@ void TextView::OnNotice(const Notice& notice) {
     case Notice::Kind::kInfo:
     case Notice::Kind::kRetry:
     case Notice::Kind::kSaveError:
+    case Notice::Kind::kLimitsExceeded:
       Print(AsLines(notice.text));
       break;
   }

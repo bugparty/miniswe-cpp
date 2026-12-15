@@ -35,6 +35,10 @@ struct SessionOptions {
   bool follow_up = true;
   /// Whether the user may be asked for new limits when they are exceeded.
   bool prompt_for_new_limits = false;
+  /// When a limit ended the run and the user is not asked for new ones: tell them
+  /// (Notice::Kind::kLimitsExceeded) and ask for the next message, instead of ending. The
+  /// next run may hit the limit at once.
+  bool stay_after_limits = false;
   /// Where /new saves the next conversation; empty: it is not saved.
   base::FilePath sessions;
   /// The user can type while the agent works: messages are shown when the agent takes
@@ -238,6 +242,8 @@ class Session {
   void OnMessage(std::optional<std::string> line);
   void OnCompactDone();
   void AskLimits();
+  /// Which limit was reached and what the run has used.
+  std::string LimitsText(RunResult::Status status) const;
   void Finish(RunResult result);
 
   SessionOptions options_;
