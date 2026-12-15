@@ -84,6 +84,10 @@ class SessionStore {
   /// text, then the conversation. Empty for a new session. Call once.
   base::ListValue TakeHistory();
 
+  /// The id of the entry of each message of the history, by its index there: the system
+  /// message has an empty one. Grows with every Append() that succeeds.
+  const std::vector<std::string>& entry_ids() const { return entry_ids_; }
+
   /// Writes the next message or compaction record of the history; system messages are
   /// not given to it. After a failure nothing more is written.
   void Append(const base::DictValue& message);

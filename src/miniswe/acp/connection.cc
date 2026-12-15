@@ -189,7 +189,9 @@ void Connection::HandleRequest(const base::Value& id,
         if (self) self->SendResult(id, std::move(result));
       },
       self, id.Clone());
+  request_id_ = id.Clone();
   handlers_.request.Run(method, std::move(dict), std::move(reply));
+  if (self) request_id_ = base::Value();
 }
 
 void Connection::HandleNotification(const std::string& method, base::Value* params) {

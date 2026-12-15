@@ -215,11 +215,13 @@ class Client {
   /// with a report, if it does not come in time.
   std::optional<Message> Wait(const Predicate& matches,
                               const std::string& what,
-                              base::TimeDelta limit = base::Seconds(15)) {
+                              base::TimeDelta limit = base::Seconds(15),
+                              size_t* position = nullptr) {
     const base::TimeTicks deadline = base::TimeTicks::Now() + limit;
     for (;;) {
       for (auto it = queue_.begin(); it != queue_.end(); ++it) {
         if (matches(*it)) {
+          if (position) *position = static_cast<size_t>(it - queue_.begin());
           Message found = std::move(*it);
           queue_.erase(it);
           return found;
@@ -239,6 +241,22 @@ class Client {
     std::fputs(text.c_str(), stderr);
     miniswe::testing::Fail(__FILE__, __LINE__, "timed out waiting for " + what);
     return std::nullopt;
+  }
+
+  /// What was received before the response to |id|, in order, and the response last; all
+  /// of it is taken out.
+  std::vector<Message> Before(int64_t id) {
+    size_t position = 0;
+    std::vector<Message> before;
+    std::optional<Message> response = Wait(
+        ResponseTo(id), "the response to " + std::to_string(id), base::Seconds(15), &position);
+    if (!response) return before;
+    for (size_t i = 0; i < position; ++i) {
+      before.push_back(std::move(queue_.front()));
+      queue_.pop_front();
+    }
+    before.push_back(std::move(*response));
+    return before;
   }
 
   /// Whether a message that |matches| was received and not taken. Reads what has arrived.
@@ -295,12 +313,35 @@ class Client {
     return *session;
   }
 
-  int64_t Prompt(const std::string& session, const std::string& text) {
-    return Send("session/prompt",
-                base::DictValue()
-                    .Set("sessionId", session)
-                    .Set("prompt", base::ListValue().Append(
-                                       base::DictValue().Set("type", "text").Set("text", text))));
+  /// |delivery| is "steer" or "queue" (of the RFD that adds it), or empty for none.
+  int64_t Prompt(const std::string& session,
+                 const std::string& text,
+                 const std::string& delivery = "") {
+    base::DictValue params;
+    params.Set("sessionId", session);
+    params.Set("prompt", base::ListValue().Append(
+                             base::DictValue().Set("type", "text").Set("text", text)));
+    if (!delivery.empty()) params.Set("delivery", delivery);
+    return Send("session/prompt", std::move(params));
+  }
+
+  /// `initialize` only.
+  bool Initialize() {
+    return Result(Send("initialize", base::DictValue().Set("protocolVersion", 2))).has_value();
+  }
+
+  /// `session/resume`; |replay| adds `replayFrom` `start`.
+  int64_t Resume(const std::string& session, const base::FilePath& cwd, bool replay) {
+    base::DictValue params;
+    params.Set("sessionId", session);
+    params.Set("cwd", cwd.value());
+    if (replay) params.Set("replayFrom", base::DictValue().Set("type", "start"));
+    return Send("session/resume", std::move(params));
+  }
+
+  /// `$/cancel_request` for the request |id|.
+  void Withdraw(int64_t id) {
+    Notify("$/cancel_request", base::DictValue().Set("requestId", static_cast<int>(id)));
   }
 
   int error_code = 0;  ///< of the last Result() that was an error
@@ -853,7 +894,7 @@ MINISWE_TEST(AcpPromptErrors) {
   ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle").has_value());
 }
 
-MINISWE_TEST(AcpPromptWhileWorkingIsRefused) {
+MINISWE_TEST(AcpPromptWhileWorkingRefusesWhatCannotWait) {
   Rig rig;
   rig.model.script = {Hang("busy")};
   rig.Start();
@@ -862,8 +903,12 @@ MINISWE_TEST(AcpPromptWhileWorkingIsRefused) {
   ASSERT_TRUE(session.has_value());
   ASSERT_TRUE(client.Result(client.Prompt(*session, "go")).has_value());
   ASSERT_TRUE(client.Wait(Update("agent_message_chunk"), "the chunk").has_value());
-  EXPECT_FALSE(client.Result(client.Prompt(*session, "more")).has_value());
-  EXPECT_EQ(client.error_code, -32603);
+  // What cannot wait is refused, with the session's reason.
+  const int64_t refused = client.Prompt(*session, "/compact");
+  const std::optional<Message> answer = client.Wait(ResponseTo(refused), "the refusal");
+  ASSERT_TRUE(answer.has_value());
+  EXPECT_EQ(answer->FindDict("error")->FindInt("code"), std::optional<int>(-32602));
+  EXPECT_TRUE(Contains(*answer->FindDict("error")->FindString("message"), "idle"));
   client.Notify("session/cancel", base::DictValue().Set("sessionId", *session));
   ASSERT_TRUE(client.Wait(State("idle", "cancelled"), "idle cancelled").has_value());
 }
@@ -1025,6 +1070,337 @@ MINISWE_TEST(AcpEditShowsADiff) {
   std::string written;
   ASSERT_TRUE(base::ReadFileToString(file, &written));
   EXPECT_EQ(written, std::string("one\n2\n"));
+}
+
+
+bool AnyOf(const std::vector<Message>& messages, const Predicate& matches) {
+  for (const Message& message : messages) {
+    if (matches(message)) return true;
+  }
+  return false;
+}
+
+/// The kinds of the updates of |messages| that tell the conversation, in order.
+std::string ReplayKinds(const std::vector<Message>& messages) {
+  std::string kinds;
+  for (const Message& message : messages) {
+    const base::DictValue* update = UpdateOf(message);
+    const std::string* kind = update ? update->FindString("sessionUpdate") : nullptr;
+    if (!kind) continue;
+    if (*kind == "user_message" || *kind == "agent_message" || *kind == "agent_thought" ||
+        *kind == "replay_complete") {
+      kinds += *kind + " ";
+    } else if (*kind == "tool_call_update") {
+      kinds += "tool_call_update:" + *update->FindString("status") + " ";
+    }
+  }
+  return kinds;
+}
+
+/// A conversation saved by a process that has ended: "first" answered after a `bash` call.
+void SaveAConversation(Rig& rig, std::string* session) {
+  rig.model.script = {Calls({Bash("echo hi")}), Text("one")};
+  rig.Start({"--yolo"});
+  Client client(rig);
+  const std::optional<std::string> opened = client.Open(rig.work);
+  ASSERT_TRUE(opened.has_value());
+  *session = *opened;
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "first")).has_value());
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle").has_value());
+  rig.program->CloseInput();
+  ASSERT_TRUE(rig.program->WaitExit(base::Seconds(10)));
+}
+
+MINISWE_TEST(AcpListAndResumeWithReplay) {
+  Rig rig;
+  std::string saved;
+  SaveAConversation(rig, &saved);
+  ASSERT_TRUE(!saved.empty());
+  rig.model.script = {Text("two")};
+  rig.Start({"--yolo"});
+  Client client(rig);
+  ASSERT_TRUE(client.Initialize());
+  const std::optional<base::DictValue> listed = client.Result(client.Send(
+      "session/list", base::DictValue().Set("cwd", rig.work.value())));
+  ASSERT_TRUE(listed.has_value());
+  const base::ListValue* sessions = listed->FindList("sessions");
+  ASSERT_TRUE(sessions != nullptr);
+  ASSERT_TRUE(sessions->size() == size_t{1});
+  const base::DictValue& info = (*sessions)[0].GetDict();
+  EXPECT_EQ(*info.FindString("sessionId"), saved);
+  EXPECT_EQ(*info.FindString("cwd"), rig.work.value());
+  EXPECT_EQ(*info.FindString("title"), std::string("first"));
+  const std::string* updated = info.FindString("updatedAt");
+  ASSERT_TRUE(updated != nullptr);
+  EXPECT_TRUE(updated->size() >= size_t{20} && updated->back() == 'Z' && (*updated)[10] == 'T');
+  EXPECT_TRUE(listed->Find("nextCursor") == nullptr);
+  // Without a directory, the process's own: the same one here.
+  const std::optional<base::DictValue> own = client.Result(client.Send("session/list", base::DictValue()));
+  ASSERT_TRUE(own.has_value());
+  EXPECT_EQ(own->FindList("sessions")->size(), size_t{1});
+  // Another directory has none.
+  const std::optional<base::DictValue> other = client.Result(client.Send(
+      "session/list", base::DictValue().Set("cwd", rig.home.value())));
+  ASSERT_TRUE(other.has_value());
+  EXPECT_TRUE(other->FindList("sessions")->empty());
+
+  const int64_t resume = client.Resume(saved, rig.work, /*replay=*/true);
+  const std::vector<Message> before = client.Before(resume);
+  EXPECT_EQ(ReplayKinds(before),
+            std::string("user_message tool_call_update:completed agent_message replay_complete "));
+  // The messages carry the ids of their entries in the file, and the text.
+  for (const Message& message : before) {
+    const base::DictValue* update = UpdateOf(message);
+    const std::string* kind = update ? update->FindString("sessionUpdate") : nullptr;
+    if (!kind) continue;
+    if (*kind == "user_message") {
+      EXPECT_EQ(update->FindString("messageId")->size(), size_t{8});
+      EXPECT_EQ(*(*update->FindList("content"))[0].GetDict().FindString("text"),
+                std::string("first"));
+    } else if (*kind == "agent_message") {
+      EXPECT_EQ(update->FindString("messageId")->size(), size_t{8});
+      EXPECT_EQ(*(*update->FindList("content"))[0].GetDict().FindString("text"),
+                std::string("one"));
+    } else if (*kind == "tool_call_update") {
+      EXPECT_TRUE(Contains(ToolText(message), "hi"));
+      EXPECT_EQ(*update->FindString("kind"), std::string("execute"));
+    }
+  }
+  // The state comes before the response, after the replay.
+  EXPECT_TRUE(AnyOf(before, State("idle", "end_turn")));
+  // The conversation goes on from where it was.
+  ASSERT_TRUE(client.Result(client.Prompt(saved, "second")).has_value());
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle after the prompt").has_value());
+  const std::vector<std::string> bodies = rig.ChatBodies();
+  ASSERT_TRUE(!bodies.empty());
+  EXPECT_TRUE(Contains(bodies.back(), "first"));
+  EXPECT_TRUE(Contains(bodies.back(), "one"));
+  EXPECT_TRUE(Contains(bodies.back(), "second"));
+}
+
+MINISWE_TEST(AcpResumeWithoutReplay) {
+  Rig rig;
+  std::string saved;
+  SaveAConversation(rig, &saved);
+  ASSERT_TRUE(!saved.empty());
+  rig.model.script = {Text("two")};
+  rig.Start({"--yolo"});
+  Client client(rig);
+  ASSERT_TRUE(client.Initialize());
+  const int64_t resume = client.Resume(saved, rig.work, /*replay=*/false);
+  const std::vector<Message> before = client.Before(resume);
+  EXPECT_EQ(ReplayKinds(before), std::string());
+  EXPECT_TRUE(AnyOf(before, State("idle", "end_turn")));
+  EXPECT_FALSE(AnyOf(before, Update("replay_complete")));
+  EXPECT_FALSE(AnyOf(before, Update("user_message")));
+  ASSERT_TRUE(client.Result(client.Prompt(saved, "second")).has_value());
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle after the prompt").has_value());
+  EXPECT_TRUE(Contains(rig.ChatBodies().back(), "one"));
+}
+
+MINISWE_TEST(AcpResumeAnswersWithTheOptions) {
+  Rig rig;
+  std::string saved;
+  SaveAConversation(rig, &saved);
+  ASSERT_TRUE(!saved.empty());
+  rig.Start();
+  Client client(rig);
+  ASSERT_TRUE(client.Initialize());
+  const std::optional<base::DictValue> result =
+      client.Result(client.Resume(saved, rig.work, false));
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result->FindList("configOptions")->size(), size_t{2});
+  EXPECT_EQ(result->FindList("availableCommands")->size(), size_t{2});
+  // Resuming the session that is open replays what it has, without reopening the file.
+  const int64_t again = client.Resume(saved, rig.work, true);
+  const std::vector<Message> before = client.Before(again);
+  EXPECT_EQ(ReplayKinds(before),
+            std::string("user_message tool_call_update:completed agent_message replay_complete "));
+  // Listing does not let go of the lock of the open session's file.
+  const std::optional<base::DictValue> listed = client.Result(client.Send("session/list", base::DictValue()));
+  ASSERT_TRUE(listed.has_value());
+  EXPECT_TRUE(listed->FindList("sessions")->empty());
+}
+
+MINISWE_TEST(AcpResumeErrors) {
+  Rig rig;
+  std::string saved;
+  SaveAConversation(rig, &saved);
+  ASSERT_TRUE(!saved.empty());
+  rig.Start();
+  Client client(rig);
+  ASSERT_TRUE(client.Initialize());
+  EXPECT_FALSE(client.Result(client.Resume("no-such-session", rig.work, false)).has_value());
+  EXPECT_EQ(client.error_code, -32002);
+  // A prefix of an id is not an id.
+  EXPECT_FALSE(client.Result(client.Resume(saved.substr(0, 8), rig.work, false)).has_value());
+  EXPECT_EQ(client.error_code, -32002);
+  const int64_t odd = client.Send(
+      "session/resume", base::DictValue()
+                            .Set("sessionId", saved)
+                            .Set("cwd", rig.work.value())
+                            .Set("replayFrom", base::DictValue().Set("type", "later")));
+  EXPECT_FALSE(client.Result(odd).has_value());
+  EXPECT_EQ(client.error_code, -32602);
+  EXPECT_FALSE(client.Result(client.Resume(saved, rig.home, false)).has_value());
+  EXPECT_EQ(client.error_code, -32602);
+  // None of that opened the session.
+  EXPECT_TRUE(client.Result(client.Resume(saved, rig.work, false)).has_value());
+}
+
+MINISWE_TEST(AcpSteerAndQueue) {
+  Rig rig;
+  rig.model.script = {Hang("working"), Text("after the steer"), Text("after the queue")};
+  rig.Start({"--yolo"});
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "go")).has_value());
+  ASSERT_TRUE(client.Wait(Update("agent_message_chunk"), "the chunk").has_value());
+  const int64_t steer = client.Prompt(*session, "steer me", "steer");
+  const int64_t queued = client.Prompt(*session, "later", "queue");
+  // The requests stay open while the messages wait.
+  EXPECT_FALSE(client.Has(ResponseTo(steer)));
+  EXPECT_FALSE(client.Has(ResponseTo(queued)));
+  rig.model.FinishHung(Calls({Bash("echo hi")}));
+  const std::optional<base::DictValue> steered = client.Result(steer);
+  ASSERT_TRUE(steered.has_value());
+  const std::string steer_id = *steered->FindString("messageId");
+  const std::optional<Message> shown =
+      client.Wait(Update("user_message", "messageId", steer_id), "the steering message");
+  ASSERT_TRUE(shown.has_value());
+  EXPECT_EQ(*(*UpdateOf(*shown)->FindList("content"))[0].GetDict().FindString("text"),
+            std::string("steer me"));
+  // "later" is answered after the reply that the steering produced, and not before.
+  const std::vector<Message> before_queued = client.Before(queued);
+  bool replied = false;
+  for (const Message& message : before_queued) {
+    replied = replied || TextOfChunk(message) == "after the steer";
+  }
+  EXPECT_TRUE(replied);
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle").has_value());
+  const std::vector<std::string> bodies = rig.ChatBodies();
+  ASSERT_TRUE(bodies.size() == size_t{3});
+  EXPECT_TRUE(Contains(bodies[1], "steer me"));
+  EXPECT_FALSE(Contains(bodies[1], "later"));
+  EXPECT_TRUE(Contains(bodies[2], "later"));
+}
+
+MINISWE_TEST(AcpWithdrawQueuedPrompt) {
+  Rig rig;
+  rig.model.script = {Hang("busy")};
+  rig.Start();
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  const int64_t go = client.Prompt(*session, "go");
+  ASSERT_TRUE(client.Result(go).has_value());
+  ASSERT_TRUE(client.Wait(Update("agent_message_chunk"), "the chunk").has_value());
+  const int64_t queued = client.Prompt(*session, "withdrawn", "queue");
+  EXPECT_FALSE(client.Has(ResponseTo(queued)));
+  // The prompt that was taken long ago cannot be withdrawn; nothing happens to it.
+  client.Withdraw(go);
+  client.Withdraw(queued);
+  EXPECT_FALSE(client.Result(queued).has_value());
+  EXPECT_EQ(client.error_code, -32800);
+  EXPECT_FALSE(client.Has(State("idle")));
+  client.Notify("session/cancel", base::DictValue().Set("sessionId", *session));
+  ASSERT_TRUE(client.Wait(State("idle", "cancelled"), "idle cancelled").has_value());
+  EXPECT_EQ(rig.ChatBodies().size(), size_t{1});
+  EXPECT_FALSE(Contains(rig.ChatBodies()[0], "withdrawn"));
+}
+
+MINISWE_TEST(AcpPromptDuringApprovalIsQueued) {
+  Rig rig;
+  rig.model.script = {Calls({Bash("echo hi")}), Text("one"), Text("two")};
+  rig.Start();
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "go")).has_value());
+  const std::optional<Message> ask =
+      client.Wait(Request("session/request_permission"), "the permission request");
+  ASSERT_TRUE(ask.has_value());
+  const int64_t queued = client.Prompt(*session, "next");
+  // It is neither an answer to the question nor a way past it.
+  EXPECT_FALSE(client.Has(ResponseTo(queued)));
+  EXPECT_FALSE(client.Has(Update("tool_call_update", "status", "in_progress")));
+  client.Respond(*ask, Selected("allow_once"));
+  ASSERT_TRUE(client.Wait(Update("tool_call_update", "status", "completed"), "the call").has_value());
+  // It is delivered after the turn's reply.
+  const std::vector<Message> before = client.Before(queued);
+  bool replied = false;
+  for (const Message& message : before) replied = replied || TextOfChunk(message) == "one";
+  EXPECT_TRUE(replied);
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle").has_value());
+  const std::vector<std::string> bodies = rig.ChatBodies();
+  ASSERT_TRUE(bodies.size() == size_t{3});
+  EXPECT_FALSE(Contains(bodies[1], "next"));
+  EXPECT_TRUE(Contains(bodies[2], "next"));
+}
+
+MINISWE_TEST(AcpSameTextQueuedTwice) {
+  Rig rig;
+  rig.model.script = {Hang("working"), Text("a"), Text("b")};
+  rig.Start({"--yolo"});
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "go")).has_value());
+  ASSERT_TRUE(client.Wait(Update("agent_message_chunk"), "the chunk").has_value());
+  const int64_t first = client.Prompt(*session, "again", "queue");
+  const int64_t second = client.Prompt(*session, "again", "queue");
+  EXPECT_FALSE(client.Has(ResponseTo(first)));
+  rig.model.FinishHung(Text(""));
+  // In the order they were sent, each with its own id and its own user_message.
+  const std::vector<Message> before_second = client.Before(second);
+  std::string first_id;
+  for (size_t i = 0; i + 1 < before_second.size(); ++i) {
+    if (ResponseTo(first)(before_second[i])) {
+      first_id = *before_second[i].FindDict("result")->FindString("messageId");
+    }
+  }
+  ASSERT_TRUE(!first_id.empty());
+  const std::string second_id = *before_second.back().FindDict("result")->FindString("messageId");
+  EXPECT_NE(first_id, second_id);
+  EXPECT_TRUE(AnyOf(before_second, Update("user_message", "messageId", first_id)));
+  EXPECT_TRUE(client.Wait(Update("user_message", "messageId", second_id), "the second").has_value());
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle").has_value());
+  EXPECT_EQ(rig.ChatBodies().size(), size_t{3});
+}
+
+MINISWE_TEST(AcpResourceLink) {
+  Rig rig;
+  rig.model.script = {Text("ok")};
+  rig.Start();
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  const int64_t bad = client.Send(
+      "session/prompt",
+      base::DictValue()
+          .Set("sessionId", *session)
+          .Set("prompt", base::ListValue()
+                             .Append(base::DictValue().Set("type", "text").Set("text", "no"))
+                             .Append(base::DictValue().Set("type", "image").Set("data", "x"))));
+  EXPECT_FALSE(client.Result(bad).has_value());
+  EXPECT_EQ(client.error_code, -32602);
+  const int64_t id = client.Send(
+      "session/prompt",
+      base::DictValue()
+          .Set("sessionId", *session)
+          .Set("prompt",
+               base::ListValue()
+                   .Append(base::DictValue().Set("type", "text").Set("text", "look at"))
+                   .Append(base::DictValue()
+                               .Set("type", "resource_link")
+                               .Set("name", "a.c")
+                               .Set("uri", "file:///w/a.c"))));
+  ASSERT_TRUE(client.Result(id).has_value());
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle").has_value());
+  ASSERT_TRUE(rig.ChatBodies().size() == size_t{1});
+  EXPECT_TRUE(Contains(rig.ChatBodies()[0], "look at\\n[a.c](file:///w/a.c)"));
+  EXPECT_FALSE(Contains(rig.ChatBodies()[0], "\"no\""));
 }
 
 }  // namespace

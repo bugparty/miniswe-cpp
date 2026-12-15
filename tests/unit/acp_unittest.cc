@@ -128,6 +128,8 @@ struct Calls {
   std::vector<std::string> notifications;
   std::vector<base::Value> cancels;
   std::vector<Reply> replies;  ///< Held so that a test decides when to answer.
+  Connection* connection = nullptr;  ///< if set, the handler records its request_id()
+  std::vector<base::Value> request_ids;
 };
 
 Connection::Handlers MakeHandlers(Calls* calls) {
@@ -144,6 +146,7 @@ Connection::Handlers MakeHandlers(Calls* calls) {
   handlers.request = base::BindRepeating(
       [](Calls* calls, const std::string& method, base::DictValue, Reply reply) {
         calls->methods.push_back(method);
+        if (calls->connection) calls->request_ids.push_back(calls->connection->request_id().Clone());
         calls->replies.push_back(std::move(reply));
         testing::Poke();
       },
@@ -274,6 +277,7 @@ MINISWE_TEST(AcpRulesBeforeAndAround) {
   ASSERT_TRUE(peer.ok());
   Calls calls;
   Connection connection(peer.conn_fd(), peer.conn_fd(), MakeHandlers(&calls));
+  calls.connection = &connection;
   connection.Start();
 
   peer.SendJson(R"({"jsonrpc":"2.0","id":1,"method":"session/new","params":{}})");
@@ -326,6 +330,11 @@ MINISWE_TEST(AcpRulesBeforeAndAround) {
   EXPECT_EQ(calls.notifications[0], std::string("session/cancel"));
   EXPECT_EQ(calls.cancels[0].GetString(), std::string("y"));
   EXPECT_EQ(calls.closed, 0);
+  // A handler can tell which request it serves; outside one there is none.
+  ASSERT_TRUE(calls.request_ids.size() == size_t{2});
+  EXPECT_EQ(calls.request_ids[0].GetString(), std::string("x"));
+  EXPECT_EQ(calls.request_ids[1].GetString(), std::string("y"));
+  EXPECT_TRUE(connection.request_id().is_none());
 }
 
 MINISWE_TEST(AcpAgentRequestsAndCancel) {

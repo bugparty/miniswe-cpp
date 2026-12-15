@@ -16,8 +16,11 @@
 
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
+#include "base/task/sequenced_task_runner.h"
+#include "base/values.h"
 #include "miniswe/acp/connection.h"
 #include "miniswe/harness/pi/session.h"
 #include "miniswe/harness/pi/session_store.h"
@@ -26,8 +29,8 @@
 
 namespace miniswe::cli {
 
-/// Lives on one sequence. One session is open at a time; `session/new` closes the one
-/// before it. Model output and everything from the client is untrusted: a tool call runs
+/// Lives on one sequence. One session is open at a time; `session/new` and `session/resume`
+/// close the one before it. Model output and everything from the client is untrusted: a tool call runs
 /// only when the client allows it (or the session is in yolo mode), and a broken
 /// connection or an answer that is not understood never counts as consent.
 class PiAcp {
@@ -64,6 +67,7 @@ class PiAcp {
   class View;
   struct Active;
   struct Created;
+  struct Opened;
 
   base::DictValue Initialize(const base::DictValue& params);
   void OnRequest(const std::string& method, base::DictValue params, acp::Reply reply);
@@ -71,7 +75,24 @@ class PiAcp {
 
   void NewSession(base::DictValue params, acp::Reply reply);
   void OnCreated(base::FilePath cwd, acp::Reply reply, Created created);
-  void Prompt(base::DictValue params, acp::Reply reply);
+  /// |request_id| is the id of the request, for a `$/cancel_request` that follows.
+  void Prompt(base::DictValue params, acp::Reply reply, base::Value request_id);
+  /// The client withdraws the request |id|: a prompt that waits in the queue is taken out
+  /// and answered with `-32800`; one that the session has taken is left alone.
+  void OnCancelRequest(const base::Value& id);
+  void ListSessions(base::DictValue params, acp::Reply reply);
+  void OnListed(acp::Reply reply, std::vector<pi::SessionInfo> sessions);
+  void ResumeSession(base::DictValue params, acp::Reply reply);
+  void OnOpened(bool replay, acp::Reply reply, Opened opened);
+  /// Starts the session that |store| (if any) holds and makes it the open one. It tells
+  /// the client what it replays of its history, with |replay|, before this returns.
+  View* StartSession(const base::FilePath& cwd,
+                     std::string id,
+                     std::unique_ptr<pi::SessionStore> store,
+                     std::vector<pi::ContextFile> context_files,
+                     bool replay);
+  /// The sequence on which session files are listed and opened, one at a time.
+  base::SequencedTaskRunner* Files();
   void Cancel(const base::DictValue& params);
   void CloseSession(base::DictValue params, acp::Reply reply);
   void SetConfigOption(base::DictValue params, acp::Reply reply);
@@ -102,6 +123,7 @@ class PiAcp {
   bool closing_ = false;          ///< the connection ended: the process is on its way out
   bool exited_ = false;
   base::OnceCallback<void(int)> done_;
+  scoped_refptr<base::SequencedTaskRunner> files_;
 
   SEQUENCE_CHECKER(sequence_checker_);
   base::WeakPtrFactory<PiAcp> weak_factory_{this};

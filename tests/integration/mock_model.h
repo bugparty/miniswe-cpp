@@ -43,6 +43,8 @@ inline Reply Calls(std::vector<std::pair<std::string, std::string>> calls,
 }
 
 struct MockModel {
+  std::optional<int> hung;  ///< the connection of a reply that hangs
+
   MockModel() {
     server.set_handler([this](const MockServer::Request& request) {
       Reply reply = script.empty() ? Reply{.status = 401} : script.front();
@@ -84,7 +86,24 @@ struct MockModel {
     Chunk(connection, std::move(delta), "");
     for (const std::string& text : reply.more_text)
       Chunk(connection, base::DictValue().Set("content", text), "");
-    if (reply.hang) return;
+    if (reply.hang) {
+      hung = connection;
+      return;
+    }
+    Finish(connection, reply);
+  }
+
+  /// Ends the reply that is hanging: its calls, finish reason and usage (not its text, which
+  /// was sent). The hanging reply must have been taken from the script by a request.
+  void FinishHung(const Reply& reply) {
+    CHECK(hung.has_value());
+    const int connection = *hung;
+    hung.reset();
+    Finish(connection, reply);
+    Poke();
+  }
+
+  void Finish(int connection, const Reply& reply) {
     if (!reply.stream_error.empty()) {
       server.SendChunk(connection,
                        "data: " +

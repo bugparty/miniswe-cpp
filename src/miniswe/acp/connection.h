@@ -78,6 +78,10 @@ class Connection {
   /// Begins reading.
   void Start();
 
+  /// The `id` of the client request whose handler is running; none (null) outside one. Lets
+  /// a handler tell what a later `$/cancel_request` refers to.
+  const base::Value& request_id() const { return request_id_; }
+
   /// Sends a notification to the client.
   void Notify(const std::string& method, base::DictValue params);
 
@@ -116,6 +120,7 @@ class Connection {
   bool initialized_ = false;
   bool closed_ = false;
   int64_t next_id_ = 1;
+  base::Value request_id_;  ///< of the request being handled
   std::map<int64_t, Reply> pending_;  ///< Requests to the client awaiting an answer.
 
   SEQUENCE_CHECKER(sequence_checker_);
