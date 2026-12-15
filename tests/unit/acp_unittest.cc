@@ -533,5 +533,21 @@ MINISWE_TEST(AcpConnectionMayBeDestroyedInsideAHandler) {
   EXPECT_EQ(calls.closed, 0);
 }
 
+// The descriptors are the process's own stdin and stdout, which other programs share: the
+// connection hands them back as it found them.
+MINISWE_TEST(AcpConnectionRestoresTheBlockingFlags) {
+  Peer peer;
+  ASSERT_TRUE(peer.ok());
+  const int before = fcntl(peer.conn_fd(), F_GETFL);
+  ASSERT_TRUE((before & O_NONBLOCK) == 0);
+  {
+    Calls calls;
+    Connection connection(peer.conn_fd(), peer.conn_fd(), MakeHandlers(&calls));
+    connection.Start();
+    EXPECT_TRUE((fcntl(peer.conn_fd(), F_GETFL) & O_NONBLOCK) != 0);
+  }
+  EXPECT_EQ(fcntl(peer.conn_fd(), F_GETFL), before);
+}
+
 }  // namespace
 }  // namespace miniswe::acp

@@ -103,6 +103,13 @@ class PipeProgram {
 
   /// What the client sends.
   void Write(const std::string& bytes) {
+    // A program that has gone must not kill the test with SIGPIPE: block it in this thread
+    // for the writes (not ignore it, which the program would inherit) and take away what
+    // they raised.
+    sigset_t pipe_signal, previous;
+    sigemptyset(&pipe_signal);
+    sigaddset(&pipe_signal, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &pipe_signal, &previous);
     std::string_view rest = bytes;
     while (!rest.empty() && in_ >= 0) {
       const ssize_t n = write(in_, rest.data(), rest.size());
@@ -111,9 +118,13 @@ class PipeProgram {
       } else if (n < 0 && errno == EINTR) {
         continue;
       } else {
-        return;  // the program has gone
+        break;  // the program has gone
       }
     }
+    const struct timespec none = {0, 0};
+    while (sigtimedwait(&pipe_signal, nullptr, &none) == SIGPIPE) {
+    }
+    pthread_sigmask(SIG_SETMASK, &previous, nullptr);
   }
 
   /// The client closes its end: the program reads the end of its input.

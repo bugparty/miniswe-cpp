@@ -52,6 +52,12 @@ std::vector<SessionInfo> ListSessions(const base::FilePath& root,
                                       size_t limit,
                                       const base::FilePath& except = base::FilePath());
 
+/// The sessions of every directory below |root|, newest first, at most |limit|; |except| as
+/// for ListSessions().
+std::vector<SessionInfo> ListAllSessions(const base::FilePath& root,
+                                         size_t limit,
+                                         const base::FilePath& except = base::FilePath());
+
 /// The file of the session whose id is |id| or, if only one does, starts with it, in any
 /// directory. The error is for the user. See ListSessions() about locks.
 base::expected<base::FilePath, std::string> FindSession(const base::FilePath& root,

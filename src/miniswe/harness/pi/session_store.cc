@@ -312,6 +312,30 @@ std::vector<SessionInfo> ListSessions(const base::FilePath& root,
   return sessions;
 }
 
+std::vector<SessionInfo> ListAllSessions(const base::FilePath& root,
+                                         size_t limit,
+                                         const base::FilePath& except) {
+  const base::FilePath real_except = except.empty() ? except : Resolved(except);
+  std::vector<std::pair<base::Time, base::FilePath>> files;
+  // No pattern: it would also be applied to the directories, which are then not entered.
+  base::FileEnumerator enumerator(root, true, base::FileEnumerator::FILES);
+  for (base::FilePath path = enumerator.Next(); !path.empty(); path = enumerator.Next()) {
+    if (path.MatchesExtension(kExtension))
+      files.emplace_back(enumerator.GetInfo().GetLastModifiedTime(), path);
+  }
+  std::ranges::sort(files, std::greater());
+  std::vector<SessionInfo> sessions;
+  for (const auto& [modified, path] : files) {
+    if (sessions.size() >= limit) break;
+    if (!except.empty() && (path == except || Resolved(path) == real_except)) continue;
+    std::optional<SessionInfo> info = ReadSessionInfo(path);
+    if (!info) continue;
+    info->modified = modified;
+    sessions.push_back(std::move(*info));
+  }
+  return sessions;
+}
+
 base::expected<base::FilePath, std::string> FindSession(const base::FilePath& root,
                                                         const std::string& id) {
   if (id.empty()) return base::unexpected("the session id is empty");

@@ -211,6 +211,24 @@ class Client {
               .Set("result", std::move(result)));
   }
 
+  /// The answer to |request| and `session/cancel` in one write, so that the program reads
+  /// both together.
+  void RespondAndCancel(const Message& request, base::DictValue result,
+                        const std::string& session) {
+    const base::DictValue answer = base::DictValue()
+                                       .Set("jsonrpc", "2.0")
+                                       .Set("id", request.Find("id")->Clone())
+                                       .Set("result", std::move(result));
+    const base::DictValue cancel =
+        base::DictValue()
+            .Set("jsonrpc", "2.0")
+            .Set("method", "session/cancel")
+            .Set("params", base::DictValue().Set("sessionId", session));
+    Log("> ", answer);
+    Log("> ", cancel);
+    rig_.program->Write(*base::WriteJson(answer) + "\n" + *base::WriteJson(cancel) + "\n");
+  }
+
   void RespondError(const Message& request, int code, const std::string& message) {
     Write(base::DictValue()
               .Set("jsonrpc", "2.0")
@@ -590,6 +608,28 @@ MINISWE_TEST(AcpCancelWithAPermissionRequestOpen) {
   EXPECT_EQ(rig.ChatBodies().size(), size_t{1});
 }
 
+// An Allow that the program reads together with `session/cancel` answers a question that
+// the cancel withdrew: the call does not start, and nothing says it does.
+MINISWE_TEST(AcpAllowReadWithCancelStartsNothing) {
+  Rig rig;
+  rig.model.script = {Calls({Bash("echo a")}), Text("later")};
+  rig.Start();
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "go")).has_value());
+  const std::optional<Message> permission =
+      client.Wait(Request("session/request_permission"), "request");
+  ASSERT_TRUE(permission.has_value());
+  // The state of the start of the run is behind us.
+  ASSERT_TRUE(client.Wait(State("running"), "running").has_value());
+  client.RespondAndCancel(*permission, Selected("allow_once"), *session);
+  ASSERT_TRUE(client.Wait(State("idle", "cancelled"), "idle cancelled").has_value());
+  EXPECT_FALSE(client.Has(Update("tool_call_update", "status", "in_progress")));
+  EXPECT_FALSE(client.Has(State("running")));
+  EXPECT_EQ(rig.ChatBodies().size(), size_t{1});
+}
+
 MINISWE_TEST(AcpAllowAlwaysSwitchesToYolo) {
   Rig rig;
   rig.model.script = {Calls({Bash("echo one")}), Text("a"), Calls({Bash("echo two")}), Text("b")};
@@ -637,6 +677,31 @@ MINISWE_TEST(AcpCloseThenUnknownSession) {
   const int64_t prompt = client.Prompt(*session, "hello");
   EXPECT_FALSE(client.Result(prompt).has_value());
   EXPECT_EQ(client.error_code, -32002);
+}
+
+// A write to a program that has exited fails quietly; it does not kill the test.
+MINISWE_TEST(AcpWritingToAnExitedProgramIsHarmless) {
+  Rig rig;
+  rig.StartWith({"--acp"});  // a usage error: the program ends at once
+  ASSERT_TRUE(rig.program->WaitExit(base::Seconds(10)));
+  rig.program->Write("{}\n");
+  rig.program->Write("{}\n");
+  EXPECT_TRUE(true);
+}
+
+// Closing what is not open is a success: the client's aim is reached.
+MINISWE_TEST(AcpCloseOfAnUnknownSessionSucceeds) {
+  Rig rig;
+  rig.Start();
+  Client client(rig);
+  ASSERT_TRUE(client.Initialize());
+  const std::optional<base::DictValue> result = client.Result(
+      client.Send("session/close", base::DictValue().Set("sessionId", "no-such-session")));
+  ASSERT_TRUE(result.has_value());
+  EXPECT_TRUE(result->empty());
+  // Without an id it is still a bad request.
+  EXPECT_FALSE(client.Result(client.Send("session/close", base::DictValue())).has_value());
+  EXPECT_EQ(client.error_code, -32602);
 }
 
 MINISWE_TEST(AcpCloseWhileWorkingEndsTheTurnFirst) {
@@ -1180,7 +1245,7 @@ MINISWE_TEST(AcpListAndResumeWithReplay) {
   ASSERT_TRUE(updated != nullptr);
   EXPECT_TRUE(updated->size() >= size_t{20} && updated->back() == 'Z' && (*updated)[10] == 'T');
   EXPECT_TRUE(listed->Find("nextCursor") == nullptr);
-  // Without a directory, the process's own: the same one here.
+  // Without a directory, all of them: the one saved here.
   const std::optional<base::DictValue> own = client.Result(client.Send("session/list", base::DictValue()));
   ASSERT_TRUE(own.has_value());
   EXPECT_EQ(own->FindList("sessions")->size(), size_t{1});
@@ -1631,6 +1696,40 @@ MINISWE_TEST(AcpResumingTheOpenSessionRepeatsHowItStopped) {
   ASSERT_TRUE(client.Wait(State("idle", "cancelled"), "idle cancelled").has_value());
   const std::vector<Message> before = client.Before(client.Resume(*session, rig.work, false));
   EXPECT_TRUE(AnyOf(before, State("idle", "cancelled")));
+}
+
+// `cwd` is optional (omitted or null): then every saved session is listed, whatever its
+// directory; with one, only that directory's.
+MINISWE_TEST(AcpListWithoutCwdListsAllDirectories) {
+  Rig rig;
+  std::string saved;
+  SaveAConversation(rig, &saved);
+  ASSERT_TRUE(!saved.empty());
+  rig.model.script = {Text("elsewhere")};
+  rig.Start({"--yolo"});
+  Client client(rig);
+  const std::optional<std::string> other = client.Open(rig.home);
+  ASSERT_TRUE(other.has_value());
+  ASSERT_TRUE(client.Result(client.Prompt(*other, "in the home")).has_value());
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle").has_value());
+  for (const bool null_cwd : {false, true}) {
+    base::DictValue params;
+    if (null_cwd) params.Set("cwd", base::Value());
+    const std::optional<base::DictValue> all = client.Result(client.Send("session/list", std::move(params)));
+    ASSERT_TRUE(all.has_value());
+    const base::ListValue* sessions = all->FindList("sessions");
+    ASSERT_TRUE(sessions != nullptr);
+    std::string ids;
+    for (const base::Value& entry : *sessions) ids += *entry.GetDict().FindString("sessionId") + " ";
+    EXPECT_EQ(sessions->size(), size_t{2});
+    EXPECT_TRUE(Contains(ids, saved));
+    EXPECT_TRUE(Contains(ids, *other));
+  }
+  const std::optional<base::DictValue> only = client.Result(client.Send(
+      "session/list", base::DictValue().Set("cwd", rig.work.value())));
+  ASSERT_TRUE(only.has_value());
+  ASSERT_TRUE(only->FindList("sessions")->size() == size_t{1});
+  EXPECT_EQ(*(*only->FindList("sessions"))[0].GetDict().FindString("sessionId"), saved);
 }
 
 MINISWE_TEST(AcpListIncludesTheOpenSession) {

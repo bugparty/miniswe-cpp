@@ -33,9 +33,11 @@ bool IsSocket(int fd) {
   return fstat(fd, &st) == 0 && S_ISSOCK(st.st_mode);
 }
 
-void SetNonBlocking(int fd) {
+/// Makes |fd| non-blocking; returns its flags as they were, or -1.
+int SetNonBlocking(int fd) {
   const int flags = fcntl(fd, F_GETFL);
   if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+  return flags;
 }
 
 /// |value| as an integer id if it is a JSON number with an integral value.
@@ -67,14 +69,19 @@ Connection::Connection(int in_fd, int out_fd, Handlers handlers)
 
 Connection::~Connection() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // The flags belong to the open file, which the program's parent and children share.
+  if (started_) {
+    if (out_flags_ >= 0) fcntl(out_fd_, F_SETFL, out_flags_);
+    if (in_flags_ >= 0) fcntl(in_fd_, F_SETFL, in_flags_);
+  }
 }
 
 void Connection::Start() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (started_ || closed_) return;
   started_ = true;
-  SetNonBlocking(in_fd_);
-  SetNonBlocking(out_fd_);
+  in_flags_ = SetNonBlocking(in_fd_);
+  out_flags_ = SetNonBlocking(out_fd_);
   read_watch_ = base::FileDescriptorWatcher::WatchReadable(
       in_fd_, base::BindRepeating(&Connection::OnReadable, base::Unretained(this)));
 }

@@ -110,6 +110,8 @@ class Connection {
   const int in_fd_;
   const int out_fd_;
   const bool out_is_socket_;
+  int in_flags_ = -1;   ///< of |in_fd_| before Start(), put back by the destructor
+  int out_flags_ = -1;  ///< likewise
   Handlers handlers_;
   LineSplitter splitter_;
   std::string out_;       ///< Bytes not yet written, from |out_offset_| on.

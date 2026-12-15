@@ -442,8 +442,10 @@ class PiAcp::View : public pi::SessionView {
   /// `session/cancel` or the start of `session/close`: the run is stopped, and the question
   /// that is open with the client is withdrawn.
   void Cancel() {
+    ++cancel_epoch_;
     if (has_permission_) {
       has_permission_ = false;
+      MarkNotRun(permission_call_id_);
       acp_->connection_->CancelRequest(permission_id_);
     }
     session_->Stop();
@@ -633,10 +635,11 @@ class PiAcp::View : public pi::SessionView {
                    .Append(Option("reject_once", "Reject", "reject_once")));
     SendState("requires_action");
     has_permission_ = true;
+    permission_call_id_ = request.tool_call_id;
     permission_id_ = acp_->connection_->Request(
         "session/request_permission", std::move(params),
         base::BindOnce(&View::OnPermissionReply, weak_factory_.GetWeakPtr(),
-                       request.tool_call_id, std::move(answer)));
+                       request.tool_call_id, cancel_epoch_, std::move(answer)));
   }
 
   void AskMessage(pi::Input answer) override {
@@ -914,6 +917,7 @@ class PiAcp::View : public pi::SessionView {
 
   /// The client's decision. Whatever is not a clear yes is a no.
   void OnPermissionReply(const std::string& call_id,
+                         uint64_t asked_epoch,
                          base::OnceCallback<void(pi::ApprovalAnswer)> answer,
                          base::expected<base::Value, acp::Error> result) {
     has_permission_ = false;
@@ -936,14 +940,27 @@ class PiAcp::View : public pi::SessionView {
     // and withdraws this question, so that a broken pipe is never taken for a no that lets
     // the run go on.
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(&View::Answer, weak_factory_.GetWeakPtr(), call_id,
+        FROM_HERE, base::BindOnce(&View::Answer, weak_factory_.GetWeakPtr(), call_id, asked_epoch,
                                   std::move(answer), std::move(given)));
   }
 
+  /// The call was never started, so its end is not preceded by `in_progress`.
+  void MarkNotRun(const std::string& call_id) {
+    const auto found = calls_.find(call_id);
+    if (found != calls_.end() && !found->second.in_progress) found->second.rejected = true;
+  }
+
   void Answer(const std::string& call_id,
+              uint64_t asked_epoch,
               base::OnceCallback<void(pi::ApprovalAnswer)> answer,
               pi::ApprovalAnswer given) {
+    // A cancel or a close between the question and this answer withdrew the question: the
+    // call does not run, so nothing may say that it does.
     if (acp_->closing_) return;
+    if (asked_epoch != cancel_epoch_) {
+      MarkNotRun(call_id);
+      return;
+    }
     const auto found = calls_.find(call_id);
     const bool allowed = given.kind != pi::ApprovalAnswer::Kind::kReject;
     if (found != calls_.end()) {
@@ -980,7 +997,9 @@ class PiAcp::View : public pi::SessionView {
   std::string thought_id_;
   std::map<std::string, Call> calls_;
   bool has_permission_ = false;
+  uint64_t cancel_epoch_ = 0;  ///< counts the cancels: a question asked before one is withdrawn
   int64_t permission_id_ = 0;
+  std::string permission_call_id_;  ///< the call that the open question is about
   bool suppress_info_ = false;   ///< the client changed a setting itself: no need to tell
   bool interrupted_ = false;
   bool limits_reached_ = false;
@@ -1240,7 +1259,7 @@ void PiAcp::Prompt(base::DictValue params, acp::Reply reply, base::Value request
     return;
   }
   if (active->view->finished()) {
-    std::move(reply).Run(Fail(kInternalError, "The session has ended: a limit was reached"));
+    std::move(reply).Run(Fail(kInternalError, "The session has ended: it was cancelled or shut down"));
     return;
   }
   if (const char* refused = View::Refuses(text)) {
@@ -1269,7 +1288,7 @@ void PiAcp::ListSessions(base::DictValue params, acp::Reply reply) {
                                        std::move(params), std::move(reply)));
     return;
   }
-  base::FilePath cwd;  // empty: the process's
+  base::FilePath cwd;  // empty: no filter, every directory
   if (const base::Value* value = params.Find("cwd"); value && !value->is_none()) {
     const std::string* text = value->GetIfString();
     if (!text || text->empty() || text->find('\0') != std::string::npos ||
@@ -1305,10 +1324,12 @@ void PiAcp::ListSessions(base::DictValue params, acp::Reply reply) {
       base::BindOnce(
           [](base::FilePath root, base::FilePath cwd, base::FilePath except,
              pi::SessionInfo open) {
-            if (cwd.empty() && !base::GetCurrentDirectory(&cwd)) return std::vector<pi::SessionInfo>();
             std::vector<pi::SessionInfo> sessions;
-            if (!root.empty()) sessions = pi::ListSessions(root, cwd, kListed, except);
-            if (!open.id.empty() && SameDirectory(cwd, open.cwd)) {
+            if (!root.empty()) {
+              sessions = cwd.empty() ? pi::ListAllSessions(root, kListed, except)
+                                     : pi::ListSessions(root, cwd, kListed, except);
+            }
+            if (!open.id.empty() && (cwd.empty() || SameDirectory(cwd, open.cwd))) {
               sessions.insert(sessions.begin(), std::move(open));
             }
             return sessions;
@@ -1507,7 +1528,16 @@ void PiAcp::Cancel(const base::DictValue& params) {
 }
 
 void PiAcp::CloseSession(base::DictValue params, acp::Reply reply) {
-  if (!Find(params, &reply)) return;
+  // What is not open is closed already: that is a success, not an error.
+  const std::string* id = params.FindString("sessionId");
+  if (!id) {
+    std::move(reply).Run(Fail(kInvalidParams, "sessionId is required"));
+    return;
+  }
+  if (!active_ || active_->id != *id) {
+    std::move(reply).Run(base::Value(base::DictValue()));
+    return;
+  }
   CloseActive(base::BindOnce(
       [](acp::Reply reply) { std::move(reply).Run(base::Value(base::DictValue())); },
       std::move(reply)));
