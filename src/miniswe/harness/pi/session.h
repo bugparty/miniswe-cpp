@@ -112,8 +112,10 @@ class Session {
   /// its answer), and for /compact, /new and /resume, which need an idle agent; for those
   /// the user was told.
   bool Send(std::string text, Delivery delivery);
-  /// Takes the first message of the queue for |delivery| that equals |text| back out, as
-  /// TakeQueued() does for all. False if there is none.
+  /// Takes the first message that equals |text| back out of the queue it was put in, as
+  /// TakeQueued() does for all; the others keep their order. A kSteer message is looked for
+  /// among the steering ones; a kFollowUp one among the follow-ups and then the steering
+  /// ones, as Send() puts it there while a compaction runs. False if there is none.
   bool Unqueue(Delivery delivery, const std::string& text);
   /// What waits in the queue, steering first; empties it.
   std::vector<std::string> TakeQueued();

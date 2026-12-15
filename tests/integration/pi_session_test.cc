@@ -938,6 +938,48 @@ MINISWE_TEST(Session_TakenMessagesAreGivenBackInOrderAndNeverSent) {
   ASSERT_TRUE(f.Finish());
 }
 
+MINISWE_TEST(Session_UnqueueTakesOneMessageBackAndKeepsTheOrderOfTheRest) {
+  Fixture f;
+  Live(f);
+  f.model.script = {Calls({Bash("touch started; sleep 0.3")}), Text("one")};
+  f.Start();
+  ASSERT_TRUE(RunUntil([&] { return f.Exists("started"); }));
+  f.Get().Send("f1", Session::Delivery::kFollowUp);
+  f.Get().Send("s1", Session::Delivery::kSteer);
+  f.Get().Send("f2", Session::Delivery::kFollowUp);
+  f.Get().Send("s2", Session::Delivery::kSteer);
+  f.Get().Send("f1", Session::Delivery::kFollowUp);
+  EXPECT_TRUE(f.Get().Unqueue(Session::Delivery::kFollowUp, "f1"));  // the first one
+  EXPECT_TRUE(f.Get().Unqueue(Session::Delivery::kSteer, "s1"));
+  // Not in that queue, nor anywhere else.
+  EXPECT_FALSE(f.Get().Unqueue(Session::Delivery::kSteer, "f2"));
+  EXPECT_FALSE(f.Get().Unqueue(Session::Delivery::kFollowUp, "nope"));
+  EXPECT_EQ(f.Get().TakeQueued(), (std::vector<std::string>{"s2", "f2", "f1"}));
+  ASSERT_TRUE(f.Finish());
+}
+
+MINISWE_TEST(Session_UnqueueFindsAFollowUpThatSendMadeSteeringDuringACompact) {
+  Fixture f;
+  Live(f);
+  f.config.compaction = kTight;
+  f.options.yolo = false;
+  f.model.script = {Text("beta"), Text("delta"), {.text = "part", .hang = true}, Text("epsilon")};
+  f.answers = {"gamma", "/compact"};
+  f.Start("alpha");
+  ASSERT_TRUE(RunUntil([&] { return f.model.server.requests().size() == 3; }));
+  f.hold = true;
+  ASSERT_TRUE(f.Get().compacting());
+  f.Get().Send("a", Session::Delivery::kFollowUp);
+  f.Get().Send("b", Session::Delivery::kFollowUp);
+  EXPECT_EQ(f.Get().agent().steering().size(), size_t{2});
+  EXPECT_TRUE(f.Get().Unqueue(Session::Delivery::kFollowUp, "a"));
+  EXPECT_EQ(f.Get().TakeQueued(), (std::vector<std::string>{"b"}));
+  f.Get().Stop();
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 3; }));
+  std::move(f.held).Run(std::nullopt);
+  ASSERT_TRUE(f.Finish());
+}
+
 MINISWE_TEST(Session_SendJustBeforeTheRunIsDoneIsDeliveredAfterANormalEnd) {
   Fixture f;
   Live(f);

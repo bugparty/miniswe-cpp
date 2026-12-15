@@ -232,16 +232,22 @@ bool Session::Send(std::string text, Delivery delivery) {
 bool Session::Unqueue(Delivery delivery, const std::string& text) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(!notifying_);
-  const bool steer = delivery == Delivery::kSteer;
-  std::deque<std::string> queue = steer ? agent_->steering() : agent_->follow_up();
-  const auto found = std::ranges::find(queue, text);
-  if (found == queue.end()) return false;
-  queue.erase(found);
+  std::deque<std::string> steering = agent_->steering();
+  std::deque<std::string> follow_up = agent_->follow_up();
+  // A follow-up that was sent during a compaction is in the steering queue: Send() put it
+  // there.
+  const auto in = [&](std::deque<std::string>& queue) {
+    const auto found = std::ranges::find(queue, text);
+    if (found == queue.end()) return false;
+    queue.erase(found);
+    return true;
+  };
+  if (!(delivery == Delivery::kSteer ? in(steering) : in(follow_up) || in(steering)))
+    return false;
   // The agent can only take all of them out, or add one.
-  std::deque<std::string> other = steer ? agent_->follow_up() : agent_->steering();
   agent_->TakeQueued();
-  for (std::string& message : steer ? queue : other) agent_->Steer(std::move(message));
-  for (std::string& message : steer ? other : queue) agent_->FollowUp(std::move(message));
+  for (std::string& message : steering) agent_->Steer(std::move(message));
+  for (std::string& message : follow_up) agent_->FollowUp(std::move(message));
   Changed();
   return true;
 }
