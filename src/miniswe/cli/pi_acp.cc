@@ -451,7 +451,7 @@ class PiAcp::View : public pi::SessionView {
     session_->Stop();
   }
 
-  /// The session ended without asking again (a limit was reached).
+  /// The session ended without asking again (it was cancelled or shut down).
   void OnFinished(pi::RunResult result) {
     finished_ = true;
     ask_.Reset();
