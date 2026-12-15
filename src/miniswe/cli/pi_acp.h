@@ -1,0 +1,103 @@
+// Copyright 2026 MiniSWE++ contributors
+// Use of this source code is governed by a BSD-style license.
+
+/// @file
+/// The pi harness as an agent of the Agent Client Protocol (version 2): the client sends
+/// `session/new`, `session/prompt` and the rest over a pair of descriptors, a
+/// `pi::Session` does the work, and what it shows and asks becomes `session/update`
+/// notifications and `session/request_permission` requests.
+
+#ifndef MINISWE_CLI_PI_ACP_H_
+#define MINISWE_CLI_PI_ACP_H_
+
+#include <memory>
+#include <string>
+
+#include "base/files/file_path.h"
+#include "base/functional/callback.h"
+#include "base/memory/weak_ptr.h"
+#include "base/sequence_checker.h"
+#include "miniswe/acp/connection.h"
+#include "miniswe/harness/pi/session.h"
+#include "miniswe/harness/pi/session_store.h"
+#include "miniswe/harness/pi/session_view.h"
+
+namespace miniswe::cli {
+
+/// Lives on one sequence. One session is open at a time; `session/new` closes the one
+/// before it. Model output and everything from the client is untrusted: a tool call runs
+/// only when the client allows it (or the session is in yolo mode), and a broken
+/// connection or an answer that is not understood never counts as consent.
+class PiAcp {
+ public:
+  /// Makes a session for |cwd| (absolute, existing); |store| is null for a new one that is
+  /// not saved. The session reports to |view|, which it owns.
+  using Factory = base::RepeatingCallback<std::unique_ptr<pi::Session>(
+      const base::FilePath& cwd,
+      std::unique_ptr<pi::SessionStore> store,
+      std::unique_ptr<pi::SessionView> view)>;
+
+  /// Speaks on |in_fd| and |out_fd|, which stay the caller's and must outlive this object.
+  /// New conversations are saved below |sessions_root| (none if it is empty). |version| is
+  /// what `initialize` tells.
+  PiAcp(int in_fd, int out_fd, Factory factory, base::FilePath sessions_root,
+        std::string version);
+  ~PiAcp();
+  PiAcp(const PiAcp&) = delete;
+  PiAcp& operator=(const PiAcp&) = delete;
+
+  /// Runs until the connection closes and the session that was open has stopped (a command
+  /// that it ran is stopped); then |done| runs with exit code 0, from a posted task. Call
+  /// once.
+  void Run(base::OnceCallback<void(int)> done);
+
+  /// As if the connection had ended: the session is stopped and |done| runs. For a signal.
+  void Shutdown();
+
+ private:
+  class View;
+  struct Active;
+  struct Created;
+
+  base::DictValue Initialize(const base::DictValue& params);
+  void OnRequest(const std::string& method, base::DictValue params, acp::Reply reply);
+  void OnNotification(const std::string& method, base::DictValue params);
+
+  void NewSession(base::DictValue params, acp::Reply reply);
+  void OnCreated(base::FilePath cwd, acp::Reply reply, Created created);
+  void Prompt(base::DictValue params, acp::Reply reply);
+  void Cancel(const base::DictValue& params);
+  void CloseSession(base::DictValue params, acp::Reply reply);
+  void SetConfigOption(base::DictValue params, acp::Reply reply);
+
+  /// The open session if |params| names it; otherwise |reply| is given `-32002` (or
+  /// `-32602` if there is no id) and this returns null.
+  Active* Find(const base::DictValue& params, acp::Reply* reply);
+  /// As `session/close`; |then| runs, asynchronously, when the session is gone (at once if
+  /// there is none).
+  void CloseActive(base::OnceClosure then);
+  void OnActiveIdle(uint64_t generation);
+  void DestroyActive();
+  void OnSessionDone(uint64_t generation, pi::RunResult result);
+  void MaybeExit();
+
+  const int in_fd_;
+  const int out_fd_;
+  const Factory factory_;
+  const base::FilePath sessions_root_;
+  const std::string version_;
+  std::unique_ptr<acp::Connection> connection_;
+  std::unique_ptr<Active> active_;
+  uint64_t next_generation_ = 1;
+  bool creating_ = false;         ///< a `session/new` is being served
+  bool closing_ = false;          ///< the connection ended: the process is on its way out
+  bool exited_ = false;
+  base::OnceCallback<void(int)> done_;
+
+  SEQUENCE_CHECKER(sequence_checker_);
+  base::WeakPtrFactory<PiAcp> weak_factory_{this};
+};
+
+}  // namespace miniswe::cli
+
+#endif  // MINISWE_CLI_PI_ACP_H_

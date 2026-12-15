@@ -171,9 +171,10 @@ target_include_directories(pi PRIVATE "${_pkg}/include/third_party/icu/source/co
 
 add_executable(miniswe
   src/miniswe/cli/miniswe_main.cc
+  src/miniswe/cli/pi_acp.cc
   src/miniswe/cli/pi_terminal_ui.cc
   src/miniswe/cli/terminal_mode.cc)
-target_link_libraries(miniswe PRIVATE mini pi local_environment terminal)
+target_link_libraries(miniswe PRIVATE mini pi local_environment terminal acp)
 
 add_executable(chat_cli examples/chat_cli.cc)
 target_link_libraries(chat_cli PRIVATE chat_completion_client)
@@ -294,4 +295,14 @@ if(MINISWE_INTEGRATION_TESTS)
   target_compile_definitions(terminal_ui_tests PRIVATE MINISWE_PROGRAM="$<TARGET_FILE:miniswe>")
   add_dependencies(terminal_ui_tests miniswe)
   add_test(NAME terminal_ui_tests COMMAND terminal_ui_tests)
+
+  # The real program on pipes, as an ACP agent, against the scripted model.
+  add_executable(acp_tests
+    tests/integration/acp_test.cc
+    tests/integration/environment_integration_main.cc)
+  target_link_libraries(acp_tests
+    PRIVATE chat_completion_client environment test_http_server)
+  target_compile_definitions(acp_tests PRIVATE MINISWE_PROGRAM="$<TARGET_FILE:miniswe>")
+  add_dependencies(acp_tests miniswe)
+  add_test(NAME acp_tests COMMAND acp_tests)
 endif()
