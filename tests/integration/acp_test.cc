@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <deque>
 #include <functional>
@@ -296,6 +297,22 @@ class Client {
       if (matches(message)) return true;
     }
     return false;
+  }
+
+  /// Everything received so far, in order, after waiting |quiet| for more; taken out.
+  std::vector<Message> TakeAll(base::TimeDelta quiet = base::Milliseconds(300)) {
+    Has([](const Message&) { return false; });
+    const base::TimeTicks deadline = base::TimeTicks::Now() + quiet;
+    while (base::TimeTicks::Now() < deadline) {
+      std::optional<base::Value> message = rig_.program->ReadMessage(base::Milliseconds(50));
+      if (!message) continue;
+      Log("< ", message->GetDict());
+      queue_.push_back(std::move(message->GetDict()));
+    }
+    std::vector<Message> all;
+    for (Message& message : queue_) all.push_back(std::move(message));
+    queue_.clear();
+    return all;
   }
 
   /// The response to |id|: its `result`, or nullopt if it is an error (see |error_code|).
@@ -1752,5 +1769,99 @@ MINISWE_TEST(AcpListIncludesTheOpenSession) {
   EXPECT_TRUE(info.FindString("updatedAt") != nullptr);
 }
 
-}  // namespace
+// One assistant message with two calls: each gets its own updates, in order, with its own
+// output.
+MINISWE_TEST(AcpParallelToolCallsEachGetTheirUpdates) {
+  Rig rig;
+  rig.model.script = {Calls({Bash("echo first-output"), Bash("echo second-output")}),
+                      Text("done")};
+  rig.Start({"--yolo"});
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  const int64_t prompt = client.Prompt(*session, "run both");
+  ASSERT_TRUE(client.Result(prompt).has_value());
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle").has_value());
 
+  std::vector<Message> updates;
+  bool reply_seen = false;
+  for (Message& message : client.TakeAll()) {
+    if (Update("tool_call_update")(message)) updates.push_back(std::move(message));
+    if (Update("agent_message_chunk")(message) && TextOfChunk(message) == "done") {
+      reply_seen = true;
+    }
+  }
+  EXPECT_TRUE(reply_seen);
+  std::vector<std::string> ids;
+  for (const Message& message : updates) {
+    const std::string id = *UpdateOf(message)->FindString("toolCallId");
+    if (std::ranges::find(ids, id) == ids.end()) ids.push_back(id);
+  }
+  ASSERT_TRUE(ids.size() == size_t{2});
+  EXPECT_TRUE(ids[0] != ids[1]);
+  const char* const outputs[] = {"first-output", "second-output"};
+  for (size_t call = 0; call < 2; ++call) {
+    int pending = -1, in_progress = -1, completed = -1, count = 0;
+    for (size_t i = 0; i < updates.size(); ++i) {
+      const base::DictValue* update = UpdateOf(updates[i]);
+      if (*update->FindString("toolCallId") != ids[call]) continue;
+      const std::string& status = *update->FindString("status");
+      if (status == "pending") pending = static_cast<int>(i);
+      if (status == "in_progress") in_progress = static_cast<int>(i);
+      if (status == "completed") {
+        completed = static_cast<int>(i);
+        EXPECT_TRUE(Contains(ToolText(updates[i]), outputs[call]));
+        EXPECT_FALSE(Contains(ToolText(updates[i]), outputs[1 - call]));
+      }
+      ++count;
+    }
+    EXPECT_TRUE(pending >= 0);
+    EXPECT_TRUE(in_progress > pending);
+    EXPECT_TRUE(completed > in_progress);
+    EXPECT_EQ(count, 3);
+  }
+}
+
+// A reply that is streamed in deltas is sent once, as those deltas, under one message id;
+// nothing repeats it afterwards. The same for the thinking.
+MINISWE_TEST(AcpStreamedReplyIsNotRepeated) {
+  Rig rig;
+  Reply reply = Text("Hel");
+  reply.more_text = {"lo ", "world"};
+  reply.thinking = {"Let me ", "think"};
+  rig.model.script = {reply};
+  rig.Start();
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "hi")).has_value());
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle").has_value());
+
+  std::string text, thought;
+  std::vector<std::string> message_ids, thought_ids;
+  int chunks = 0, thoughts = 0;
+  for (const Message& message : client.TakeAll()) {
+    const base::DictValue* update = UpdateOf(message);
+    if (!update) continue;
+    const std::string* kind = update->FindString("sessionUpdate");
+    if (!kind) continue;
+    if (*kind == "agent_message_chunk") {
+      text += TextOfChunk(message);
+      message_ids.push_back(*update->FindString("messageId"));
+      ++chunks;
+    } else if (*kind == "agent_thought_chunk") {
+      thought += TextOfChunk(message);
+      thought_ids.push_back(*update->FindString("messageId"));
+      ++thoughts;
+    }
+  }
+  EXPECT_EQ(text, std::string("Hello world"));
+  EXPECT_EQ(thought, std::string("Let me think"));
+  EXPECT_EQ(chunks, 3);
+  EXPECT_EQ(thoughts, 2);
+  for (const std::string& id : message_ids) EXPECT_EQ(id, message_ids[0]);
+  for (const std::string& id : thought_ids) EXPECT_EQ(id, thought_ids[0]);
+  EXPECT_TRUE(message_ids[0] != thought_ids[0]);
+}
+
+}  // namespace

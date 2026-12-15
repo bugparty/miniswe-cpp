@@ -32,6 +32,7 @@ struct Reply {
   std::string error;         ///< the message of an error status; default "scripted error"
   std::string stream_error;  ///< an error object after the text, inside the stream
   std::vector<std::string> more_text;  ///< sent after |text|, each in its own chunk
+  std::vector<std::string> thinking;   ///< `reasoning_content` chunks, sent before |text|
 };
 
 inline Reply Text(const std::string& text) {
@@ -82,6 +83,12 @@ struct MockModel {
     }
     server.StartSse(connection);
     base::DictValue delta = base::DictValue().Set("role", "assistant");
+    if (!reply.thinking.empty()) {
+      Chunk(connection, std::move(delta), "");
+      for (const std::string& text : reply.thinking)
+        Chunk(connection, base::DictValue().Set("reasoning_content", text), "");
+      delta = base::DictValue();
+    }
     if (!reply.text.empty()) delta.Set("content", reply.text);
     Chunk(connection, std::move(delta), "");
     for (const std::string& text : reply.more_text)

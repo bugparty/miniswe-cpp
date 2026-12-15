@@ -21,7 +21,7 @@ Current milestone: M3 implemented, in review; M2 in review. Build: Release and D
 
 `miniswe --harness=pi --acp` ([docs/pi.md](docs/pi.md#acp), [ADR 0007](docs/adr/0007-acp-v2-and-the-session-view.md)): ACP v2 (schema `v2.0.0-beta.6`), tested with acptui 0.11.1. `delivery` on `session/prompt` is the unstable RFD #1261 as acptui implements it. Not supported: see the list in docs/pi.md.
 
-Automated: new test programs `acp_unittests` and `acp_tests` (48 cases: a child `miniswe --acp` against the mock model, with a test client). All 12 test programs passed in Release and Debug; the earlier tasks of this work also ran them from clean clones in ASan and UBSan. About 270 messages of `acp_tests` were checked against the schema's `$defs` with a Python validator. Once, `terminal_ui_tests` failed in the Debug run directly after a rebuild and passed in the three following runs; the cause was not looked into.
+Automated: new test programs `acp_unittests` and `acp_tests` (54 cases: a child `miniswe --acp` against the mock model, with a test client). All 12 test programs passed in Release and Debug; the earlier tasks of this work also ran them from clean clones in ASan and UBSan. About 270 messages of `acp_tests` were checked against the schema's `$defs` with a Python validator. Once, `terminal_ui_tests` failed in the Debug run directly after a rebuild and passed in the three following runs; the cause was not looked into.
 
 By hand in tmux with acptui 0.11.1 (`acptui run -- miniswe --harness=pi --acp`), model `meta/muse-ember-1.1:free` on OpenRouter, a throwaway directory as the session's `cwd`, with the traffic copied from and to the pipes by a wrapper. What was run and seen:
 
