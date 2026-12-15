@@ -1042,6 +1042,21 @@ MINISWE_TEST(AcpSlashCommandsAreAnsweredAtOnce) {
   EXPECT_EQ(rig.ChatBodies().size(), size_t{0});
 }
 
+/// With nothing to compact there was no compaction: the client gets a notice, not a finished one.
+MINISWE_TEST(AcpNothingToCompactIsANotice) {
+  Rig rig;
+  rig.Start();
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "/compact")).has_value());
+  const std::optional<Message> notice = client.Wait(Update("notice"), "the notice");
+  ASSERT_TRUE(notice.has_value());
+  EXPECT_TRUE(Contains(*UpdateOf(*notice)->FindString("title"), "Nothing to compact"));
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle").has_value());
+  EXPECT_FALSE(client.Has(Update("compaction_update")));
+}
+
 MINISWE_TEST(AcpEditShowsADiff) {
   Rig rig;
   const base::FilePath file = rig.work.Append("a.txt");

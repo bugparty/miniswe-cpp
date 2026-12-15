@@ -577,6 +577,10 @@ class PiAcp::View : public pi::SessionView {
                    .Set("status", "in_progress"));
         break;
       case Kind::kCompactionEnd: {
+        if (compaction_id_.empty() && notice.text.starts_with("Nothing to compact")) {
+          Update(NoticeOf("info", notice.text));  // no compaction began, so none ended
+          break;
+        }
         if (compaction_id_.empty()) compaction_id_ = NewId();
         base::DictValue update = base::DictValue()
                                      .Set("sessionUpdate", "compaction_update")
