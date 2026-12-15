@@ -160,6 +160,7 @@ void Connection::HandleRequest(const base::Value& id,
       base::ListValue supported;
       supported.Append(kProtocolVersion);
       base::DictValue data;
+      data.Set("requested", number ? base::Value(static_cast<double>(*number)) : base::Value());
       data.Set("supported", std::move(supported));
       SendError(id, kUnsupportedVersion, "Unsupported protocol version",
                 base::Value(std::move(data)));
@@ -216,8 +217,12 @@ void Connection::HandleResponse(const base::DictValue& message) {
             std::nullopt};
     if (const base::Value* data = error->Find("data")) e.data = data->Clone();
     std::move(reply).Run(base::unexpected(std::move(e)));
-  } else {
-    std::move(reply).Run(message.Find("result")->Clone());
+  } else if (const base::Value* result = message.Find("result");
+             result && !message.Find("error")) {
+    std::move(reply).Run(result->Clone());
+  } else {  // `error` that is not an object, or neither member
+    std::move(reply).Run(base::unexpected(
+        Error{kInternalError, "Malformed response from the client", std::nullopt}));
   }
 }
 

@@ -238,8 +238,16 @@ MINISWE_TEST(AcpInitializeNegotiates) {
     ASSERT_TRUE(supported != nullptr);
     ASSERT_TRUE(supported->size() == 1);
     EXPECT_EQ((*supported)[0].GetInt(), 2);
+    EXPECT_EQ(data->FindDouble("requested"), std::optional<double>(version));
     EXPECT_EQ(reply->GetDict().FindInt("id"), std::optional<int>(7));
   }
+
+  // `requested` is null when the version is absent or not an integer.
+  peer.SendJson(R"({"jsonrpc":"2.0","id":8,"method":"initialize","params":{"protocolVersion":"2"}})");
+  std::optional<base::Value> absent = peer.Next();
+  ASSERT_TRUE(absent.has_value());
+  EXPECT_EQ(ErrorCode(absent), std::optional<int>(-32022));
+  EXPECT_TRUE(absent->GetDict().FindDict("error")->FindDict("data")->Find("requested")->is_none());
 
   // Still uninitialized after the failures.
   peer.SendJson(R"({"jsonrpc":"2.0","id":2,"method":"session/new","params":{}})");
@@ -383,6 +391,30 @@ MINISWE_TEST(AcpAgentRequestsAndCancel) {
   peer.SendJson(R"({"jsonrpc":"2.0","id":)" + std::to_string(id2) + R"(,"result":{}})");
   Settle();
   EXPECT_FALSE(second.has_value());
+  EXPECT_EQ(calls.closed, 0);
+}
+
+MINISWE_TEST(AcpMalformedResponsesFailTheRequest) {
+  Peer peer;
+  ASSERT_TRUE(peer.ok());
+  Calls calls;
+  Connection connection(peer.conn_fd(), peer.conn_fd(), MakeHandlers(&calls));
+  connection.Start();
+  ASSERT_TRUE(Handshake(peer));
+  const char* const kBad[] = {R"("error":"x")", R"("error":null)", R"("error":[1])"};
+  for (const char* member : kBad) {
+    std::optional<base::expected<base::Value, Error>> got;
+    const int64_t id = connection.Request(
+        "fs/read_text_file", base::DictValue(),
+        base::BindOnce([](std::optional<base::expected<base::Value, Error>>* out,
+                          base::expected<base::Value, Error> r) { *out = std::move(r); },
+                       &got));
+    ASSERT_TRUE(peer.Next().has_value());
+    peer.SendJson(R"({"jsonrpc":"2.0","id":)" + std::to_string(id) + "," + member + "}");
+    ASSERT_TRUE(RunUntil([&] { return got.has_value(); }));
+    EXPECT_FALSE(got->has_value());
+    EXPECT_EQ(got->error().code, -32603);
+  }
   EXPECT_EQ(calls.closed, 0);
 }
 
