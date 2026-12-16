@@ -41,7 +41,9 @@ By hand in tmux with acptui 0.11.1 (`acptui run -- miniswe --harness=pi --acp`),
 
 Found and fixed: `/compact` with nothing to compact sent a finished `compaction_update` (with no start); now a `notice`.
 
-Not checked: Alt+z (withdraw), which tmux could not deliver to acptui; a cancel during the retry wait; `ctrl+l` log and the sidebar; several tabs; a model that really thinks (the reasoning of this one was a short line); a session started while another is open (only in `acp_tests`). The levels of `thinking` all have the description "How much the model thinks" except `default`. After a cancel before any reply, the user message stays in the history, so the next answer covers it as well (as in the terminal).
+Not checked: Alt+z (withdraw), which tmux could not deliver to acptui; a cancel during the retry wait; `ctrl+l` log and the sidebar; several tabs; a model that really thinks (the reasoning of this one was a short line); a session started while another is open (only in `acp_tests`). After a cancel before any reply, the user message stays in the history, so the next answer covers it as well (as in the terminal).
+
+Again by hand, with a local llama-server (Qwen3-Coder-30B-A3B, Q3_K_L): read inside the directory unasked, bash allowed, an edit rejected twice (the model tried again), Esc with the question open, quitting and `ctrl+r` with the history replayed, allow always (mode `yolo`), Enter-steer and Tab-queue during `sleep 15`, mode and thinking in `ctrl+o`, Esc during a long reply (no chunk after the cancel, the server's slot free). stderr was empty; 171 and 337 messages of the two runs passed acptui's own v2 models, with no error response. Found and fixed: a rejection without a message told the model "...with the following message: " and nothing after it; the thinking levels now each have a description. Alt+z still could not be sent through tmux, and the command palette has no entry for it. Seen, not changed: a `write` over an existing file is shown as lines added only, as the file is not read for the diff.
 
 ## Directories of the harnesses, 2026-12-14
 
