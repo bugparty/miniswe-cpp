@@ -34,7 +34,8 @@ namespace {
 constexpr char kFormat[] = "miniswe-pi-session";
 constexpr int kVersion = 1;
 constexpr char kExtension[] = ".jsonl";
-constexpr size_t kInfoBytes = 1 << 20;  ///< read of a file for its title
+constexpr size_t kInfoBytes = 1 << 20;  ///< the most that is read of a file for its title
+constexpr size_t kInfoChunkBytes = 16 << 10;  ///< what is read first
 /// Larger counts are not believed: EstimateContext() casts them to integers.
 constexpr double kMaxTokens = 1e12;
 
@@ -250,11 +251,16 @@ std::string Timestamp(base::Time time, bool for_name) {
   return text;
 }
 
-std::optional<SessionInfo> ReadSessionInfo(const base::FilePath& path) {
-  std::string text;
-  base::ReadFileToStringWithMaxSize(path, &text, kInfoBytes);  // the start is enough
+namespace {
+
+/// What ReadSessionInfo() finds in |text|, the start of the file: nullopt if there is no
+/// header. |titled| tells whether the title was found.
+std::optional<SessionInfo> ParseSessionInfo(const base::FilePath& path,
+                                            const std::string& text,
+                                            bool* titled) {
   SessionInfo info;
   bool have_header = false;
+  *titled = false;
   for (size_t at = 0; at < text.size();) {
     const size_t newline = text.find('\n', at);
     if (newline == std::string::npos) break;
@@ -277,11 +283,26 @@ std::optional<SessionInfo> ReadSessionInfo(const base::FilePath& path) {
     const std::string* content = message ? message->FindString("content") : nullptr;
     if (role && *role == "user" && content) {
       info.title = content->substr(0, content->find('\n'));
+      *titled = true;
       break;
     }
   }
   if (!have_header) return std::nullopt;
   return info;
+}
+
+}  // namespace
+
+std::optional<SessionInfo> ReadSessionInfo(const base::FilePath& path) {
+  // The start is enough, and the first chunk usually is; more is read only to look further
+  // for the title.
+  for (size_t limit = kInfoChunkBytes;; limit = kInfoBytes) {
+    std::string text;
+    base::ReadFileToStringWithMaxSize(path, &text, limit);
+    bool titled = false;
+    std::optional<SessionInfo> info = ParseSessionInfo(path, text, &titled);
+    if (titled || text.size() < limit || limit >= kInfoBytes) return info;
+  }
 }
 
 std::vector<SessionInfo> ListSessions(const base::FilePath& root,

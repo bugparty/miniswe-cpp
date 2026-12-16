@@ -246,11 +246,12 @@ void Connection::SendResult(const base::Value& id,
   message.Set("jsonrpc", "2.0");
   message.Set("id", id.Clone());
   message.Set("result", std::move(result.value()));
-  if (EncodeLine(base::Value(message.Clone())).empty()) {
+  std::string line = EncodeLine(base::Value(std::move(message)));
+  if (line.empty()) {
     SendError(id, kInternalError, "The result cannot be encoded");
     return;
   }
-  Send(base::Value(std::move(message)));
+  SendLine(std::move(line));
 }
 
 void Connection::SendError(const base::Value& id,
@@ -270,6 +271,12 @@ void Connection::Send(const base::Value& message) {
   if (closed_) return;
   std::string line = EncodeLine(message);
   if (line.empty()) return;  // cannot happen for what the callers build
+  SendLine(std::move(line));
+}
+
+void Connection::SendLine(std::string line) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (closed_) return;
   out_ += line;
   Flush();
 }

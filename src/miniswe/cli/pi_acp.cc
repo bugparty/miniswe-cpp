@@ -509,10 +509,9 @@ class PiAcp::View : public pi::SessionView {
   void OnToolStart(const std::string& id,
                    const std::string& name,
                    const std::string& arguments) override {
-    Call& stored = calls_[id] = MakeCall(name, arguments);
     // A write is shown as an addition or a replacement once the file was looked at, which the
     // session does before it asks or runs the call.
-    if (name == "write") stored.diff.reset();
+    Call& stored = calls_[id] = MakeCall(name, arguments, /*with_diff=*/name != "write");
     Update(CallUpdate(id, stored, "pending", /*with_input=*/true));
     // Nothing is asked in yolo mode.
     // A write says so once its file was looked at (OnWriteTarget()).
@@ -604,7 +603,7 @@ class PiAcp::View : public pi::SessionView {
     if (!found->second.rejected) SendInProgress(id, found->second);  // yolo: the call runs now
   }
 
-  void RequestApproval(pi::ApprovalRequest request,
+  void RequestApproval(const pi::ApprovalRequest& request,
                        base::OnceCallback<void(pi::ApprovalAnswer)> answer) override {
     if (detached_) return;
     Call& call = CallFor(request.tool_call_id, request.tool_name);  // not announced: tell what is known
@@ -748,18 +747,21 @@ class PiAcp::View : public pi::SessionView {
     call.note = OverwriteNote(target);
   }
 
-  /// The call that a tool call of the model starts, as far as the arguments tell.
-  Call MakeCall(const std::string& name, const std::string& arguments) const {
+  /// The call that a tool call of the model starts, as far as the arguments tell. |with_diff|
+  /// is false where the diff is not wanted yet: a `write` gets it from the file (OnWriteTarget()).
+  Call MakeCall(const std::string& name, const std::string& arguments, bool with_diff) const {
     Call call;
     call.name = name;
-    call.title = ToValidUtf8(name + ": " + FirstLine(pi::Subject(name, arguments), kTitleBytes));
     call.kind = KindOf(name);
     if (std::optional<base::Value> raw = base::JSONReader::Read(arguments, base::JSON_PARSE_RFC)) {
       call.raw_input = std::move(*raw);
     } else {
       call.raw_input = base::Value(ToValidUtf8(arguments));
     }
-    if (const base::DictValue* dict = call.raw_input.GetIfDict()) {
+    const base::DictValue* dict = call.raw_input.GetIfDict();
+    call.title = ToValidUtf8(
+        name + ": " + FirstLine(pi::Subject(name, dict, arguments), kTitleBytes));
+    if (dict) {
       if (const std::string* path = dict->FindString("path");
           path && (name == "read" || name == "edit" || name == "write")) {
         const base::FilePath absolute = pi::ResolveToCwd(*path, cwd_, home_);
@@ -767,7 +769,7 @@ class PiAcp::View : public pi::SessionView {
           call.location = ToValidUtf8(absolute.value());
         }
       }
-      call.diff = DiffOf(name, *dict, cwd_, home_);
+      if (with_diff) call.diff = DiffOf(name, *dict, cwd_, home_);
     }
     return call;
   }
@@ -807,7 +809,8 @@ class PiAcp::View : public pi::SessionView {
           const std::string* name = function ? function->FindString("name") : nullptr;
           if (!call_id || !name) continue;
           const std::string* arguments = function->FindString("arguments");
-          ReplayCall(*call_id, MakeCall(*name, arguments ? *arguments : std::string()),
+          ReplayCall(*call_id,
+                     MakeCall(*name, arguments ? *arguments : std::string(), /*with_diff=*/true),
                      results.contains(*call_id) ? results[*call_id] : nullptr);
         }
       }

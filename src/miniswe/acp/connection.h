@@ -103,6 +103,8 @@ class Connection {
   void SendError(const base::Value& id, int code, const std::string& message,
                  std::optional<base::Value> data = std::nullopt);
   void Send(const base::Value& message);
+  /// Queues |line|, which is encoded and ends with a newline.
+  void SendLine(std::string line);
   void Flush();
   void Close();
   void Finish(std::vector<Reply> pending);

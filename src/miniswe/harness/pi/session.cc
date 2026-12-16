@@ -613,20 +613,16 @@ void Session::OnReadChecked(ApprovalRequest request,
 void Session::AskApproval(ApprovalRequest request, base::OnceCallback<void(Approval)> reply) {
   asking_ = true;
   waiting_ = Waiting::kApproval;
-  // A kCommand answer asks again.
-  ApprovalRequest again;
-  again.tool_call_id = request.tool_call_id;
-  again.tool_name = request.tool_name;
-  again.arguments = request.arguments.Clone();
-  again.outside_cwd = request.outside_cwd;
-  again.target = request.target;
-  view_->RequestApproval(std::move(request),
+  // The answer keeps the request, for a kCommand answer asks again.
+  auto kept = std::make_unique<ApprovalRequest>(std::move(request));
+  const ApprovalRequest& asked = *kept;
+  view_->RequestApproval(asked,
                          base::BindOnce(&Session::OnApprovalAnswer, ask_factory_.GetWeakPtr(),
-                                        std::move(again), std::move(reply)));
+                                        std::move(kept), std::move(reply)));
   Changed();  // after the question was handed out
 }
 
-void Session::OnApprovalAnswer(ApprovalRequest request,
+void Session::OnApprovalAnswer(std::unique_ptr<ApprovalRequest> request,
                                base::OnceCallback<void(Approval)> reply,
                                ApprovalAnswer answer) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -640,7 +636,7 @@ void Session::OnApprovalAnswer(ApprovalRequest request,
     case ApprovalAnswer::Kind::kCommand:
       Command(answer.text);
       if (options_.yolo) std::move(reply).Run({true, ""});
-      else AskApproval(std::move(request), std::move(reply));
+      else AskApproval(std::move(*request), std::move(reply));
       return;
     case ApprovalAnswer::Kind::kAllow:
       std::move(reply).Run({true, ""});

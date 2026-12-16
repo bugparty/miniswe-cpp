@@ -1210,6 +1210,18 @@ MINISWE_TEST(Store_ADirectoryNameCanBeShared) {
   EXPECT_TRUE(ListSessions(d.root, d.dir.GetPath().Append("c"), 10).empty());
 }
 
+MINISWE_TEST(Store_TheTitleIsFoundBeyondTheFirstChunkOfTheFile) {
+  Dirs d;
+  auto store = SessionStore::Create(d.root, d.cwd);
+  // Replies fill more than the first 16 KiB before the first message of the user.
+  for (int i = 0; i < 8; ++i) store->Append(Reply(std::string(4000, 'x')));
+  store->Append(User("late title\nsecond line"));
+  const auto found = ListSessions(d.root, d.cwd, 10);
+  ASSERT_TRUE(found.size() == 1);
+  EXPECT_EQ(found[0].title, std::string("late title"));
+  EXPECT_EQ(found[0].id, store->id());
+}
+
 MINISWE_TEST(Store_ListIsNewestFirstAndSkipsWhatIsNoSession) {
   Dirs d;
   std::vector<std::string> ids;

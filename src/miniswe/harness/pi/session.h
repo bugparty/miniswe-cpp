@@ -238,7 +238,8 @@ class Session {
                       base::OnceCallback<void(Approval)> reply,
                       WriteTarget target);
   void AskApproval(ApprovalRequest request, base::OnceCallback<void(Approval)> reply);
-  void OnApprovalAnswer(ApprovalRequest request,
+  /// |request| is the one that was asked, which a kCommand answer asks again.
+  void OnApprovalAnswer(std::unique_ptr<ApprovalRequest> request,
                         base::OnceCallback<void(Approval)> reply,
                         ApprovalAnswer answer);
   void OnEvent(const Event& event);

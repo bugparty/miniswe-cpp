@@ -67,11 +67,16 @@ std::string AsLines(const std::string& text) {
 }  // namespace
 
 std::string Subject(const std::string& tool, const std::string& arguments) {
-  if (const auto dict = base::JSONReader::ReadDict(arguments, base::JSON_PARSE_RFC)) {
+  const auto dict = base::JSONReader::ReadDict(arguments, base::JSON_PARSE_RFC);
+  return Subject(tool, dict ? &*dict : nullptr, arguments);
+}
+
+std::string Subject(const std::string& tool, const base::DictValue* dict, const std::string& raw) {
+  if (dict) {
     if (const std::string* value = dict->FindString(tool == "bash" ? "command" : "path"))
       return *value;
   }
-  return arguments;
+  return raw;
 }
 
 std::vector<std::string> SplitLines(const std::string& text) {
@@ -266,7 +271,7 @@ void TextView::ShowPreview(const ApprovalRequest& request) {
   }
 }
 
-void TextView::RequestApproval(ApprovalRequest request,
+void TextView::RequestApproval(const ApprovalRequest& request,
                                base::OnceCallback<void(ApprovalAnswer)> answer) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!std::exchange(previewed_, true)) ShowPreview(request);

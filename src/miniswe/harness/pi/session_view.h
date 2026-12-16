@@ -111,8 +111,9 @@ class SessionView {
   /// its path now. After OnToolStart() and before OnToolEnd() of the call.
   virtual void OnWriteTarget(const std::string& id, const WriteTarget& target) {}
   /// A call needs the user's decision. For the same call this may be called again, after a
-  /// kCommand answer.
-  virtual void RequestApproval(ApprovalRequest request,
+  /// kCommand answer. |request| is for reading while this runs; a view that needs it later
+  /// copies what it needs.
+  virtual void RequestApproval(const ApprovalRequest& request,
                                base::OnceCallback<void(ApprovalAnswer)> answer) = 0;
   /// The next message; nullopt or an empty line ends the conversation.
   virtual void AskMessage(Input answer) = 0;

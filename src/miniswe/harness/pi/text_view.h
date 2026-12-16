@@ -28,6 +28,9 @@ std::string NormalizeLine(std::string_view line);
 /// argument must not be able to stand in for what the call acts on. The arguments as they
 /// are if they do not say.
 std::string Subject(const std::string& tool, const std::string& arguments);
+/// The same, for |arguments| that were parsed already: |dict| is null if they are not an
+/// object, and |raw| is the text they came as.
+std::string Subject(const std::string& tool, const base::DictValue* dict, const std::string& raw);
 
 /// |text|'s lines, without the empty one that a final newline leaves.
 std::vector<std::string> SplitLines(const std::string& text);
@@ -51,7 +54,7 @@ class TextView : public SessionView {
   void OnResumed(const std::string& session_id,
                  const base::FilePath& cwd,
                  const base::ListValue& messages) override;
-  void RequestApproval(ApprovalRequest request,
+  void RequestApproval(const ApprovalRequest& request,
                        base::OnceCallback<void(ApprovalAnswer)> answer) override;
   void AskMessage(Input answer) override;
   void AskLine(const std::string& prompt, Input answer) override;

@@ -2269,7 +2269,7 @@ class RecordingView : public SessionView {
                  const base::ListValue& messages) override {
     Log("resumed");
   }
-  void RequestApproval(ApprovalRequest request,
+  void RequestApproval(const ApprovalRequest& request,
                        base::OnceCallback<void(ApprovalAnswer)> answer) override {
     Log("approval " + request.tool_name +
         (request.target.kind == WriteTarget::Kind::kUnknown
