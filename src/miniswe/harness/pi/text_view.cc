@@ -14,6 +14,7 @@
 #include "base/strings/string_util.h"
 #include "miniswe/harness/common/sanitize.h"
 #include "miniswe/harness/common/shell_command.h"
+#include "miniswe/harness/pi/commands.h"
 #include "miniswe/harness/pi/tools/truncate.h"
 
 namespace miniswe::pi {
@@ -30,9 +31,7 @@ using harness::SanitizeForTerminal;
 
 /// A long output, shortened for the screen. The model gets all of it.
 std::string Collapse(const std::string& text) {
-  std::vector<std::string> lines =
-      base::SplitString(text, "\n", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
-  if (!lines.empty() && lines.back().empty()) lines.pop_back();
+  const std::vector<std::string> lines = SplitLines(text);
   auto shorten = [](const std::string& line) {
     if (line.size() <= kShownLineBytes) return line;
     return line.substr(0, NextCharacterStart(line, kShownLineBytes)) + " ...";
@@ -47,16 +46,6 @@ std::string Collapse(const std::string& text) {
     out += shorten(lines[i]) + "\n";
   }
   return out;
-}
-
-/// What a call is about: bash's command, or the path. Chosen by the tool: an extra
-/// argument must not be able to stand in for what the call acts on.
-std::string Subject(const std::string& tool, const std::string& arguments) {
-  if (const auto dict = base::JSONReader::ReadDict(arguments, base::JSON_PARSE_RFC)) {
-    if (const std::string* value = dict->FindString(tool == "bash" ? "command" : "path"))
-      return *value;
-  }
-  return arguments;
 }
 
 /// Each line of |text| after |mark|.
@@ -76,6 +65,21 @@ std::string AsLines(const std::string& text) {
 }
 
 }  // namespace
+
+std::string Subject(const std::string& tool, const std::string& arguments) {
+  if (const auto dict = base::JSONReader::ReadDict(arguments, base::JSON_PARSE_RFC)) {
+    if (const std::string* value = dict->FindString(tool == "bash" ? "command" : "path"))
+      return *value;
+  }
+  return arguments;
+}
+
+std::vector<std::string> SplitLines(const std::string& text) {
+  std::vector<std::string> lines =
+      base::SplitString(text, "\n", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
+  if (!lines.empty() && lines.back().empty()) lines.pop_back();
+  return lines;
+}
 
 std::string NormalizeLine(std::string_view line) {
   return std::string(base::TrimWhitespaceASCII(harness::DecodeOutput(line), base::TRIM_ALL));
@@ -218,9 +222,7 @@ std::string WriteNote(const WriteTarget& target) {
     case WriteTarget::Kind::kNew:
       return "new file\n";
     case WriteTarget::Kind::kText: {
-      // The lines the file has: the last one counts even without its line end.
-      int64_t lines = std::count(target.old_text.begin(), target.old_text.end(), '\n');
-      if (!target.old_text.empty() && target.old_text.back() != '\n') ++lines;
+      const size_t lines = CountLines(target.old_text);
       return "overwrites an existing file (" + base::NumberToString(lines) +
              (lines == 1 ? " line)\n" : " lines)\n");
     }
@@ -279,7 +281,7 @@ void TextView::OnApprovalLine(base::OnceCallback<void(ApprovalAnswer)> answer,
   ApprovalAnswer given;  // nobody to answer: never assume consent
   if (line) {
     given.text = NormalizeLine(*line);
-    if (given.text == "/h" || given.text == "/y" || given.text == "/c") {
+    if (IsApprovalCommand(given.text)) {
       given.kind = ApprovalAnswer::Kind::kCommand;
     } else if (given.text.empty()) {
       given.kind = ApprovalAnswer::Kind::kAllow;

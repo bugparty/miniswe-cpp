@@ -77,15 +77,6 @@ std::string FirstLine(const std::string& text, size_t limit) {
   return ToValidUtf8(line) + (more ? " ..." : "");
 }
 
-/// What a call is about: bash's command, or the path. The same rule as the terminal's.
-std::string Subject(const std::string& tool, const std::string& arguments) {
-  if (const auto dict = base::JSONReader::ReadDict(arguments, base::JSON_PARSE_RFC)) {
-    if (const std::string* value = dict->FindString(tool == "bash" ? "command" : "path"))
-      return *value;
-  }
-  return arguments;
-}
-
 const char* KindOf(const std::string& tool) {
   if (tool == "bash") return "execute";
   if (tool == "read") return "read";
@@ -94,17 +85,9 @@ const char* KindOf(const std::string& tool) {
   return "other";
 }
 
-/// |text|'s lines, without the empty one that a final newline leaves.
-std::vector<std::string> Lines(const std::string& text) {
-  std::vector<std::string> lines =
-      base::SplitString(text, "\n", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
-  if (!lines.empty() && lines.back().empty()) lines.pop_back();
-  return lines;
-}
-
 std::string Hunk(const std::string& old_text, const std::string& new_text) {
-  const std::vector<std::string> before = Lines(old_text);
-  const std::vector<std::string> after = Lines(new_text);
+  const std::vector<std::string> before = pi::SplitLines(old_text);
+  const std::vector<std::string> after = pi::SplitLines(new_text);
   std::string out = "@@ -" + std::string(before.empty() ? "0,0" : "1," + std::to_string(before.size())) +
                     " +" + (after.empty() ? "0,0" : "1," + std::to_string(after.size())) + " @@\n";
   for (const std::string& line : before) out += "-" + line + "\n";
@@ -187,16 +170,6 @@ base::DictValue SelectOption(const std::string& value, const std::string& descri
       .Set("description", description);
 }
 
-/// RFC 3339, UTC.
-std::string Iso8601(base::Time time) {
-  base::Time::Exploded parts;
-  time.UTCExplode(&parts);
-  char text[40];
-  std::snprintf(text, sizeof(text), "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", parts.year, parts.month,
-                parts.day_of_month, parts.hour, parts.minute, parts.second, parts.millisecond);
-  return text;
-}
-
 /// Whether |a| and |b| are the same directory, links followed (blocks).
 bool SameDirectory(const base::FilePath& a, const base::FilePath& b) {
   const base::FilePath real_a = base::MakeAbsoluteFilePath(a);
@@ -220,7 +193,7 @@ base::DictValue NoticeOf(const char* severity, const std::string& text) {
 /// Whether the session handles |text| itself, answering at once instead of taking it as a
 /// message for the model.
 bool IsSessionCommand(const std::string& text) {
-  if (text == "/h" || text == "/y" || text == "/c") return true;
+  if (pi::IsApprovalCommand(text)) return true;
   const std::optional<pi::CommandLine> command = pi::ParseCommand(text);
   if (!command) return false;
   if (command->name == "compact" || command->name == "resume" || command->name == "thinking")
@@ -772,7 +745,7 @@ class PiAcp::View : public pi::SessionView {
   Call MakeCall(const std::string& name, const std::string& arguments) const {
     Call call;
     call.name = name;
-    call.title = ToValidUtf8(name + ": " + FirstLine(Subject(name, arguments), kTitleBytes));
+    call.title = ToValidUtf8(name + ": " + FirstLine(pi::Subject(name, arguments), kTitleBytes));
     call.kind = KindOf(name);
     if (std::optional<base::Value> raw = base::JSONReader::Read(arguments, base::JSON_PARSE_RFC)) {
       call.raw_input = std::move(*raw);
@@ -1413,7 +1386,7 @@ void PiAcp::OnListed(acp::Reply reply, std::vector<pi::SessionInfo> sessions) {
     entry.Set("sessionId", ToValidUtf8(info.id));
     entry.Set("cwd", ToValidUtf8(info.cwd.value()));
     if (!info.title.empty()) entry.Set("title", ToValidUtf8(FirstLine(info.title, kTitleBytes)));
-    entry.Set("updatedAt", Iso8601(info.modified));
+    entry.Set("updatedAt", pi::Timestamp(info.modified));
     list.Append(std::move(entry));
   }
   std::move(reply).Run(base::Value(base::DictValue().Set("sessions", std::move(list))));

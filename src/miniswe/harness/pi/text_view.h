@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
@@ -22,6 +23,14 @@ namespace miniswe::pi {
 
 /// The line as the answer to a question reads: valid text, "\n" line ends, trimmed.
 std::string NormalizeLine(std::string_view line);
+
+/// What a call is about: bash's command, or the path. Chosen by the tool: an extra
+/// argument must not be able to stand in for what the call acts on. The arguments as they
+/// are if they do not say.
+std::string Subject(const std::string& tool, const std::string& arguments);
+
+/// |text|'s lines, without the empty one that a final newline leaves.
+std::vector<std::string> SplitLines(const std::string& text);
 
 /// Lives on one sequence, with the session that owns it.
 class TextView : public SessionView {

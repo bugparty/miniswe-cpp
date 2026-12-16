@@ -40,21 +40,6 @@ constexpr double kMaxTokens = 1e12;
 
 double Now() { return base::Time::Now().InSecondsFSinceUnixEpoch(); }
 
-/// ISO 8601 in UTC; for a file name, without the characters that shells and other systems
-/// dislike.
-std::string Timestamp(base::Time time, bool for_name) {
-  base::Time::Exploded t;
-  time.UTCExplode(&t);
-  std::string text = base::StringPrintf("%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", t.year, t.month,
-                                        t.day_of_month, t.hour, t.minute, t.second,
-                                        t.millisecond);
-  if (for_name) {
-    std::ranges::replace(text, ':', '-');
-    std::ranges::replace(text, '.', '-');
-  }
-  return text;
-}
-
 /// The directory of the sessions of |cwd|, as pi names it. Two directories can share it
 /// (`a/b` and `a-b`), so the cwd in the file decides.
 std::string DirectoryName(const base::FilePath& cwd) {
@@ -251,6 +236,19 @@ base::expected<Loaded, std::string> Parse(const base::FilePath& path, const std:
 }
 
 }  // namespace
+
+std::string Timestamp(base::Time time, bool for_name) {
+  base::Time::Exploded t;
+  time.UTCExplode(&t);
+  std::string text = base::StringPrintf("%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", t.year, t.month,
+                                        t.day_of_month, t.hour, t.minute, t.second,
+                                        t.millisecond);
+  if (for_name) {
+    std::ranges::replace(text, ':', '-');
+    std::ranges::replace(text, '.', '-');
+  }
+  return text;
+}
 
 std::optional<SessionInfo> ReadSessionInfo(const base::FilePath& path) {
   std::string text;

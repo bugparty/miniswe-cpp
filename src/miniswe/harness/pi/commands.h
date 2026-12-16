@@ -41,6 +41,9 @@ struct CommandLine {
 /// Commands().
 std::optional<CommandLine> ParseCommand(std::string_view line);
 
+/// Whether |text| is `/h`, `/y` or `/c`, the commands that answer a question about a call.
+bool IsApprovalCommand(std::string_view text);
+
 /// "default", which sends nothing and leaves it to the server, and pi's levels, lowest
 /// first.
 base::span<const std::string_view> ThinkingLevelNames();

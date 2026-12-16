@@ -4,55 +4,23 @@
 #include "miniswe/acp/json_line.h"
 
 #include "base/json/json_writer.h"
+#include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversion_utils.h"
 
 namespace miniswe::acp {
 
-namespace {
-
-/// The length of the well-formed UTF-8 sequence at the start of |s|, or 0.
-size_t ValidSequenceLength(std::string_view s) {
-  const unsigned char c = static_cast<unsigned char>(s[0]);
-  if (c < 0x80) return 1;
-  size_t length;
-  unsigned char low = 0x80;
-  unsigned char high = 0xBF;
-  if (c >= 0xC2 && c <= 0xDF) {
-    length = 2;
-  } else if (c >= 0xE0 && c <= 0xEF) {
-    length = 3;
-    if (c == 0xE0) low = 0xA0;   // no overlong forms
-    if (c == 0xED) high = 0x9F;  // no surrogates
-  } else if (c >= 0xF0 && c <= 0xF4) {
-    length = 4;
-    if (c == 0xF0) low = 0x90;
-    if (c == 0xF4) high = 0x8F;  // nothing above U+10FFFF
-  } else {
-    return 0;
-  }
-  if (s.size() < length) return 0;
-  const unsigned char second = static_cast<unsigned char>(s[1]);
-  if (second < low || second > high) return 0;
-  for (size_t i = 2; i < length; ++i) {
-    const unsigned char next = static_cast<unsigned char>(s[i]);
-    if (next < 0x80 || next > 0xBF) return 0;
-  }
-  return length;
-}
-
-}  // namespace
-
 std::string ToValidUtf8(std::string_view text) {
+  if (base::IsStringUTF8AllowingNoncharacters(text)) return std::string(text);
   std::string out;
   out.reserve(text.size());
-  size_t i = 0;
-  while (i < text.size()) {
-    const size_t length = ValidSequenceLength(text.substr(i));
-    if (length == 0) {
-      out += "\xef\xbf\xbd";
-      ++i;  // each offending byte becomes one U+FFFD
+  for (size_t i = 0; i < text.size(); ++i) {
+    const size_t start = i;
+    base_icu::UChar32 code_point = 0;
+    if (base::ReadUnicodeCharacter(text, &i, &code_point)) {
+      base::WriteUnicodeCharacter(code_point, &out);
     } else {
-      out.append(text.substr(i, length));
-      i += length;
+      out += "\xef\xbf\xbd";
+      i = start;  // each offending byte becomes one U+FFFD
     }
   }
   return out;

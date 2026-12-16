@@ -57,6 +57,10 @@ std::optional<CommandLine> ParseCommand(std::string_view line) {
   return command;
 }
 
+bool IsApprovalCommand(std::string_view text) {
+  return text == "/h" || text == "/y" || text == "/c";
+}
+
 base::span<const std::string_view> ThinkingLevelNames() {
   return kLevels;
 }

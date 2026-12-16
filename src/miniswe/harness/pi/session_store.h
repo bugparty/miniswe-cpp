@@ -25,6 +25,10 @@
 
 namespace miniswe::pi {
 
+/// ISO 8601 in UTC with milliseconds (`2026-01-02T03:04:05.678Z`); for a file name, without
+/// the characters that shells and other systems dislike.
+std::string Timestamp(base::Time time, bool for_name = false);
+
 /// The result given to a call that was interrupted by the end of the program.
 extern const char kInterruptedCall[];
 
