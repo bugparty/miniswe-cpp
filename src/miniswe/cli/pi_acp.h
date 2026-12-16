@@ -90,6 +90,12 @@ class PiAcp {
   void OnOpenChecked(uint64_t generation, bool replay, acp::Reply reply, bool same);
   /// A `session/new` or `session/resume` is over; what waited for it goes on.
   void FinishCreating();
+  /// A `session/new` or `session/resume` ends with the error |code|: it is over, |reply|
+  /// tells the client, and the process leaves if it was only waiting for this.
+  void AbortCreating(acp::Reply reply, int code, std::string message);
+  /// AbortCreating() with "shutting down" if the connection has ended; true then, and
+  /// |reply| is used.
+  bool AbortCreatingIfClosing(acp::Reply& reply);
   /// Starts the session that |store| (if any) holds and makes it the open one. It tells
   /// the client what it replays of its history, with |replay|, before this returns.
   View* StartSession(const base::FilePath& cwd,

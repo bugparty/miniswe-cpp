@@ -48,6 +48,9 @@ bool IsApprovalCommand(std::string_view text);
 /// first.
 base::span<const std::string_view> ThinkingLevelNames();
 bool IsThinkingLevel(std::string_view level);
+/// What |level| does, for a client's menu; a level that is not one of the names is "sent to
+/// the server as is".
+std::string_view ThinkingLevelDescription(std::string_view level);
 
 }  // namespace miniswe::pi
 

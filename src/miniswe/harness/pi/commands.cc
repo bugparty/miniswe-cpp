@@ -4,6 +4,8 @@
 #include "miniswe/harness/pi/commands.h"
 
 #include <algorithm>
+#include <array>
+#include <iterator>
 
 #include "base/strings/string_util.h"
 
@@ -24,8 +26,28 @@ constexpr CommandInfo kCommands[] = {
     {"quit", "", "Quit", false, true, false},
 };
 
-constexpr std::string_view kLevels[] = {"default", "off",  "minimal", "low",
-                                        "medium",  "high", "xhigh",   "max"};
+/// A level of `thinking` with what it does, for a client's menu.
+struct LevelInfo {
+  std::string_view name;
+  std::string_view description;
+};
+
+constexpr LevelInfo kLevelInfo[] = {
+    {"default", "The server decides"},
+    {"off", "No thinking"},
+    {"minimal", "Thinks as little as it can"},
+    {"low", "Thinks a little"},
+    {"medium", "Thinks some"},
+    {"high", "Thinks a lot"},
+    {"xhigh", "Thinks very much"},
+    {"max", "Thinks as much as it can"},
+};
+
+constexpr auto kLevels = [] {
+  std::array<std::string_view, std::size(kLevelInfo)> names;
+  for (size_t i = 0; i < names.size(); ++i) names[i] = kLevelInfo[i].name;
+  return names;
+}();
 
 bool IsNameCharacter(char c) {
   return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
@@ -67,6 +89,13 @@ base::span<const std::string_view> ThinkingLevelNames() {
 
 bool IsThinkingLevel(std::string_view level) {
   return std::ranges::contains(kLevels, level);
+}
+
+std::string_view ThinkingLevelDescription(std::string_view level) {
+  for (const LevelInfo& info : kLevelInfo) {
+    if (info.name == level) return info.description;
+  }
+  return "Sent to the server as is";
 }
 
 }  // namespace miniswe::pi
