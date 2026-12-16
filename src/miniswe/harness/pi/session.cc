@@ -355,9 +355,10 @@ void Session::Finish(RunResult result) {
   Changed();
 }
 
-void Session::Notify(Notice::Kind kind, std::string text) {
+void Session::Notify(Notice::Kind kind, std::string text, Notice::Compaction compaction) {
   Notice notice;
   notice.kind = kind;
+  notice.compaction = compaction;
   notice.text = std::move(text);
   view_->OnNotice(notice);
 }
@@ -689,16 +690,19 @@ void Session::OnEventInner(const Event& event) {
       break;
     case Event::Type::kCompactionEnd:
       compaction_active_ = false;
+      using Compaction = Notice::Compaction;
       if (!event.is_error) {
         Notify(Notice::Kind::kCompactionEnd,
                "Compacted: about " + base::NumberToString(event.tokens_before) + " -> " +
-                   base::NumberToString(event.tokens_after) + " tokens.");
+                   base::NumberToString(event.tokens_after) + " tokens.",
+               Compaction::kDone);
       } else if (event.text == "Nothing to compact") {
-        Notify(Notice::Kind::kCompactionEnd, "Nothing to compact.");
+        Notify(Notice::Kind::kCompactionEnd, "Nothing to compact.", Compaction::kNothing);
       } else if (!event.aborted) {  // "Interrupted." tells that
-        Notify(Notice::Kind::kCompactionEnd, "Compaction failed: " + event.text);
+        Notify(Notice::Kind::kCompactionEnd, "Compaction failed: " + event.text,
+               Compaction::kFailed);
       } else {
-        Notify(Notice::Kind::kCompactionEnd, "");
+        Notify(Notice::Kind::kCompactionEnd, "", Compaction::kCancelled);
       }
       break;
     case Event::Type::kRetry: {

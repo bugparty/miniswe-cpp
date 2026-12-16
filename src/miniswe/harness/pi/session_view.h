@@ -67,7 +67,16 @@ struct Notice {
     kSaveError,
     kLimitsExceeded,   ///< a step, cost or time limit ended the run; |text| tells which
   };
+  /// How a compaction ended, for a view that does not read |text|.
+  enum class Compaction {
+    kNone,       ///< not a kCompactionEnd
+    kDone,
+    kNothing,    ///< there was nothing to compact
+    kFailed,
+    kCancelled,  ///< the user interrupted it
+  };
   Kind kind = Kind::kInfo;
+  Compaction compaction = Compaction::kNone;  ///< kCompactionEnd
   std::string text;  ///< unsanitized
 };
 
