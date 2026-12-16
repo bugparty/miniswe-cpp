@@ -558,8 +558,11 @@ void Session::OnApprovalAnswer(ApprovalRequest request,
       std::move(reply).Run({true, ""});
       return;
     case ApprovalAnswer::Kind::kReject:
+      // An ACP client rejects without a message.
       std::move(reply).Run(
-          {false, "The user rejected this call with the following message: " + answer.text});
+          {false, answer.text.empty()
+                      ? std::string("The user rejected this call.")
+                      : "The user rejected this call with the following message: " + answer.text});
       return;
   }
 }

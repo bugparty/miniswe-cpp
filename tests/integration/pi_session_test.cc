@@ -2289,4 +2289,15 @@ MINISWE_TEST(PiSessionViewRejectAndCommand) {
     EXPECT_TRUE(Has(f.LastSent(1),
                     "The user rejected this call with the following message: not now"));
   }
+  {
+    // A rejection without a message (as an ACP client gives) is no dangling sentence.
+    Fixture f;
+    ViewLog log;
+    log.approvals = {{ApprovalAnswer::Kind::kReject, ""}};
+    UseView(f, &log);
+    f.model.script = {Calls({Bash("touch no")}), Text("done")};
+    ASSERT_TRUE(f.Run());
+    EXPECT_FALSE(f.Exists("no"));
+    EXPECT_EQ(f.LastSent(1), std::string("The user rejected this call."));
+  }
 }
