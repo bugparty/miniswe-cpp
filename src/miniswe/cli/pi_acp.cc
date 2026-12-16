@@ -148,6 +148,19 @@ std::optional<base::DictValue> DiffOf(const std::string& tool,
       .Set("patch", base::DictValue().Set("format", "git_patch").Set("text", ToValidUtf8(patch)));
 }
 
+/// What a level of `thinking` does, for the client's menu.
+std::string LevelDescription(const std::string& level) {
+  if (level == "default") return "The server decides";
+  if (level == "off") return "No thinking";
+  if (level == "minimal") return "Thinks as little as it can";
+  if (level == "low") return "Thinks a little";
+  if (level == "medium") return "Thinks some";
+  if (level == "high") return "Thinks a lot";
+  if (level == "xhigh") return "Thinks very much";
+  if (level == "max") return "Thinks as much as it can";
+  return "Sent to the server as is";
+}
+
 base::DictValue SelectOption(const std::string& value, const std::string& description) {
   return base::DictValue()
       .Set("value", value)
@@ -273,8 +286,7 @@ class PiAcp::View : public pi::SessionView {
     if (!std::ranges::contains(levels, current)) levels.push_back(current);
     base::ListValue choices;
     for (const std::string& level : levels) {
-      choices.Append(SelectOption(
-          level, level == "default" ? "The server decides" : "How much the model thinks"));
+      choices.Append(SelectOption(level, LevelDescription(level)));
     }
     options.Append(base::DictValue()
                        .Set("type", "select")

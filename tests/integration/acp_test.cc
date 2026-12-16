@@ -16,6 +16,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -860,6 +861,12 @@ MINISWE_TEST(AcpSetConfigOption) {
   const base::ListValue* options = result->FindList("configOptions");
   ASSERT_TRUE(options->size() == size_t{2});
   EXPECT_EQ(*(*options)[1].GetDict().FindString("currentValue"), std::string("high"));
+  // Each level says what it does.
+  std::set<std::string> descriptions;
+  const base::ListValue* levels = (*options)[1].GetDict().FindList("options");
+  ASSERT_TRUE(levels != nullptr && levels->size() > size_t{2});
+  for (const base::Value& level : *levels) descriptions.insert(*level.GetDict().FindString("description"));
+  EXPECT_EQ(descriptions.size(), levels->size());
   ASSERT_TRUE(client.Result(client.Prompt(*session, "go")).has_value());
   ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle").has_value());
   const std::vector<std::string> bodies = rig.ChatBodies();
