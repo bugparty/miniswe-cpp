@@ -1244,6 +1244,27 @@ MINISWE_TEST(AcpWriteOfANewFileIsAnAddition) {
   ASSERT_TRUE(diff != nullptr);
   EXPECT_EQ(OperationOf(*diff), std::string("add"));
   EXPECT_TRUE(Contains(PatchOf(*diff), "@@ -0,0 +1,2 @@\n+x\n+y\n"));
+  EXPECT_TRUE(Contains(PatchOf(*diff), "new file mode 100644\n--- /dev/null\n+++ "));
+}
+
+// The program's own input is not a file to look at: the question comes, nothing is read from
+// the pipe, and the session goes on to take the next message.
+MINISWE_TEST(AcpWriteToItsOwnInputDoesNotReadIt) {
+  Rig rig;
+  rig.model.script = {Calls({{"write", R"({"path":"/proc/self/fd/0","content":"x\n"})"}}),
+                      Text("done"), Text("again")};
+  rig.Start();
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "go")).has_value());
+  const std::optional<Message> permission =
+      client.Wait(Request("session/request_permission"), "the permission request");
+  ASSERT_TRUE(permission.has_value());
+  client.Respond(*permission, Selected("reject_once"));
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle").has_value());
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "second")).has_value());
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle again").has_value());
 }
 
 MINISWE_TEST(AcpWriteOverABigFileSaysSo) {
@@ -1304,6 +1325,18 @@ MINISWE_TEST(AcpYoloWriteOverAFileShowsOldAndNew) {
   ASSERT_TRUE(diff != nullptr);
   EXPECT_EQ(OperationOf(*diff), std::string("modify"));
   EXPECT_TRUE(Contains(PatchOf(*diff), "-one\n+two\n"));
+  // The call never goes back from running to pending.
+  std::string last;
+  bool backwards = false;
+  for (const Message& message : client.TakeAll()) {
+    const base::DictValue* update = UpdateOf(message);
+    const std::string* kind = update ? update->FindString("sessionUpdate") : nullptr;
+    const std::string* status = update ? update->FindString("status") : nullptr;
+    if (!kind || *kind != "tool_call_update" || !status) continue;
+    if (last == "in_progress" && *status == "pending") backwards = true;
+    last = *status;
+  }
+  EXPECT_FALSE(backwards);
 }
 
 /// The file of the (only) saved session below HOME.

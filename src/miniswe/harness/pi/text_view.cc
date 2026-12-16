@@ -226,6 +226,8 @@ std::string WriteNote(const WriteTarget& target) {
     }
     case WriteTarget::Kind::kOpaque:
       return "overwrites an existing file\n";
+    case WriteTarget::Kind::kDirectory:
+      return "is a directory (the write will fail)\n";
   }
   return "";
 }

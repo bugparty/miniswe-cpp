@@ -27,7 +27,8 @@ struct WriteTarget {
     kUnknown,  ///< not looked at: the call is not a write, or has no usable path
     kNew,      ///< nothing is there: the call creates the file
     kText,     ///< a text file of at most kMaxOverwriteBytes: |old_text| is its content
-    kOpaque,   ///< something is there that is too big, unreadable or binary
+    kOpaque,   ///< something is there that is too big, unreadable, binary or not a regular file
+    kDirectory,  ///< a directory: the write will fail
   };
   Kind kind = Kind::kUnknown;
   std::string old_text;  ///< kText

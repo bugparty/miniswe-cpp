@@ -129,7 +129,9 @@ std::optional<base::DictValue> DiffOf(const std::string& tool,
   if (!absolute.IsAbsolute()) return std::nullopt;
   const std::string name = absolute.value();
   const bool creates = tool == "write" && target && target->kind == pi::WriteTarget::Kind::kNew;
-  std::string patch = "diff --git " + name + " " + name + "\n--- " + name + "\n+++ " + name + "\n";
+  std::string patch = "diff --git " + name + " " + name + "\n";
+  patch += creates ? "new file mode 100644\n--- /dev/null\n" : "--- " + name + "\n";
+  patch += "+++ " + name + "\n";
   if (tool == "edit") {
     const base::ListValue* edits = arguments.FindList("edits");
     if (!edits || edits->empty()) return std::nullopt;
@@ -157,6 +159,8 @@ std::optional<base::DictValue> DiffOf(const std::string& tool,
 /// For a `write` over a file whose old text the diff does not show: a line that says so, so
 /// that the client does not take the call for a new file. Empty otherwise.
 std::string OverwriteNote(const pi::WriteTarget& target) {
+  if (target.kind == pi::WriteTarget::Kind::kDirectory)
+    return "The path is a directory; the write will fail";
   if (target.kind != pi::WriteTarget::Kind::kOpaque) return "";
   return target.size >= 0
              ? "Overwrites an existing file (" + std::to_string(target.size) + " bytes)"
@@ -472,8 +476,12 @@ class PiAcp::View : public pi::SessionView {
     ++cancel_epoch_;
     if (has_permission_) {
       has_permission_ = false;
-      MarkNotRun(permission_call_id_);
       acp_->connection_->CancelRequest(permission_id_);
+    }
+    // No call that has not started will: one that waits for the client's answer, or for a
+    // look at its file.
+    for (auto& [id, call] : calls_) {
+      if (!call.in_progress) call.rejected = true;
     }
     session_->Stop();
   }
@@ -549,7 +557,8 @@ class PiAcp::View : public pi::SessionView {
     if (name == "write") stored.diff.reset();
     Update(CallUpdate(id, stored, "pending", /*with_input=*/true));
     // Nothing is asked in yolo mode.
-    if (session_->yolo()) SendInProgress(id, stored);
+    // A write says so once its file was looked at (OnWriteTarget()).
+    if (session_->yolo() && name != "write") SendInProgress(id, stored);
   }
 
   void OnToolEnd(const std::string& id, bool is_error, const std::string& output) override {
@@ -645,6 +654,7 @@ class PiAcp::View : public pi::SessionView {
     if (found == calls_.end() || !found->second.raw_input.is_dict()) return;
     ApplyTarget(found->second, found->second.raw_input.GetDict(), target);
     Update(CallUpdate(id, found->second, "pending", /*with_input=*/false));
+    if (!found->second.rejected) SendInProgress(id, found->second);  // yolo: the call runs now
   }
 
   void RequestApproval(pi::ApprovalRequest request,
@@ -680,7 +690,6 @@ class PiAcp::View : public pi::SessionView {
                    .Append(Option("reject_once", "Reject", "reject_once")));
     SendState("requires_action");
     has_permission_ = true;
-    permission_call_id_ = request.tool_call_id;
     permission_id_ = acp_->connection_->Request(
         "session/request_permission", std::move(params),
         base::BindOnce(&View::OnPermissionReply, weak_factory_.GetWeakPtr(),
@@ -1058,7 +1067,6 @@ class PiAcp::View : public pi::SessionView {
   bool has_permission_ = false;
   uint64_t cancel_epoch_ = 0;  ///< counts the cancels: a question asked before one is withdrawn
   int64_t permission_id_ = 0;
-  std::string permission_call_id_;  ///< the call that the open question is about
   bool suppress_info_ = false;   ///< the client changed a setting itself: no need to tell
   bool interrupted_ = false;
   bool limits_reached_ = false;

@@ -170,6 +170,9 @@ class Session {
   /// What /thinking LEVEL does: a level from ThinkingLevels() or all of them if those are
   /// not known yet; otherwise the user is told which there are.
   void SetThinking(const std::string& level);
+  /// For tests: |hook| runs on the thread pool before the file of a `write` is looked at,
+  /// so that a test can hold the look open. Set it while no session runs; null clears it.
+  static void SetWriteLookHookForTesting(base::RepeatingClosure hook);
   /// The working directory.
   const std::string& cwd_path() const { return cwd_.value(); }
 

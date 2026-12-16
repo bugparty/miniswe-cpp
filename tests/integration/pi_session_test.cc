@@ -17,6 +17,8 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <sys/stat.h>
+
 #include <utility>
 #include <vector>
 
@@ -26,6 +28,9 @@
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/run_loop.h"
+#include "base/synchronization/waitable_event.h"
+#include "base/threading/thread_restrictions.h"
 #include "base/strings/string_split.h"
 #include "base/task/single_thread_task_runner.h"
 #include "miniswe/environment/local/local_environment.h"
@@ -412,6 +417,26 @@ MINISWE_TEST(Session_AWriteOverABinaryFileSaysSo) {
   f.answers = {"no"};
   ASSERT_TRUE(f.Run());
   EXPECT_TRUE(Has(f.screen, "overwrites an existing file\n"));
+}
+
+// A path that the model chose is never opened unless it is a regular file: a FIFO without a
+// writer would block, and a device or a descriptor of the program would be read from.
+MINISWE_TEST(Session_AWriteOverAFifoIsAskedAboutWithoutOpeningIt) {
+  Fixture f;
+  ASSERT_TRUE(mkfifo(f.cwd.Append("pipe").value().c_str(), 0600) == 0);
+  f.model.script = {Calls({{"write", R"({"path":"pipe","content":"new"})"}}), Text("done")};
+  f.answers = {"no"};
+  ASSERT_TRUE(f.Run());
+  EXPECT_TRUE(Has(f.screen, "path: pipe\noverwrites an existing file\n+ new\n"));
+}
+
+MINISWE_TEST(Session_AWriteToADirectorySaysSo) {
+  Fixture f;
+  ASSERT_TRUE(base::CreateDirectory(f.cwd.Append("sub")));
+  f.model.script = {Calls({{"write", R"({"path":"sub","content":"new"})"}}), Text("done")};
+  f.answers = {"no"};
+  ASSERT_TRUE(f.Run());
+  EXPECT_TRUE(Has(f.screen, "path: sub\nis a directory (the write will fail)\n"));
 }
 
 MINISWE_TEST(Session_AnEditHasNoNoteAboutTheFile) {
@@ -2350,18 +2375,44 @@ MINISWE_TEST(PiSessionViewGetsWhatAWriteOverwrites) {
   }
 }
 
+// The look at the file is held open until the cancel has run, so that the cancel comes
+// while the session waits for it.
 MINISWE_TEST(PiSessionViewACancelWhileAWriteIsLookedAtAsksNothing) {
   Fixture f;
   f.options.follow_up = true;
   ASSERT_TRUE(base::WriteFile(f.cwd.Append("old.txt"), "one\n"));
   ViewLog log;
   log.messages = {"go", std::nullopt};
-  Fixture* fixture = &f;
-  log.on_tool_start = base::BindRepeating([](Fixture* f) { f->Get().Cancel(); }, fixture);
+  base::WaitableEvent cancelled;
+  Session::SetWriteLookHookForTesting(
+      base::BindRepeating(
+          [](base::WaitableEvent* event) {
+            base::ScopedAllowBaseSyncPrimitivesForTesting allow;
+            event->Wait();
+          },
+          &cancelled));
+  log.on_tool_start = base::BindRepeating(
+      [](Fixture* f, base::WaitableEvent* event) {
+        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, base::BindOnce(
+                           [](Fixture* f, base::WaitableEvent* event) {
+                             f->Get().Cancel();
+                             event->Signal();
+                           },
+                           f, event));
+      },
+      &f, &cancelled);
   UseView(f, &log);
   f.model.script = {Calls({{"write", R"({"path":"old.txt","content":"x"})"}}), Text("done")};
   f.Run("");
+  // The look ends after the run did; what its reply does shows only afterwards.
+  base::RunLoop settle;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE, settle.QuitClosure(), base::Milliseconds(300));
+  settle.Run();
+  Session::SetWriteLookHookForTesting(base::RepeatingClosure());
   EXPECT_EQ(CountOf(Join(log.lines), "approval"), size_t{0});
+  EXPECT_EQ(CountOf(Join(log.lines), "write_target"), size_t{0});
   std::string content;
   ASSERT_TRUE(base::ReadFileToString(f.cwd.Append("old.txt"), &content));
   EXPECT_EQ(content, std::string("one\n"));

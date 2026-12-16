@@ -3,6 +3,10 @@
 
 #include "miniswe/harness/pi/session.h"
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <deque>
 #include <cstdio>
@@ -11,7 +15,10 @@
 #include "base/auto_reset.h"
 #include "base/files/file.h"
 #include "base/files/file_util.h"
+#include "base/files/scoped_file.h"
+#include "base/posix/eintr_wrapper.h"
 #include "base/functional/bind.h"
+#include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
@@ -37,23 +44,49 @@ bool IsReadInside(base::FilePath path, base::FilePath cwd) {
   return !real_cwd.empty() && IsWithin(real, real_cwd);
 }
 
-/// What |path| holds, for the approval of a `write` over it. Blocks.
+base::RepeatingClosure& LookHook() {
+  static base::NoDestructor<base::RepeatingClosure> hook;
+  return *hook;
+}
+
+/// What |path| holds, for the approval of a `write` over it. Blocks. The path is the
+/// model's: only a regular file is opened, never a FIFO, device or descriptor of this
+/// program, which could block or take input that is not meant for it.
 WriteTarget ReadWriteTarget(base::FilePath path) {
+  if (LookHook()) LookHook().Run();
   WriteTarget target;
-  base::File::Info info;
-  if (!base::GetFileInfo(path, &info)) {
-    // Nothing is there, as far as can be told; a path that cannot be looked at is left to
-    // the tool, which reports it.
-    target.kind = base::PathExists(path) || base::IsLink(path) ? WriteTarget::Kind::kOpaque
-                                                               : WriteTarget::Kind::kNew;
+  struct stat before;
+  if (stat(path.value().c_str(), &before) != 0) {
+    // Missing, as far as can be told: the write creates it. Another error is left to the
+    // tool, which reports it.
+    target.kind = errno == ENOENT || errno == ENOTDIR ? WriteTarget::Kind::kNew
+                                                       : WriteTarget::Kind::kUnknown;
+    return target;
+  }
+  if (S_ISDIR(before.st_mode)) {
+    target.kind = WriteTarget::Kind::kDirectory;
     return target;
   }
   target.kind = WriteTarget::Kind::kOpaque;
-  if (info.is_directory) return target;
-  target.size = info.size;
-  if (info.size > kMaxOverwriteBytes) return target;
-  std::string text;
-  if (!base::ReadFileToStringWithMaxSize(path, &text, kMaxOverwriteBytes)) return target;
+  if (!S_ISREG(before.st_mode)) return target;
+  // The file may have been replaced since the stat: look again at the open one.
+  base::ScopedFD fd(HANDLE_EINTR(
+      open(path.value().c_str(), O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC)));
+  struct stat opened;
+  if (!fd.is_valid() || fstat(fd.get(), &opened) != 0 || !S_ISREG(opened.st_mode)) return target;
+  target.size = opened.st_size;
+  if (opened.st_size > kMaxOverwriteBytes) return target;
+  std::string text(static_cast<size_t>(opened.st_size), '\0');
+  size_t have = 0;
+  while (have < text.size()) {
+    const ssize_t got = HANDLE_EINTR(read(fd.get(), text.data() + have, text.size() - have));
+    if (got <= 0) break;
+    have += static_cast<size_t>(got);
+  }
+  if (have != text.size()) {  // it changed or cannot be read
+    target.size = -1;
+    return target;
+  }
   if (text.find('\0') != std::string::npos) return target;
   target.kind = WriteTarget::Kind::kText;
   target.old_text = std::move(text);
@@ -509,6 +542,10 @@ void Session::OnEfforts(std::optional<openai::ReasoningEfforts> efforts) {
   std::vector<base::OnceCallback<void(std::vector<std::string>)>> waiting;
   waiting.swap(level_waiters_);
   for (auto& done : waiting) std::move(done).Run(levels);
+}
+
+void Session::SetWriteLookHookForTesting(base::RepeatingClosure hook) {
+  LookHook() = std::move(hook);
 }
 
 void Session::Approve(const Tool& tool, const base::DictValue& arguments,
