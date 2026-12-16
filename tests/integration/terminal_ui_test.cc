@@ -30,7 +30,9 @@
 
 namespace {
 
+using miniswe::testing::Bash;
 using miniswe::testing::Calls;
+using miniswe::testing::Hang;
 using miniswe::testing::MockModel;
 using miniswe::testing::PtyProgram;
 using miniswe::testing::Replies;
@@ -51,17 +53,6 @@ int Count(const std::string& text, const std::string& part) {
   for (size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + 1))
     ++count;
   return count;
-}
-
-std::pair<std::string, std::string> Bash(const std::string& command) {
-  return {"bash", *base::WriteJson(base::DictValue().Set("command", command))};
-}
-
-/// A reply that streams its text and then waits; the test ends it with End().
-Reply Hang(const std::string& text) {
-  Reply reply = Text(text);
-  reply.hang = true;
-  return reply;
 }
 
 /// The program, its model and the scripted provider.

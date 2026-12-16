@@ -54,6 +54,7 @@ inline std::string Print(const std::vector<std::string>& lines) {
 
 using namespace miniswe;
 using namespace miniswe::pi;
+using miniswe::testing::Bash;
 using miniswe::testing::Calls;
 using miniswe::testing::MockModel;
 using miniswe::testing::MockServer;
@@ -68,9 +69,6 @@ bool Has(const std::string& text, const std::string& part) {
   return text.find(part) != std::string::npos;
 }
 
-std::pair<std::string, std::string> Bash(const std::string& command) {
-  return {"bash", *base::WriteJson(base::DictValue().Set("command", command))};
-}
 std::pair<std::string, std::string> Read(const std::string& path) {
   return {"read", *base::WriteJson(base::DictValue().Set("path", path))};
 }

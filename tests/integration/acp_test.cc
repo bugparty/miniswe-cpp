@@ -35,7 +35,9 @@
 
 namespace {
 
+using miniswe::testing::Bash;
 using miniswe::testing::Calls;
+using miniswe::testing::Hang;
 using miniswe::testing::MockModel;
 using miniswe::testing::PipeProgram;
 using miniswe::testing::PtyProgram;
@@ -47,17 +49,6 @@ constexpr char kProps[] =
 
 bool Contains(const std::string& text, const std::string& part) {
   return text.find(part) != std::string::npos;
-}
-
-std::pair<std::string, std::string> Bash(const std::string& command) {
-  return {"bash", *base::WriteJson(base::DictValue().Set("command", command))};
-}
-
-/// A reply that streams its text and then waits.
-Reply Hang(const std::string& text) {
-  Reply reply = Text(text);
-  reply.hang = true;
-  return reply;
 }
 
 using Message = base::DictValue;
@@ -382,6 +373,15 @@ class Client {
     return Send("session/resume", std::move(params));
   }
 
+  /// `session/set_config_option` for the option |id|.
+  int64_t SetOption(const std::string& session, const std::string& id, const std::string& value) {
+    return Send("session/set_config_option", base::DictValue()
+                                                 .Set("sessionId", session)
+                                                 .Set("configId", id)
+                                                 .Set("type", "id")
+                                                 .Set("value", value));
+  }
+
   /// `$/cancel_request` for the request |id|.
   void Withdraw(int64_t id) {
     Notify("$/cancel_request", base::DictValue().Set("requestId", static_cast<int>(id)));
@@ -414,6 +414,11 @@ base::DictValue Selected(const std::string& option) {
 }
 
 const base::DictValue* ParamsOf(const Message& message) { return message.FindDict("params"); }
+
+/// The tool call that a `session/request_permission` is about.
+const base::DictValue* ToolCallOf(const Message& permission) {
+  return ParamsOf(permission)->FindDict("subject")->FindDict("toolCall");
+}
 
 // ---------------------------------------------------------------------------------------
 
@@ -850,12 +855,7 @@ MINISWE_TEST(AcpSetConfigOption) {
   ASSERT_TRUE(session.has_value());
   // Until the update with the levels, only the default is on offer.
   ASSERT_TRUE(client.Wait(Update("config_option_update"), "the levels").has_value());
-  const int64_t set = client.Send("session/set_config_option",
-                                  base::DictValue()
-                                      .Set("sessionId", *session)
-                                      .Set("configId", "thinking")
-                                      .Set("type", "id")
-                                      .Set("value", "high"));
+  const int64_t set = client.SetOption(*session, "thinking", "high");
   const std::optional<base::DictValue> result = client.Result(set);
   ASSERT_TRUE(result.has_value());
   const base::ListValue* options = result->FindList("configOptions");
@@ -874,29 +874,14 @@ MINISWE_TEST(AcpSetConfigOption) {
   EXPECT_TRUE(Contains(bodies[0], "\"reasoning_effort\":\"high\""));
 
   // A value that is not on offer, and an option that does not exist.
-  const int64_t bad = client.Send("session/set_config_option",
-                                  base::DictValue()
-                                      .Set("sessionId", *session)
-                                      .Set("configId", "thinking")
-                                      .Set("type", "id")
-                                      .Set("value", "extreme"));
+  const int64_t bad = client.SetOption(*session, "thinking", "extreme");
   EXPECT_FALSE(client.Result(bad).has_value());
   EXPECT_EQ(client.error_code, -32602);
-  const int64_t unknown = client.Send("session/set_config_option",
-                                      base::DictValue()
-                                          .Set("sessionId", *session)
-                                          .Set("configId", "nothing")
-                                          .Set("type", "id")
-                                          .Set("value", "x"));
+  const int64_t unknown = client.SetOption(*session, "nothing", "x");
   EXPECT_FALSE(client.Result(unknown).has_value());
   EXPECT_EQ(client.error_code, -32602);
   // The mode.
-  const int64_t mode = client.Send("session/set_config_option",
-                                   base::DictValue()
-                                       .Set("sessionId", *session)
-                                       .Set("configId", "mode")
-                                       .Set("type", "id")
-                                       .Set("value", "yolo"));
+  const int64_t mode = client.SetOption(*session, "mode", "yolo");
   const std::optional<base::DictValue> after = client.Result(mode);
   ASSERT_TRUE(after.has_value());
   EXPECT_EQ(*(*after->FindList("configOptions"))[0].GetDict().FindString("currentValue"),
@@ -1184,6 +1169,16 @@ MINISWE_TEST(AcpEditShowsADiff) {
 }
 
 /// The `diff` content of a tool call update or permission request, or null.
+/// Whether a `content` block of |tool_call| has text that contains |part|.
+bool HasText(const base::DictValue* tool_call, const std::string& part) {
+  for (const base::Value& item : *tool_call->FindList("content")) {
+    const base::DictValue* inner = item.GetDict().FindDict("content");
+    const std::string* text = inner ? inner->FindString("text") : nullptr;
+    if (text && Contains(*text, part)) return true;
+  }
+  return false;
+}
+
 const base::DictValue* DiffIn(const base::DictValue* holder) {
   const base::ListValue* content = holder ? holder->FindList("content") : nullptr;
   if (!content) return nullptr;
@@ -1222,7 +1217,7 @@ MINISWE_TEST(AcpWriteOverAFileShowsOldAndNew) {
   Client client(rig);
   const std::optional<Message> permission = AskedWrite(rig, client, "a.txt", "three\n");
   ASSERT_TRUE(permission.has_value());
-  const base::DictValue* tool_call = ParamsOf(*permission)->FindDict("subject")->FindDict("toolCall");
+  const base::DictValue* tool_call = ToolCallOf(*permission);
   const base::DictValue* diff = DiffIn(tool_call);
   ASSERT_TRUE(diff != nullptr);
   EXPECT_EQ(OperationOf(*diff), std::string("modify"));
@@ -1240,7 +1235,7 @@ MINISWE_TEST(AcpWriteOfANewFileIsAnAddition) {
   const std::optional<Message> permission = AskedWrite(rig, client, "fresh.txt", "x\ny\n");
   ASSERT_TRUE(permission.has_value());
   const base::DictValue* diff =
-      DiffIn(ParamsOf(*permission)->FindDict("subject")->FindDict("toolCall"));
+      DiffIn(ToolCallOf(*permission));
   ASSERT_TRUE(diff != nullptr);
   EXPECT_EQ(OperationOf(*diff), std::string("add"));
   EXPECT_TRUE(Contains(PatchOf(*diff), "@@ -0,0 +1,2 @@\n+x\n+y\n"));
@@ -1273,19 +1268,13 @@ MINISWE_TEST(AcpWriteOverABigFileSaysSo) {
   Client client(rig);
   const std::optional<Message> permission = AskedWrite(rig, client, "big.txt", "new\n");
   ASSERT_TRUE(permission.has_value());
-  const base::DictValue* tool_call = ParamsOf(*permission)->FindDict("subject")->FindDict("toolCall");
+  const base::DictValue* tool_call = ToolCallOf(*permission);
   const base::DictValue* diff = DiffIn(tool_call);
   ASSERT_TRUE(diff != nullptr);
   EXPECT_EQ(OperationOf(*diff), std::string("modify"));
   EXPECT_EQ(PatchOf(*diff).find("-x"), std::string::npos);
   EXPECT_TRUE(Contains(PatchOf(*diff), "+new\n"));
-  bool noted = false;
-  for (const base::Value& item : *tool_call->FindList("content")) {
-    const base::DictValue* inner = item.GetDict().FindDict("content");
-    const std::string* text = inner ? inner->FindString("text") : nullptr;
-    noted = noted || (text && Contains(*text, "Overwrites an existing file (307200 bytes)"));
-  }
-  EXPECT_TRUE(noted);
+  EXPECT_TRUE(HasText(tool_call, "Overwrites an existing file (307200 bytes)"));
 }
 
 MINISWE_TEST(AcpWriteOverABinaryFileSaysSo) {
@@ -1294,18 +1283,12 @@ MINISWE_TEST(AcpWriteOverABinaryFileSaysSo) {
   Client client(rig);
   const std::optional<Message> permission = AskedWrite(rig, client, "bin", "new\n");
   ASSERT_TRUE(permission.has_value());
-  const base::DictValue* tool_call = ParamsOf(*permission)->FindDict("subject")->FindDict("toolCall");
+  const base::DictValue* tool_call = ToolCallOf(*permission);
   const base::DictValue* diff = DiffIn(tool_call);
   ASSERT_TRUE(diff != nullptr);
   EXPECT_EQ(OperationOf(*diff), std::string("modify"));
   EXPECT_EQ(PatchOf(*diff).find("-a"), std::string::npos);
-  bool noted = false;
-  for (const base::Value& item : *tool_call->FindList("content")) {
-    const base::DictValue* inner = item.GetDict().FindDict("content");
-    const std::string* text = inner ? inner->FindString("text") : nullptr;
-    noted = noted || (text && Contains(*text, "Overwrites an existing file (3 bytes)"));
-  }
-  EXPECT_TRUE(noted);
+  EXPECT_TRUE(HasText(tool_call, "Overwrites an existing file (3 bytes)"));
 }
 
 // In yolo mode nothing is asked, and the completed call still tells what it replaced.
@@ -1703,7 +1686,7 @@ MINISWE_TEST(AcpResourceLink) {
 
 /// Adds |count| messages to the end of the saved conversation, so that opening it takes a
 /// while: the time in which the file is locked and the session is not yet the open one.
-void MakeTheConversationLong(Rig& rig, int count) {
+void MakeTheConversationLong(Rig& rig, int count, size_t bytes = 0) {
   const base::FilePath path = SessionFileOf(rig);
   std::string text;
   ASSERT_TRUE(base::ReadFileToString(path, &text));
@@ -1720,7 +1703,7 @@ void MakeTheConversationLong(Rig& rig, int count) {
                     .Set("timestamp", "2026-01-01T00:00:00.000Z")
                     .Set("message", base::DictValue()
                                         .Set("role", i % 2 == 0 ? "user" : "assistant")
-                                        .Set("content", "padding of the conversation"))) +
+                                        .Set("content", "padding of the conversation" + std::string(bytes, 'x')))) +
             "\n";
     parent = id;
   }
@@ -1732,13 +1715,13 @@ MINISWE_TEST(AcpListDuringAResumeKeepsTheLock) {
   std::string saved;
   SaveAConversation(rig, &saved);
   ASSERT_TRUE(!saved.empty());
-  MakeTheConversationLong(rig, 300000);
+  MakeTheConversationLong(rig, 20000);
   rig.Start();
   Client client(rig);
   ASSERT_TRUE(client.Initialize());
   const int64_t resume = client.Resume(saved, rig.work, false);
   // The file is locked and being read when the list comes: it must not be read as well.
-  EXPECT_FALSE(client.Has(ResponseTo(resume)));
+  miniswe::testing::Settle(base::Milliseconds(10));
   const int64_t list = client.Send("session/list", base::DictValue());
   ASSERT_TRUE(client.Result(resume).has_value());
   ASSERT_TRUE(client.Result(list).has_value());

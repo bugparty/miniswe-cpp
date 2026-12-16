@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "base/json/json_writer.h"
+#include "base/values.h"
 #include "tests/integration/mock_server.h"
 #include "tests/loop_util.h"
 
@@ -41,6 +42,18 @@ inline Reply Text(const std::string& text) {
 inline Reply Calls(std::vector<std::pair<std::string, std::string>> calls,
                    const std::string& finish = "tool_calls") {
   return {.calls = std::move(calls), .finish = finish};
+}
+
+/// A call of the `bash` tool: its name and arguments.
+inline std::pair<std::string, std::string> Bash(const std::string& command) {
+  return {"bash", *base::WriteJson(base::DictValue().Set("command", command))};
+}
+
+/// A reply that streams its text and then waits; the test ends it with End().
+inline Reply Hang(const std::string& text) {
+  Reply reply = Text(text);
+  reply.hang = true;
+  return reply;
 }
 
 struct MockModel {
