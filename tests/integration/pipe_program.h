@@ -89,6 +89,10 @@ class PipeProgram {
   }
 
   ~PipeProgram() {
+    // The program is asked to end by the end of its input first: one that is killed does
+    // not run its exit handlers, which write a coverage profile.
+    CloseInput();
+    WaitExit(base::Seconds(5));
     if (!exited_) {
       kill(-pid_, SIGKILL);
       kill(pid_, SIGKILL);
