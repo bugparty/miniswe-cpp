@@ -434,7 +434,7 @@ class PiAcp::View : public pi::SessionView {
   /// that is open with the client is withdrawn.
   void Cancel() {
     ++cancel_epoch_;
-    if (permission_id_) {
+    if (permission_id_.has_value()) {
       acp_->connection_->CancelRequest(*std::exchange(permission_id_, std::nullopt));
     }
     // No call that has not started will: one that waits for the client's answer, or for a
@@ -779,9 +779,25 @@ class PiAcp::View : public pi::SessionView {
   /// ids of the messages; where one is missing the message gets a new one.
   void Replay(const base::ListValue& messages, const std::vector<std::string>& ids) {
     replayed_ = true;
-    const auto id_of = [&](size_t index) {
-      return index < ids.size() && !ids[index].empty() ? ids[index] : NewId();
-    };
+    const std::map<std::string, const base::DictValue*> results = ResultsOf(messages);
+    for (size_t i = 1; i < messages.size(); ++i) {
+      const base::DictValue* message = messages[i].GetIfDict();
+      const std::string* role = message ? message->FindString("role") : nullptr;
+      if (!role) continue;
+      const std::string id = i < ids.size() && !ids[i].empty() ? ids[i] : NewId();
+      const std::string* content = message->FindString("content");
+      if (*role == "user" && content) {
+        SendMessage("user_message", id, *content);
+      } else if (*role == "assistant") {
+        ReplayAssistant(id, *message, results);
+      }
+    }
+    Update(base::DictValue().Set("sessionUpdate", "replay_complete"));
+  }
+
+  /// The tool results in |messages|, by the id of their call.
+  static std::map<std::string, const base::DictValue*> ResultsOf(
+      const base::ListValue& messages) {
     std::map<std::string, const base::DictValue*> results;
     for (size_t i = 1; i < messages.size(); ++i) {
       const base::DictValue* message = messages[i].GetIfDict();
@@ -789,33 +805,30 @@ class PiAcp::View : public pi::SessionView {
       const std::string* call = message ? message->FindString("tool_call_id") : nullptr;
       if (role && *role == "tool" && call) results[*call] = message;
     }
-    for (size_t i = 1; i < messages.size(); ++i) {
-      const base::DictValue* message = messages[i].GetIfDict();
-      const std::string* role = message ? message->FindString("role") : nullptr;
-      if (!role) continue;
-      const std::string* content = message->FindString("content");
-      if (*role == "user") {
-        if (content) SendMessage("user_message", id_of(i), *content);
-      } else if (*role == "assistant") {
-        const std::string id = id_of(i);
-        const std::string* thought = message->FindString("reasoning_content");
-        if (thought && !thought->empty()) SendMessage("agent_thought", id + "-thought", *thought);
-        if (content && !content->empty()) SendMessage("agent_message", id, *content);
-        const base::ListValue* calls = message->FindList("tool_calls");
-        for (size_t k = 0; calls && k < calls->size(); ++k) {
-          const base::DictValue* call = (*calls)[k].GetIfDict();
-          const base::DictValue* function = call ? call->FindDict("function") : nullptr;
-          const std::string* call_id = call ? call->FindString("id") : nullptr;
-          const std::string* name = function ? function->FindString("name") : nullptr;
-          if (!call_id || !name) continue;
-          const std::string* arguments = function->FindString("arguments");
-          ReplayCall(*call_id,
-                     MakeCall(*name, arguments ? *arguments : std::string(), /*with_diff=*/true),
-                     results.contains(*call_id) ? results[*call_id] : nullptr);
-        }
-      }
+    return results;
+  }
+
+  void ReplayAssistant(const std::string& id,
+                       const base::DictValue& message,
+                       const std::map<std::string, const base::DictValue*>& results) {
+    const std::string* thought = message.FindString("reasoning_content");
+    if (thought && !thought->empty()) SendMessage("agent_thought", id + "-thought", *thought);
+    const std::string* content = message.FindString("content");
+    if (content && !content->empty()) SendMessage("agent_message", id, *content);
+    const base::ListValue* calls = message.FindList("tool_calls");
+    if (!calls) return;
+    for (const base::Value& value : *calls) {
+      const base::DictValue* call = value.GetIfDict();
+      const base::DictValue* function = call ? call->FindDict("function") : nullptr;
+      const std::string* call_id = call ? call->FindString("id") : nullptr;
+      const std::string* name = function ? function->FindString("name") : nullptr;
+      if (!call_id || !name) continue;
+      const std::string* arguments = function->FindString("arguments");
+      const auto result = results.find(*call_id);
+      ReplayCall(*call_id,
+                 MakeCall(*name, arguments ? *arguments : std::string(), /*with_diff=*/true),
+                 result != results.end() ? result->second : nullptr);
     }
-    Update(base::DictValue().Set("sessionUpdate", "replay_complete"));
   }
 
   void ReplayCall(const std::string& id, const Call& call, const base::DictValue* result) {

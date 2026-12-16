@@ -2235,6 +2235,7 @@ const char* KindName(WriteTarget::Kind kind) {
     case WriteTarget::Kind::kNew: return "new";
     case WriteTarget::Kind::kText: return "text";
     case WriteTarget::Kind::kOpaque: return "opaque";
+    case WriteTarget::Kind::kDirectory: return "directory";
   }
   return "";
 }

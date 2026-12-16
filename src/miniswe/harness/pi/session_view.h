@@ -109,7 +109,9 @@ class SessionView {
                          const base::ListValue& messages) = 0;
   /// A `write` that is not asked about (yolo mode) is about to run: |target| is what is at
   /// its path now. After OnToolStart() and before OnToolEnd() of the call.
-  virtual void OnWriteTarget(const std::string& id, const WriteTarget& target) {}
+  virtual void OnWriteTarget(const std::string& id, const WriteTarget& target) {
+    // Optional: a view that shows nothing before a write runs ignores it.
+  }
   /// A call needs the user's decision. For the same call this may be called again, after a
   /// kCommand answer. |request| is for reading while this runs; a view that needs it later
   /// copies what it needs.
