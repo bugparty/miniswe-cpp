@@ -229,6 +229,9 @@ class Session {
   void OnReadChecked(ApprovalRequest request,
                      base::OnceCallback<void(Approval)> reply,
                      bool inside);
+  void OnWriteChecked(ApprovalRequest request,
+                      base::OnceCallback<void(Approval)> reply,
+                      WriteTarget target);
   void AskApproval(ApprovalRequest request, base::OnceCallback<void(Approval)> reply);
   void OnApprovalAnswer(ApprovalRequest request,
                         base::OnceCallback<void(Approval)> reply,

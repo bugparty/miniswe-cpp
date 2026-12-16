@@ -84,7 +84,7 @@ After `/resume` and `/thinking` the menu goes on with the conversations or level
 
 ## Approval
 
-In confirm mode (the default) `bash`, `edit`, `write`, and `read` outside the working directory wait for you: Enter runs the call, any text rejects it and is sent to the model as its result. `/y` stops asking, `/c` asks again. End of input never approves. `--yolo` runs everything unasked. **This is not a sandbox**; the working-directory rule for `read` is a courtesy.
+In confirm mode (the default) `bash`, `edit`, `write`, and `read` outside the working directory wait for you: Enter runs the call, any text rejects it and is sent to the model as its result. `/y` stops asking, `/c` asks again. End of input never approves. `--yolo` runs everything unasked. For a `write` the preview says `new file`, or `overwrites an existing file (N lines)` (without the count if the file is binary, unreadable or over 256 KiB), before the new text. **This is not a sandbox**; the working-directory rule for `read` is a courtesy.
 
 The box becomes the question only when it is empty and no key was pressed for 0.7 s, so that an Enter meant for a message does not approve a command. Until then, what you type is a message. If there is text in the box, send or clear it, or press Tab to put it aside; it returns after the answer. Enter approves only with nothing typed. Esc stops the run without running the call.
 
@@ -164,13 +164,13 @@ Model, limits and `--yolo` come from the command line and the environment. The c
 | `delivery` | unstable RFD #1261, may change. Top-level parameter of a prompt sent while the agent works: `steer` is delivered after the running tools, `queue` (or none) when the agent would stop. The response comes when the agent takes the message. `$/cancel_request` withdraws it (`-32800`) |
 | `session/cancel`, `session/close` | stop the run; queued prompts get `-32800`, an open permission request is cancelled; after close the id gives `-32002`, and closing an id that is not open is answered with `{}` |
 | `session/list`, `session/resume` | the saved conversations, newest first (50): of the `cwd` if there is one, of every directory if it is omitted or null; resume by exact id and in the same `cwd`, with a replay of the history if `replayFrom` is `start` |
-| approval | `session/request_permission` with `allow_once`, `allow_always` and `reject_once`; `allow_always` switches to yolo. The `edit` and `write` calls carry a diff |
+| approval | `session/request_permission` with `allow_once`, `allow_always` and `reject_once`; `allow_always` switches to yolo. The `edit` and `write` calls carry a diff; for a `write` the file is read first (off the event loop, at most 256 KiB): `add` for a new file, `modify` with the old lines as `-` for a text file, and for one that is too big, unreadable or binary `modify` with the new text only and a text note "Overwrites an existing file (N bytes)" |
 | config options | `mode` (`confirm`, `yolo`) and `thinking` (the levels of `/thinking`), set with `session/set_config_option` |
 | state | `running`, `requires_action`, `idle` with `end_turn`, `cancelled`, `max_turn_requests` (a step, cost or time limit ends the turn, not the session) or `error` |
 
 Also sent: reply and thinking chunks, tool call updates, `usage_update`, `compaction_update`, notices.
 
-**Not supported:** ACP v1, MCP servers, images and other non-text prompt content, `auth/*`, elicitation, `session/fork`, `session/delete`, `session/set_title`, `tool_call/cancel`, remote transports, the `mini` harness, `/new` and `/resume` as prompt text. The hunks of a diff have placeholder line numbers and `write` always says `modify`. The trajectory file (`--output`) is shared by all sessions of the process. Decisions: [ADR 0007](adr/0007-acp-v2-and-the-session-view.md).
+**Not supported:** ACP v1, MCP servers, images and other non-text prompt content, `auth/*`, elicitation, `session/fork`, `session/delete`, `session/set_title`, `tool_call/cancel`, remote transports, the `mini` harness, `/new` and `/resume` as prompt text. The hunks of a diff have placeholder line numbers, and a `write` over a text file shows all old lines as removed, not a line diff. The trajectory file (`--output`) is shared by all sessions of the process. Decisions: [ADR 0007](adr/0007-acp-v2-and-the-session-view.md).
 
 ## Using it from C++
 

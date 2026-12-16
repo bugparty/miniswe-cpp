@@ -3,6 +3,7 @@
 
 #include "miniswe/harness/pi/text_view.h"
 
+#include <algorithm>
 #include <utility>
 #include <vector>
 
@@ -206,6 +207,31 @@ void TextView::OnResumed(const std::string& session_id,
   Print(text);
 }
 
+namespace {
+
+/// The line that tells whether a `write` creates its file or replaces one; empty if that was
+/// not looked at.
+std::string WriteNote(const WriteTarget& target) {
+  switch (target.kind) {
+    case WriteTarget::Kind::kUnknown:
+      return "";
+    case WriteTarget::Kind::kNew:
+      return "new file\n";
+    case WriteTarget::Kind::kText: {
+      // The lines the file has: the last one counts even without its line end.
+      int64_t lines = std::count(target.old_text.begin(), target.old_text.end(), '\n');
+      if (!target.old_text.empty() && target.old_text.back() != '\n') ++lines;
+      return "overwrites an existing file (" + base::NumberToString(lines) +
+             (lines == 1 ? " line)\n" : " lines)\n");
+    }
+    case WriteTarget::Kind::kOpaque:
+      return "overwrites an existing file\n";
+  }
+  return "";
+}
+
+}  // namespace
+
 void TextView::ShowPreview(const ApprovalRequest& request) {
   const std::string* path = request.arguments.FindString("path");
   if (request.outside_cwd) {
@@ -232,7 +258,7 @@ void TextView::ShowPreview(const ApprovalRequest& request) {
   } else if (const std::string* content = request.arguments.FindString("content");
              content && request.tool_name == "write") {
     EndLine();
-    Print(Marked(*content, "+ "));
+    Print(WriteNote(request.target) + Marked(*content, "+ "));
   }
 }
 

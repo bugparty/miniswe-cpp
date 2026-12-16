@@ -8,6 +8,7 @@
 #ifndef MINISWE_HARNESS_PI_SESSION_VIEW_H_
 #define MINISWE_HARNESS_PI_SESSION_VIEW_H_
 
+#include <cstdint>
 #include <optional>
 #include <string>
 
@@ -17,12 +18,29 @@
 
 namespace miniswe::pi {
 
+/// The largest file whose old text a view is given for a `write` over it.
+inline constexpr int64_t kMaxOverwriteBytes = 256 * 1024;
+
+/// What a `write` call finds at its path, read before the call is approved.
+struct WriteTarget {
+  enum class Kind {
+    kUnknown,  ///< not looked at: the call is not a write, or has no usable path
+    kNew,      ///< nothing is there: the call creates the file
+    kText,     ///< a text file of at most kMaxOverwriteBytes: |old_text| is its content
+    kOpaque,   ///< something is there that is too big, unreadable or binary
+  };
+  Kind kind = Kind::kUnknown;
+  std::string old_text;  ///< kText
+  int64_t size = -1;     ///< in bytes, if known; kText and kOpaque
+};
+
 /// A tool call that waits for the user's decision.
 struct ApprovalRequest {
   std::string tool_call_id;
   std::string tool_name;
   base::DictValue arguments;  ///< a copy; checked by CheckArguments()
   bool outside_cwd = false;   ///< a read outside the working directory
+  WriteTarget target;         ///< a `write`: what is at its path now
 };
 
 struct ApprovalAnswer {
@@ -79,6 +97,9 @@ class SessionView {
   virtual void OnResumed(const std::string& session_id,
                          const base::FilePath& cwd,
                          const base::ListValue& messages) = 0;
+  /// A `write` that is not asked about (yolo mode) is about to run: |target| is what is at
+  /// its path now. After OnToolStart() and before OnToolEnd() of the call.
+  virtual void OnWriteTarget(const std::string& id, const WriteTarget& target) {}
   /// A call needs the user's decision. For the same call this may be called again, after a
   /// kCommand answer.
   virtual void RequestApproval(ApprovalRequest request,

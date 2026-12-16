@@ -113,18 +113,22 @@ std::string Hunk(const std::string& old_text, const std::string& new_text) {
 }
 
 /// The `diff` content of an `edit` or `write` call, or nullopt for other calls and
-/// arguments that are not usable. The file is not read, so the line numbers of the hunks
-/// stand for the position in the text shown, not in the file.
+/// arguments that are not usable. The file is not read here, so the line numbers of the
+/// hunks stand for the position in the text shown, not in the file. For a `write`, |target|
+/// says what the file holds: text that it replaces, or something that is not shown (see
+/// OverwriteNote()); null or unknown is shown as a modification, as the history of a session gives no file.
 std::optional<base::DictValue> DiffOf(const std::string& tool,
                                       const base::DictValue& arguments,
                                       const base::FilePath& cwd,
-                                      const std::string& home) {
+                                      const std::string& home,
+                                      const pi::WriteTarget* target = nullptr) {
   if (tool != "edit" && tool != "write") return std::nullopt;
   const std::string* path = arguments.FindString("path");
   if (!path) return std::nullopt;
   const base::FilePath absolute = pi::ResolveToCwd(*path, cwd, home);
   if (!absolute.IsAbsolute()) return std::nullopt;
   const std::string name = absolute.value();
+  const bool creates = tool == "write" && target && target->kind == pi::WriteTarget::Kind::kNew;
   std::string patch = "diff --git " + name + " " + name + "\n--- " + name + "\n+++ " + name + "\n";
   if (tool == "edit") {
     const base::ListValue* edits = arguments.FindList("edits");
@@ -139,13 +143,24 @@ std::optional<base::DictValue> DiffOf(const std::string& tool,
   } else {
     const std::string* content = arguments.FindString("content");
     if (!content) return std::nullopt;
-    patch += Hunk("", *content);
+    patch += Hunk(target && target->kind == pi::WriteTarget::Kind::kText ? target->old_text : "",
+                  *content);
   }
   return base::DictValue()
       .Set("type", "diff")
       .Set("changes", base::ListValue().Append(
-                          base::DictValue().Set("operation", "modify").Set("path", ToValidUtf8(name))))
+                          base::DictValue().Set("operation", creates ? "add" : "modify")
+                              .Set("path", ToValidUtf8(name))))
       .Set("patch", base::DictValue().Set("format", "git_patch").Set("text", ToValidUtf8(patch)));
+}
+
+/// For a `write` over a file whose old text the diff does not show: a line that says so, so
+/// that the client does not take the call for a new file. Empty otherwise.
+std::string OverwriteNote(const pi::WriteTarget& target) {
+  if (target.kind != pi::WriteTarget::Kind::kOpaque) return "";
+  return target.size >= 0
+             ? "Overwrites an existing file (" + std::to_string(target.size) + " bytes)"
+             : "Overwrites an existing file";
 }
 
 /// What a level of `thinking` does, for the client's menu.
@@ -529,6 +544,9 @@ class PiAcp::View : public pi::SessionView {
                    const std::string& name,
                    const std::string& arguments) override {
     Call& stored = calls_[id] = MakeCall(name, arguments);
+    // A write is shown as an addition or a replacement once the file was looked at, which the
+    // session does before it asks or runs the call.
+    if (name == "write") stored.diff.reset();
     Update(CallUpdate(id, stored, "pending", /*with_input=*/true));
     // Nothing is asked in yolo mode.
     if (session_->yolo()) SendInProgress(id, stored);
@@ -547,6 +565,9 @@ class PiAcp::View : public pi::SessionView {
     if (!call.in_progress && !call.rejected) SendInProgress(id, call);
     base::ListValue content;
     content.Append(base::DictValue().Set("type", "content").Set("content", TextBlock(output)));
+    if (!call.note.empty() && !is_error) {
+      content.Append(base::DictValue().Set("type", "content").Set("content", TextBlock(call.note)));
+    }
     if (call.diff && !is_error) content.Append(call.diff->Clone());
     Update(base::DictValue()
                .Set("sessionUpdate", "tool_call_update")
@@ -619,6 +640,13 @@ class PiAcp::View : public pi::SessionView {
     if (replay_) Replay(messages, entry_ids_);
   }
 
+  void OnWriteTarget(const std::string& id, const pi::WriteTarget& target) override {
+    const auto found = calls_.find(id);
+    if (found == calls_.end() || !found->second.raw_input.is_dict()) return;
+    ApplyTarget(found->second, found->second.raw_input.GetDict(), target);
+    Update(CallUpdate(id, found->second, "pending", /*with_input=*/false));
+  }
+
   void RequestApproval(pi::ApprovalRequest request,
                        base::OnceCallback<void(pi::ApprovalAnswer)> answer) override {
     if (detached_) return;
@@ -627,6 +655,11 @@ class PiAcp::View : public pi::SessionView {
       call.name = request.tool_name;
       call.title = ToValidUtf8(request.tool_name);
       call.kind = KindOf(request.tool_name);
+    }
+    if (request.tool_name == "write") {
+      // The client has the call without a diff so far.
+      ApplyTarget(call, request.arguments, request.target);
+      Update(CallUpdate(request.tool_call_id, call, "pending", /*with_input=*/false));
     }
     base::DictValue tool_call = CallUpdate(request.tool_call_id, call, "pending", /*with_input=*/true);
     tool_call.Remove("sessionUpdate");
@@ -694,6 +727,7 @@ class PiAcp::View : public pi::SessionView {
     base::Value raw_input;
     std::string location;  ///< absolute path of the file, if the call names one
     std::optional<base::DictValue> diff;
+    std::string note;  ///< shown with |diff|, if not empty
     bool in_progress = false;
     bool rejected = false;
   };
@@ -717,6 +751,12 @@ class PiAcp::View : public pi::SessionView {
       std::move(entry.reply).Run(Fail(kRequestCancelled, "Request cancelled"));
     }
     return queued;
+  }
+
+  /// Gives a `write` its diff, for what the file holds now.
+  void ApplyTarget(Call& call, const base::DictValue& arguments, const pi::WriteTarget& target) {
+    call.diff = DiffOf("write", arguments, cwd_, home_, &target);
+    call.note = OverwriteNote(target);
   }
 
   /// The call that a tool call of the model starts, as far as the arguments tell.
@@ -834,7 +874,14 @@ class PiAcp::View : public pi::SessionView {
       update.Set("locations",
                  base::ListValue().Append(base::DictValue().Set("path", call.location)));
     }
-    if (call.diff) update.Set("content", base::ListValue().Append(call.diff->Clone()));
+    if (call.diff) {
+      base::ListValue content;
+      if (!call.note.empty()) {
+        content.Append(base::DictValue().Set("type", "content").Set("content", TextBlock(call.note)));
+      }
+      content.Append(call.diff->Clone());
+      update.Set("content", std::move(content));
+    }
     return update;
   }
 

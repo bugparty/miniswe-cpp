@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "base/auto_reset.h"
+#include "base/files/file.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/strings/string_number_conversions.h"
@@ -34,6 +35,29 @@ bool IsReadInside(base::FilePath path, base::FilePath cwd) {
   // A missing file cannot be resolved; reading it only reports that it is missing.
   if (real.empty()) return !base::IsLink(path) && IsWithin(path, cwd);
   return !real_cwd.empty() && IsWithin(real, real_cwd);
+}
+
+/// What |path| holds, for the approval of a `write` over it. Blocks.
+WriteTarget ReadWriteTarget(base::FilePath path) {
+  WriteTarget target;
+  base::File::Info info;
+  if (!base::GetFileInfo(path, &info)) {
+    // Nothing is there, as far as can be told; a path that cannot be looked at is left to
+    // the tool, which reports it.
+    target.kind = base::PathExists(path) || base::IsLink(path) ? WriteTarget::Kind::kOpaque
+                                                               : WriteTarget::Kind::kNew;
+    return target;
+  }
+  target.kind = WriteTarget::Kind::kOpaque;
+  if (info.is_directory) return target;
+  target.size = info.size;
+  if (info.size > kMaxOverwriteBytes) return target;
+  std::string text;
+  if (!base::ReadFileToStringWithMaxSize(path, &text, kMaxOverwriteBytes)) return target;
+  if (text.find('\0') != std::string::npos) return target;
+  target.kind = WriteTarget::Kind::kText;
+  target.old_text = std::move(text);
+  return target;
 }
 
 /// Longest title of a conversation in the list, in bytes.
@@ -490,7 +514,10 @@ void Session::OnEfforts(std::optional<openai::ReasoningEfforts> efforts) {
 void Session::Approve(const Tool& tool, const base::DictValue& arguments,
                       base::OnceCallback<void(Approval)> reply) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (options_.yolo) {
+  // A write is looked at first, in yolo mode too: the view tells what it overwrites.
+  const std::string* write_path =
+      tool.name() == "write" ? arguments.FindString("path") : nullptr;
+  if (options_.yolo && !write_path) {
     std::move(reply).Run({true, ""});
     return;
   }
@@ -509,6 +536,28 @@ void Session::Approve(const Tool& tool, const base::DictValue& arguments,
                        std::move(reply)));
     return;
   }
+  if (write_path) {
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
+        base::BindOnce(&ReadWriteTarget, ResolveToCwd(*write_path, cwd_, home_)),
+        base::BindOnce(&Session::OnWriteChecked, weak_factory_.GetWeakPtr(), std::move(request),
+                       std::move(reply)));
+    return;
+  }
+  AskApproval(std::move(request), std::move(reply));
+}
+
+void Session::OnWriteChecked(ApprovalRequest request,
+                             base::OnceCallback<void(Approval)> reply,
+                             WriteTarget target) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (reply.IsCancelled()) return;  // the run was interrupted meanwhile: nothing is asked
+  if (options_.yolo) {
+    view_->OnWriteTarget(request.tool_call_id, target);
+    std::move(reply).Run({true, ""});
+    return;
+  }
+  request.target = std::move(target);
   AskApproval(std::move(request), std::move(reply));
 }
 
@@ -532,6 +581,7 @@ void Session::AskApproval(ApprovalRequest request, base::OnceCallback<void(Appro
   again.tool_name = request.tool_name;
   again.arguments = request.arguments.Clone();
   again.outside_cwd = request.outside_cwd;
+  again.target = request.target;
   view_->RequestApproval(std::move(request),
                          base::BindOnce(&Session::OnApprovalAnswer, ask_factory_.GetWeakPtr(),
                                         std::move(again), std::move(reply)));

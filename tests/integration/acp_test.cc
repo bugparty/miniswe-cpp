@@ -1183,6 +1183,129 @@ MINISWE_TEST(AcpEditShowsADiff) {
   EXPECT_EQ(written, std::string("one\n2\n"));
 }
 
+/// The `diff` content of a tool call update or permission request, or null.
+const base::DictValue* DiffIn(const base::DictValue* holder) {
+  const base::ListValue* content = holder ? holder->FindList("content") : nullptr;
+  if (!content) return nullptr;
+  for (const base::Value& item : *content) {
+    const std::string* type = item.GetDict().FindString("type");
+    if (type && *type == "diff") return &item.GetDict();
+  }
+  return nullptr;
+}
+
+std::string OperationOf(const base::DictValue& diff) {
+  return *(*diff.FindList("changes"))[0].GetDict().FindString("operation");
+}
+
+std::string PatchOf(const base::DictValue& diff) {
+  return *diff.FindDict("patch")->FindString("text");
+}
+
+/// A write that is asked about: the permission request that it gets.
+std::optional<Message> AskedWrite(Rig& rig, Client& client, const std::string& path,
+                                  const std::string& content) {
+  rig.model.script = {Calls({{"write", *base::WriteJson(base::DictValue()
+                                                             .Set("path", path)
+                                                             .Set("content", content))}}),
+                      Text("done")};
+  rig.Start();
+  const std::optional<std::string> session = client.Open(rig.work);
+  if (!session) return std::nullopt;
+  if (!client.Result(client.Prompt(*session, "go"))) return std::nullopt;
+  return client.Wait(Request("session/request_permission"), "the permission request");
+}
+
+MINISWE_TEST(AcpWriteOverAFileShowsOldAndNew) {
+  Rig rig;
+  CHECK(base::WriteFile(rig.work.Append("a.txt"), "one\ntwo\n"));
+  Client client(rig);
+  const std::optional<Message> permission = AskedWrite(rig, client, "a.txt", "three\n");
+  ASSERT_TRUE(permission.has_value());
+  const base::DictValue* tool_call = ParamsOf(*permission)->FindDict("subject")->FindDict("toolCall");
+  const base::DictValue* diff = DiffIn(tool_call);
+  ASSERT_TRUE(diff != nullptr);
+  EXPECT_EQ(OperationOf(*diff), std::string("modify"));
+  EXPECT_TRUE(Contains(PatchOf(*diff), "@@ -1,2 +1,1 @@\n-one\n-two\n+three\n"));
+  // No update before the question shows the call as an addition of lines only.
+  EXPECT_FALSE(client.Has([](const Message& message) {
+    const base::DictValue* shown = DiffIn(UpdateOf(message));
+    return shown && !Contains(PatchOf(*shown), "-one\n");
+  }));
+}
+
+MINISWE_TEST(AcpWriteOfANewFileIsAnAddition) {
+  Rig rig;
+  Client client(rig);
+  const std::optional<Message> permission = AskedWrite(rig, client, "fresh.txt", "x\ny\n");
+  ASSERT_TRUE(permission.has_value());
+  const base::DictValue* diff =
+      DiffIn(ParamsOf(*permission)->FindDict("subject")->FindDict("toolCall"));
+  ASSERT_TRUE(diff != nullptr);
+  EXPECT_EQ(OperationOf(*diff), std::string("add"));
+  EXPECT_TRUE(Contains(PatchOf(*diff), "@@ -0,0 +1,2 @@\n+x\n+y\n"));
+}
+
+MINISWE_TEST(AcpWriteOverABigFileSaysSo) {
+  Rig rig;
+  CHECK(base::WriteFile(rig.work.Append("big.txt"), std::string(300 * 1024, 'x')));
+  Client client(rig);
+  const std::optional<Message> permission = AskedWrite(rig, client, "big.txt", "new\n");
+  ASSERT_TRUE(permission.has_value());
+  const base::DictValue* tool_call = ParamsOf(*permission)->FindDict("subject")->FindDict("toolCall");
+  const base::DictValue* diff = DiffIn(tool_call);
+  ASSERT_TRUE(diff != nullptr);
+  EXPECT_EQ(OperationOf(*diff), std::string("modify"));
+  EXPECT_EQ(PatchOf(*diff).find("-x"), std::string::npos);
+  EXPECT_TRUE(Contains(PatchOf(*diff), "+new\n"));
+  bool noted = false;
+  for (const base::Value& item : *tool_call->FindList("content")) {
+    const base::DictValue* inner = item.GetDict().FindDict("content");
+    const std::string* text = inner ? inner->FindString("text") : nullptr;
+    noted = noted || (text && Contains(*text, "Overwrites an existing file (307200 bytes)"));
+  }
+  EXPECT_TRUE(noted);
+}
+
+MINISWE_TEST(AcpWriteOverABinaryFileSaysSo) {
+  Rig rig;
+  CHECK(base::WriteFile(rig.work.Append("bin"), std::string("a\0b", 3)));
+  Client client(rig);
+  const std::optional<Message> permission = AskedWrite(rig, client, "bin", "new\n");
+  ASSERT_TRUE(permission.has_value());
+  const base::DictValue* tool_call = ParamsOf(*permission)->FindDict("subject")->FindDict("toolCall");
+  const base::DictValue* diff = DiffIn(tool_call);
+  ASSERT_TRUE(diff != nullptr);
+  EXPECT_EQ(OperationOf(*diff), std::string("modify"));
+  EXPECT_EQ(PatchOf(*diff).find("-a"), std::string::npos);
+  bool noted = false;
+  for (const base::Value& item : *tool_call->FindList("content")) {
+    const base::DictValue* inner = item.GetDict().FindDict("content");
+    const std::string* text = inner ? inner->FindString("text") : nullptr;
+    noted = noted || (text && Contains(*text, "Overwrites an existing file (3 bytes)"));
+  }
+  EXPECT_TRUE(noted);
+}
+
+// In yolo mode nothing is asked, and the completed call still tells what it replaced.
+MINISWE_TEST(AcpYoloWriteOverAFileShowsOldAndNew) {
+  Rig rig;
+  CHECK(base::WriteFile(rig.work.Append("a.txt"), "one\n"));
+  rig.model.script = {Calls({{"write", R"({"path":"a.txt","content":"two\n"})"}}), Text("done")};
+  rig.Start({"--yolo"});
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  ASSERT_TRUE(session.has_value());
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "go")).has_value());
+  const std::optional<Message> done =
+      client.Wait(Update("tool_call_update", "status", "completed"), "the completed write");
+  ASSERT_TRUE(done.has_value());
+  const base::DictValue* diff = DiffIn(UpdateOf(*done));
+  ASSERT_TRUE(diff != nullptr);
+  EXPECT_EQ(OperationOf(*diff), std::string("modify"));
+  EXPECT_TRUE(Contains(PatchOf(*diff), "-one\n+two\n"));
+}
+
 /// The file of the (only) saved session below HOME.
 base::FilePath SessionFileOf(Rig& rig) {
   // No pattern: it would also be applied to the directories, which are then not entered.

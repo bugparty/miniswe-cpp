@@ -378,8 +378,51 @@ MINISWE_TEST(Session_AnExtraCommandArgumentCannotHideTheFile) {
   f.answers = {"no"};
   ASSERT_TRUE(f.Run());
   EXPECT_TRUE(Has(f.screen, "[write]real.txt"));
-  EXPECT_TRUE(Has(f.screen, "path: real.txt\n+ data\n"));
+  EXPECT_TRUE(Has(f.screen, "path: real.txt\nnew file\n+ data\n"));
   EXPECT_FALSE(f.Exists("real.txt"));
+}
+
+MINISWE_TEST(Session_AWriteOverAFileSaysSoBeforeTheQuestion) {
+  Fixture f;
+  ASSERT_TRUE(base::WriteFile(f.cwd.Append("old.txt"), "one\ntwo\n"));
+  f.model.script = {Calls({{"write", R"({"path":"old.txt","content":"new"})"}}), Text("done")};
+  f.answers = {"no"};
+  ASSERT_TRUE(f.Run());
+  EXPECT_TRUE(Has(f.screen, "path: old.txt\noverwrites an existing file (2 lines)\n+ new\n"));
+  EXPECT_FALSE(Has(f.screen, "new file"));
+  std::string content;
+  ASSERT_TRUE(base::ReadFileToString(f.cwd.Append("old.txt"), &content));
+  EXPECT_EQ(content, std::string("one\ntwo\n"));  // it was rejected
+}
+
+MINISWE_TEST(Session_AWriteOverABigFileSaysSoWithoutCountingLines) {
+  Fixture f;
+  ASSERT_TRUE(base::WriteFile(f.cwd.Append("big.txt"), std::string(kMaxOverwriteBytes + 1, 'x')));
+  f.model.script = {Calls({{"write", R"({"path":"big.txt","content":"new"})"}}), Text("done")};
+  f.answers = {"no"};
+  ASSERT_TRUE(f.Run());
+  EXPECT_TRUE(Has(f.screen, "overwrites an existing file\n"));
+  EXPECT_FALSE(Has(f.screen, "lines)"));
+}
+
+MINISWE_TEST(Session_AWriteOverABinaryFileSaysSo) {
+  Fixture f;
+  ASSERT_TRUE(base::WriteFile(f.cwd.Append("bin"), std::string("a\0b", 3)));
+  f.model.script = {Calls({{"write", R"({"path":"bin","content":"new"})"}}), Text("done")};
+  f.answers = {"no"};
+  ASSERT_TRUE(f.Run());
+  EXPECT_TRUE(Has(f.screen, "overwrites an existing file\n"));
+}
+
+MINISWE_TEST(Session_AnEditHasNoNoteAboutTheFile) {
+  Fixture f;
+  ASSERT_TRUE(base::WriteFile(f.cwd.Append("a.txt"), "old\n"));
+  f.model.script = {Calls({{"edit", R"({"path":"a.txt","oldText":"old","newText":"new"})"}}),
+                    Text("done")};
+  f.answers = {"no"};
+  ASSERT_TRUE(f.Run());
+  EXPECT_FALSE(Has(f.screen, "overwrites"));
+  EXPECT_FALSE(Has(f.screen, "new file"));
 }
 
 MINISWE_TEST(Session_NextMessageContinuesTheConversation) {
@@ -2160,7 +2203,18 @@ struct ViewLog {
   std::deque<ApprovalAnswer> approvals;  ///< the answers; kCancel when exhausted
   std::deque<std::optional<std::string>> messages;  ///< nullopt when exhausted
   std::vector<Notice> notices;
+  base::RepeatingClosure on_tool_start;  ///< runs in OnToolStart(), if set
 };
+
+const char* KindName(WriteTarget::Kind kind) {
+  switch (kind) {
+    case WriteTarget::Kind::kUnknown: return "unknown";
+    case WriteTarget::Kind::kNew: return "new";
+    case WriteTarget::Kind::kText: return "text";
+    case WriteTarget::Kind::kOpaque: return "opaque";
+  }
+  return "";
+}
 
 class RecordingView : public SessionView {
  public:
@@ -2174,6 +2228,10 @@ class RecordingView : public SessionView {
   void OnToolStart(const std::string& id, const std::string& name,
                    const std::string& arguments) override {
     Log("tool_start " + name);
+    if (log_->on_tool_start) log_->on_tool_start.Run();
+  }
+  void OnWriteTarget(const std::string& id, const WriteTarget& target) override {
+    Log(std::string("write_target ") + KindName(target.kind));
   }
   void OnToolEnd(const std::string& id, bool is_error, const std::string& output) override {
     Log(std::string("tool_end ") + (is_error ? "1" : "0"));
@@ -2188,7 +2246,11 @@ class RecordingView : public SessionView {
   }
   void RequestApproval(ApprovalRequest request,
                        base::OnceCallback<void(ApprovalAnswer)> answer) override {
-    Log("approval " + request.tool_name);
+    Log("approval " + request.tool_name +
+        (request.target.kind == WriteTarget::Kind::kUnknown
+             ? std::string()
+             : std::string(" ") + KindName(request.target.kind) + " " +
+                   request.target.old_text));
     ApprovalAnswer given;
     if (!log_->approvals.empty()) {
       given = log_->approvals.front();
@@ -2259,6 +2321,50 @@ MINISWE_TEST(PiSessionViewReportsATurn) {
                              "delta done", "reply_end", "ask_message"});
   if (!in_order) std::fprintf(stderr, "the view was told:\n%s", Join(log.lines).c_str());
   EXPECT_TRUE(in_order);
+}
+
+MINISWE_TEST(PiSessionViewGetsWhatAWriteOverwrites) {
+  {
+    Fixture f;
+    ASSERT_TRUE(base::WriteFile(f.cwd.Append("old.txt"), "one\n"));
+    ViewLog log;
+    log.approvals = {{ApprovalAnswer::Kind::kReject, ""}, {ApprovalAnswer::Kind::kReject, ""}};
+    UseView(f, &log);
+    f.model.script = {Calls({{"write", R"({"path":"old.txt","content":"x"})"},
+                             {"write", R"({"path":"new.txt","content":"x"})"}}),
+                      Text("done")};
+    ASSERT_TRUE(f.Run());
+    EXPECT_TRUE(HasInOrder(log.lines, {"approval write text one\n", "approval write new "}));
+  }
+  {
+    // In yolo mode nobody is asked, and the view is told before the file is written.
+    Fixture f;
+    f.options.yolo = true;
+    ASSERT_TRUE(base::WriteFile(f.cwd.Append("old.txt"), "one\n"));
+    ViewLog log;
+    UseView(f, &log);
+    f.model.script = {Calls({{"write", R"({"path":"old.txt","content":"x"})"}}), Text("done")};
+    ASSERT_TRUE(f.Run());
+    EXPECT_TRUE(HasInOrder(log.lines, {"tool_start write", "write_target text", "tool_end 0"}));
+    EXPECT_EQ(CountOf(Join(log.lines), "approval"), size_t{0});
+  }
+}
+
+MINISWE_TEST(PiSessionViewACancelWhileAWriteIsLookedAtAsksNothing) {
+  Fixture f;
+  f.options.follow_up = true;
+  ASSERT_TRUE(base::WriteFile(f.cwd.Append("old.txt"), "one\n"));
+  ViewLog log;
+  log.messages = {"go", std::nullopt};
+  Fixture* fixture = &f;
+  log.on_tool_start = base::BindRepeating([](Fixture* f) { f->Get().Cancel(); }, fixture);
+  UseView(f, &log);
+  f.model.script = {Calls({{"write", R"({"path":"old.txt","content":"x"})"}}), Text("done")};
+  f.Run("");
+  EXPECT_EQ(CountOf(Join(log.lines), "approval"), size_t{0});
+  std::string content;
+  ASSERT_TRUE(base::ReadFileToString(f.cwd.Append("old.txt"), &content));
+  EXPECT_EQ(content, std::string("one\n"));
 }
 
 MINISWE_TEST(PiSessionViewRejectAndCommand) {
