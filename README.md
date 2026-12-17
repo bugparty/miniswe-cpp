@@ -79,7 +79,7 @@ ctest --test-dir build --output-on-failure
 build/miniswe --help
 ```
 
-Networking, JSON and the event loop come from [Chromium Foundation](https://github.com/bugparty/chromium-foundation). The first configure downloads its prebuilt package (v0.2.0, Linux x86-64 only). This repository holds only the agent, plus the chat client and Bash environment it needs; the Foundation is not kept here.
+Networking, JSON and the event loop come from [Chromium Foundation](https://github.com/bugparty/chromium-foundation). The first configure downloads its prebuilt package (v0.2.1, Linux x86-64 only). This repository holds only the agent, plus the chat client and Bash environment it needs; the Foundation is not kept here.
 
 Occasionally useful at configure time: `-DFOUNDATION_VERSION=...`, `-DFOUNDATION_PACKAGE_DIR=<already unpacked package>`, `-DMINISWE_INTEGRATION_TESTS=OFF` (the mock-server tests pull Chromium's `net/server` out of the source snapshot shipped with the release package).
 

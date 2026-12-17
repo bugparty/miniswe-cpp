@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      FOUNDATION_PACKAGE_SHA256: dd2b1c3498875ab2f630fc1548be3f9d2a51b216ba1a95d82298105c4079278e
-      MINISWE_SNAPSHOT_SHA256: a6a88109cd617f4848c6e7d05c546098298cdd5f376ba7e6fa6bf9d1a1bae95f
+      FOUNDATION_PACKAGE_SHA256: af8b2f19c7bcb917572566e0826719b2bf8f488b561636222766f9f5d4bb832b
+      MINISWE_SNAPSHOT_SHA256: 013185e203ee86d139e4e09365a54cbeb0a97da676e9c922cf7b3637395a3f35
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -23,8 +23,8 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/foundation-toolchain
-          key: foundation-toolchain-v0.2.0-coverage
-          restore-keys: foundation-toolchain-v0.2.0
+          key: foundation-toolchain-v0.2.1-coverage
+          restore-keys: foundation-toolchain-v0.2.1
       - name: Test with coverage
         # Built outside the checkout, so that the scan sees only the repository.
         run: |
