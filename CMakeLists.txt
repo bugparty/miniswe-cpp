@@ -7,7 +7,7 @@ cmake_minimum_required(VERSION 3.20)
 #   ctest --test-dir build --output-on-failure
 #
 # Options (all cache variables):
-#   FOUNDATION_VERSION          release tag to download            (default v0.2.0)
+#   FOUNDATION_VERSION          release tag to download            (default v0.2.1)
 #   FOUNDATION_PACKAGE_DIR      an already unpacked package (skips the download)
 #   FOUNDATION_PACKAGE_SHA256   optional SHA-256 of the package archive
 #   MINISWE_INTEGRATION_TESTS   build the mock-server integration tests (default ON). They
@@ -18,7 +18,7 @@ cmake_minimum_required(VERSION 3.20)
 #
 # CMAKE_BUILD_TYPE=Debug selects the package's Debug libraries (DCHECKs enabled); anything
 # else selects Release. Only single-configuration generators are supported.
-set(FOUNDATION_VERSION "v0.2.0" CACHE STRING "Foundation release tag")
+set(FOUNDATION_VERSION "v0.2.1" CACHE STRING "Foundation release tag")
 set(FOUNDATION_PACKAGE_DIR "" CACHE PATH "Unpacked Foundation package; empty downloads one")
 set(FOUNDATION_PACKAGE_SHA256 "" CACHE STRING "Optional SHA-256 of the package archive")
 option(MINISWE_INTEGRATION_TESTS "Build the mock-server integration tests" ON)
@@ -165,9 +165,6 @@ add_library(pi STATIC
   src/miniswe/harness/pi/tools/path_utils.cc
   src/miniswe/harness/pi/tools/truncate.cc)
 target_link_libraries(pi PUBLIC harness_common)
-# The package's ICU. Its headers include "unicode/...", which without this finds the older
-# ICU of the sysroot: the package does not export the directory (v0.2.0).
-target_include_directories(pi PRIVATE "${_pkg}/include/third_party/icu/source/common")
 
 add_executable(miniswe
   src/miniswe/cli/miniswe_main.cc
