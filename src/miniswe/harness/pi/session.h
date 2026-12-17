@@ -8,7 +8,6 @@
 #ifndef MINISWE_HARNESS_PI_SESSION_H_
 #define MINISWE_HARNESS_PI_SESSION_H_
 
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -25,6 +24,7 @@
 #include "miniswe/harness/pi/agent.h"
 #include "miniswe/harness/pi/commands.h"
 #include "miniswe/harness/pi/session_store.h"
+#include "miniswe/harness/pi/session_view.h"
 #include "miniswe/harness/pi/system_prompt.h"
 
 namespace miniswe::pi {
@@ -35,6 +35,10 @@ struct SessionOptions {
   bool follow_up = true;
   /// Whether the user may be asked for new limits when they are exceeded.
   bool prompt_for_new_limits = false;
+  /// When a limit ended the run and the user is not asked for new ones: tell them
+  /// (Notice::Kind::kLimitsExceeded) and ask for the next message, instead of ending. The
+  /// next run may hit the limit at once.
+  bool stay_after_limits = false;
   /// Where /new saves the next conversation; empty: it is not saved.
   base::FilePath sessions;
   /// The user can type while the agent works: messages are shown when the agent takes
@@ -45,7 +49,8 @@ struct SessionOptions {
   std::optional<std::string> thinking;
 };
 
-/// Lives on one sequence, with the client and the environment, which must outlive it.
+/// Lives on one sequence, with the client and the environment, which must outlive it. What
+/// it shows and asks goes through a SessionView; the session keeps the state.
 ///
 /// Without asking, only `read` of a file inside the working directory runs. That check is
 /// a courtesy, not a sandbox.
@@ -64,6 +69,16 @@ class Session {
   /// |command| supplies the working directory, which must be set, and bash's settings.
   /// |config|'s system prompt is replaced by one built from the tools and
   /// |context_files|. |home| is what "~" means to the tools.
+  Session(openai::ChatCompletionClient* client,
+          environment::Environment* environment,
+          openai::ChatCompletionRequest model,
+          environment::CommandRequest command,
+          AgentConfig config,
+          SessionOptions options,
+          const std::vector<ContextFile>& context_files,
+          const std::string& home,
+          std::unique_ptr<SessionView> view);
+  /// The terminal's and the plain mode's text: a TextView over |io|.
   Session(openai::ChatCompletionClient* client,
           environment::Environment* environment,
           openai::ChatCompletionRequest model,
@@ -101,6 +116,11 @@ class Session {
   /// its answer), and for /compact, /new and /resume, which need an idle agent; for those
   /// the user was told.
   bool Send(std::string text, Delivery delivery);
+  /// Takes the first message that equals |text| back out of the queue it was put in, as
+  /// TakeQueued() does for all; the others keep their order. A kSteer message is looked for
+  /// among the steering ones; a kFollowUp one among the follow-ups and then the steering
+  /// ones, as Send() puts it there while a compaction runs. False if there is none.
+  bool Unqueue(Delivery delivery, const std::string& text);
   /// What waits in the queue, steering first; empties it.
   std::vector<std::string> TakeQueued();
   /// Stops the run or the compaction and returns to the message prompt. At an approval or
@@ -145,11 +165,27 @@ class Session {
   /// history changed.
   int64_t ContextTokens() { return agent_->ContextTokens(); }
   bool yolo() const { return options_.yolo; }
+  /// What /y and /c do: runs tool calls without asking, or asks again; tells the user.
+  void SetYolo(bool yolo);
+  /// What /thinking LEVEL does: a level from ThinkingLevels() or all of them if those are
+  /// not known yet; otherwise the user is told which there are.
+  void SetThinking(const std::string& level);
+  /// For tests: |hook| runs on the thread pool before the file of a `write` is looked at,
+  /// so that a test can hold the look open. Set it while no session runs; null clears it.
+  static void SetWriteLookHookForTesting(base::RepeatingClosure hook);
+  /// The working directory.
+  const std::string& cwd_path() const { return cwd_.value(); }
 
  private:
-  using Input = base::OnceCallback<void(std::optional<std::string>)>;
-
-  void Ask(const std::string& prompt, Waiting waiting, Input then);
+  /// Marks that |waiting| is asked, and wraps |then| as the answer: it is dropped if the
+  /// question is withdrawn.
+  Input Answering(Waiting waiting, Input then);
+  void AskLine(const std::string& prompt, Input then);
+  /// Tells the user |text|, which may be several lines.
+  void Info(std::string text);
+  void Notify(Notice::Kind kind,
+              std::string text,
+              Notice::Compaction compaction = Notice::Compaction::kNone);
   void OnAnswer(Input then, std::optional<std::string> line);
   /// Handles /h, /y and /c. Returns true if |line| was one of them.
   bool Command(const std::string& line);
@@ -159,7 +195,6 @@ class Session {
   std::string HelpText() const;
   /// Where the conversation is saved and how large it is.
   void ShowSession();
-  void SetThinking(const std::string& level);
   void ShowThinking(bool then_ask);
   void OnLevelsShown(bool then_ask, std::vector<std::string> levels);
   void OnEfforts(std::optional<openai::ReasoningEfforts> efforts);
@@ -186,27 +221,27 @@ class Session {
   base::SequencedTaskRunner* Files();
   /// Writes an entry of the history to the store; tells the user once if that fails.
   void OnEntry(const base::DictValue& entry);
-  /// The size of a resumed conversation, its last question and the answer to it.
-  void ShowResumed();
   /// /new: a conversation that has nothing to do with the one before, in a file of its own.
   void StartNew();
-  /// The user's message as the live terminal shows it.
-  void ShowUserMessage(const std::string& text);
   /// The question that is open is given up; its answer will not be taken.
   void Withdraw();
   bool HasQueued() const;
   /// Tells the change callback.
   void Changed();
-  void Print(std::string text);
-  /// Ends the line that streamed text may have left open.
-  void EndLine();
 
   void Approve(const Tool& tool, const base::DictValue& arguments,
                base::OnceCallback<void(Approval)> reply);
-  void OnReadChecked(std::string path, base::OnceCallback<void(Approval)> reply, bool inside);
-  void AskApproval(base::OnceCallback<void(Approval)> reply);
-  void OnApprovalAnswer(base::OnceCallback<void(Approval)> reply,
-                        std::optional<std::string> line);
+  void OnReadChecked(ApprovalRequest request,
+                     base::OnceCallback<void(Approval)> reply,
+                     bool inside);
+  void OnWriteChecked(ApprovalRequest request,
+                      base::OnceCallback<void(Approval)> reply,
+                      WriteTarget target);
+  void AskApproval(ApprovalRequest request, base::OnceCallback<void(Approval)> reply);
+  /// |request| is the one that was asked, which a kCommand answer asks again.
+  void OnApprovalAnswer(std::unique_ptr<ApprovalRequest> request,
+                        base::OnceCallback<void(Approval)> reply,
+                        ApprovalAnswer answer);
   void OnEvent(const Event& event);
   void OnEventInner(const Event& event);
 
@@ -216,12 +251,14 @@ class Session {
   void OnMessage(std::optional<std::string> line);
   void OnCompactDone();
   void AskLimits();
+  /// Which limit was reached and what the run has used.
+  std::string LimitsText(RunResult::Status status) const;
   void Finish(RunResult result);
 
   SessionOptions options_;
   const raw_ptr<openai::ChatCompletionClient> client_;
   const std::string model_name_;
-  const harness::UserIO io_;
+  const std::unique_ptr<SessionView> view_;
   const base::FilePath cwd_;
   const std::string home_;
   std::unique_ptr<Agent> agent_;
@@ -239,9 +276,7 @@ class Session {
   base::RepeatingClosure change_;
   bool compacting_ = false;         ///< a /compact is running
   bool compact_interrupted_ = false;  ///< and Ctrl+C was pressed meanwhile
-  bool reply_open_ = false;  ///< text of the current reply was shown
-  bool line_open_ = false;   ///< and it did not end with a newline
-  std::map<std::string, std::string> call_labels_;  ///< by call id
+  std::string current_call_id_;  ///< the call that was announced last: the one to approve
   scoped_refptr<base::SequencedTaskRunner> files_;
   bool resuming_ = false;   ///< a file is being opened
   bool fetching_ = false;   ///< a list for the > prompt is being got, after which it asks

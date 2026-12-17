@@ -2,7 +2,7 @@
 
 Current milestone: M3 implemented, in review; M2 in review. Build: Release and Debug build and pass on the host below. CI (`.github/workflows/ci.yml`) builds and tests Release, Debug, ASan and UBSan on Ubuntu 24.04.
 
-**The pi harness** (`miniswe --harness=pi`, [docs/pi.md](docs/pi.md)): implemented on 2026-12-12 with context compaction, in review.
+**The pi harness** (`miniswe --harness=pi`, [docs/pi.md](docs/pi.md)): implemented on 2026-12-12 with context compaction, in review. Also an ACP v2 agent (`--acp`, below).
 
 **Known blockers:** none.
 
@@ -16,6 +16,34 @@ Current milestone: M3 implemented, in review; M2 in review. Build: Release and D
 | M1 | complete | Tests re-run (38 unit, 30 integration). Live runs: OpenRouter only |
 | M2 | - | Gate covered by the tests and measurements below |
 | M3 | - | Gate covered with a mock model; one small live run |
+
+## The pi harness over ACP v2, 2026-12-15
+
+`miniswe --harness=pi --acp` ([docs/pi.md](docs/pi.md#acp), [ADR 0007](docs/adr/0007-acp-v2-and-the-session-view.md)): ACP v2 (schema `v2.0.0-beta.6`), tested with acptui 0.11.1. `delivery` on `session/prompt` is the unstable RFD #1261 as acptui implements it. Not supported: see the list in docs/pi.md.
+
+Automated: new test programs `acp_unittests` and `acp_tests` (54 cases: a child `miniswe --acp` against the mock model, with a test client). All 12 test programs passed in Release and Debug; the earlier tasks of this work also ran them from clean clones in ASan and UBSan. About 270 messages of `acp_tests` were checked against the schema's `$defs` with a Python validator. Once, `terminal_ui_tests` failed in the Debug run directly after a rebuild and passed in the three following runs; the cause was not looked into.
+
+By hand in tmux with acptui 0.11.1 (`acptui run -- miniswe --harness=pi --acp`), model `meta/muse-ember-1.1:free` on OpenRouter, a throwaway directory as the session's `cwd`, with the traffic copied from and to the pipes by a wrapper. What was run and seen:
+
+| Step | Result |
+| --- | --- |
+| new session | started; mode `confirm`, `miniswe 0.1.1` in the status line |
+| a prompt with a bash call, allowed | menu in acptui, command ran, output and the model's answer shown |
+| a call rejected | `failed` tool call, the model said it was rejected, the file was not created |
+| allow always | later calls ran without a question; `ctrl+o` showed mode `yolo`; switching back to `confirm` there worked |
+| cancel (Esc) | before the reply began: `Cancelled`; with a permission request open: the request closed, `Cancelled`; during `sleep 60`: `Command aborted`, no `sleep` left behind |
+| Enter (steer) and Tab (queue) while a command ran | the steer was taken after the command (`delivery: steer`), the queued one after the turn (`delivery: queue`), in order, each with its own `messageId` |
+| `ctrl+o` thinking | levels listed, `medium` set and shown; a later prompt worked (not checked what was sent to the server) |
+| `ctrl+r`, after quitting acptui and starting it again | the list showed the sessions of the directory; the chosen one replayed its history, and the model knew the earlier turns |
+| `/compact` | worked; found a defect (below) |
+| rate limit (429 from the first model tried) | the retries were shown as notices, then the turn ended with an error |
+| stderr | empty in every run; the traffic checked with the schema validator: 0 invalid of 83 and 265 messages in the two longest runs, no `error` response in them |
+
+Found and fixed: `/compact` with nothing to compact sent a finished `compaction_update` (with no start); now a `notice`.
+
+Not checked: Alt+z (withdraw), which tmux could not deliver to acptui; a cancel during the retry wait; `ctrl+l` log and the sidebar; several tabs; a model that really thinks (the reasoning of this one was a short line); a session started while another is open (only in `acp_tests`). After a cancel before any reply, the user message stays in the history, so the next answer covers it as well (as in the terminal).
+
+Again by hand, with a local llama-server (Qwen3-Coder-30B-A3B, Q3_K_L): read inside the directory unasked, bash allowed, an edit rejected twice (the model tried again), Esc with the question open, quitting and `ctrl+r` with the history replayed, allow always (mode `yolo`), Enter-steer and Tab-queue during `sleep 15`, mode and thinking in `ctrl+o`, Esc during a long reply (no chunk after the cancel, the server's slot free). stderr was empty; 171 and 337 messages of the two runs passed acptui's own v2 models, with no error response. Found and fixed: a rejection without a message told the model "...with the following message: " and nothing after it; the thinking levels now each have a description. Alt+z still could not be sent through tmux, and the command palette has no entry for it. Then fixed: a `write` over an existing file was shown as lines added only. The session now reads what is at the path (on the thread pool, before the call is asked about or run; at most 256 KiB of text) and gives it to the view: ACP sends `add` for a new file, `modify` with the old lines as `-` and the new as `+` for a text file, and `modify` with the new text and a note "Overwrites an existing file (N bytes)" for one that is too big, unreadable or binary; the terminal preview says "new file" or "overwrites an existing file (N lines)". Only regular files are opened (a FIFO, a device or `/proc/self/fd/0` is not read), also in yolo mode. A cancel while the file is read asks nothing (shown in a session test that holds the read open; not shown through ACP, whose program runs as a separate process, so the ACP marking of the call as not run is untested). Tested with the mock model; not tried again with acptui.
 
 ## Directories of the harnesses, 2026-12-14
 

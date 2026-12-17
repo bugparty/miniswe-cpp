@@ -910,6 +910,42 @@ MINISWE_TEST(Store_EveryKindOfMessageComesBack) {
   EXPECT_EQ(*history[7].GetDict().FindDict("extra")->FindInt("first_kept"), 5);
 }
 
+MINISWE_TEST(Store_EntryIdsFollowTheHistory) {
+  Dirs d;
+  const base::ListValue messages = History({SystemMessage(), User("q"), Reply("a", 10), User("r")});
+  auto store = SessionStore::Create(d.root, d.cwd);
+  EXPECT_EQ(store->entry_ids().size(), size_t{1});
+  for (size_t i = 1; i < messages.size(); ++i) store->Append(messages[i].GetDict());
+  const base::FilePath path = PathOf(d, *store);
+  const std::vector<std::string> written = store->entry_ids();
+  store.reset();
+  // The system message has no id; the others are the ids of the lines of the file, which
+  // come after the header.
+  const std::vector<std::string> lines = LinesOf(path);
+  ASSERT_TRUE(lines.size() == messages.size());
+  ASSERT_TRUE(written.size() == messages.size());
+  auto reopened = SessionStore::Open(path);
+  ASSERT_TRUE(reopened.has_value());
+  EXPECT_TRUE((*reopened)->entry_ids() == written);
+  EXPECT_EQ((*reopened)->entry_ids()[0], std::string());
+  for (size_t i = 1; i < lines.size(); ++i)
+    EXPECT_EQ((*reopened)->entry_ids()[i], *Parsed(lines[i]).FindString("id"));
+  EXPECT_EQ((*reopened)->TakeHistory().size(), messages.size());
+}
+
+MINISWE_TEST(Store_TheNextEntryIdIsTheOneAppendGives) {
+  Dirs d;
+  auto store = SessionStore::Create(d.root, d.cwd);
+  const std::string first = store->next_entry_id();
+  EXPECT_EQ(store->next_entry_id(), first);  // stays until it is used
+  store->Append(User("q"));
+  EXPECT_EQ(store->entry_ids().back(), first);
+  const std::string second = store->next_entry_id();
+  EXPECT_NE(second, first);
+  store->Append(Reply("a", 1));
+  EXPECT_EQ(store->entry_ids().back(), second);
+}
+
 MINISWE_TEST(Store_AFirstKeptPastTheLastMessageIsTheRecordItself) {
   // A reply failed after the cut: the record keeps nothing, and its index is its own.
   Dirs d;
@@ -1172,6 +1208,18 @@ MINISWE_TEST(Store_ADirectoryNameCanBeShared) {
     EXPECT_EQ(found[0].cwd, cwd);
   }
   EXPECT_TRUE(ListSessions(d.root, d.dir.GetPath().Append("c"), 10).empty());
+}
+
+MINISWE_TEST(Store_TheTitleIsFoundBeyondTheFirstChunkOfTheFile) {
+  Dirs d;
+  auto store = SessionStore::Create(d.root, d.cwd);
+  // Replies fill more than the first 16 KiB before the first message of the user.
+  for (int i = 0; i < 8; ++i) store->Append(Reply(std::string(4000, 'x')));
+  store->Append(User("late title\nsecond line"));
+  const auto found = ListSessions(d.root, d.cwd, 10);
+  ASSERT_TRUE(found.size() == 1);
+  EXPECT_EQ(found[0].title, std::string("late title"));
+  EXPECT_EQ(found[0].id, store->id());
 }
 
 MINISWE_TEST(Store_ListIsNewestFirstAndSkipsWhatIsNoSession) {

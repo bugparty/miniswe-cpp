@@ -25,6 +25,7 @@
 #include "base/files/file_descriptor_watcher_posix.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
@@ -35,6 +36,7 @@
 #include "foundation/allocator/foundation_allocator.h"
 #include "miniswe/cli/dotenv.h"
 #include "miniswe/cli/line_editor.h"
+#include "miniswe/cli/pi_acp.h"
 #include "miniswe/cli/pi_terminal_ui.h"
 #include "miniswe/cli/view.h"
 #include "miniswe/environment/local/local_environment.h"
@@ -59,6 +61,9 @@ void OnSignal(int number) {
   errno = saved;
 }
 
+/// What `initialize` tells the client.
+constexpr char kVersion[] = "0.1.1";
+
 const char kUsage[] =
     "Usage: miniswe --model=NAME --base-url=URL [--task=TEXT] [options]\n"
     "  --harness=mini|pi       which agent (default mini: the mini-SWE-agent port)\n"
@@ -74,6 +79,9 @@ const char kUsage[] =
     "  --resume                pi: choose one of its latest sessions (needs a terminal)\n"
     "  --session=ID            pi: continue the session with this id or the start of it, in\n"
     "                          the directory it was held in (not with --cwd)\n"
+    "  --acp                   pi: be an Agent Client Protocol (v2) agent on stdin and\n"
+    "                          stdout: the client creates the sessions (not with --task,\n"
+    "                          --plain, --continue, --resume or --session)\n"
     "  --plain                 pi: ask for each message line by line, even in a terminal\n"
     "                          (the default there is a block at the bottom where you can\n"
     "                          type while the agent works). Also for screen readers\n"
@@ -395,6 +403,75 @@ int RunPi(miniswe::pi::Session& session,
   return exit_code;
 }
 
+/// What the ACP agent needs to make a session for the directory that the client names.
+class AcpSessions {
+ public:
+  AcpSessions(openai::ChatCompletionClient* client,
+              environment::Environment* environment,
+              const openai::ChatCompletionRequest& model,
+              const environment::CommandRequest& command,
+              const miniswe::pi::AgentConfig& config,
+              const miniswe::pi::SessionOptions& options,
+              std::string home)
+      : client_(client),
+        environment_(environment),
+        model_(model.Clone()),
+        command_(command),
+        config_(config),
+        options_(options),
+        home_(std::move(home)) {}
+
+  /// Reads the context files of |cwd|; on a thread that may block.
+  static miniswe::pi::ContextFiles LoadContext(std::string home, const base::FilePath& cwd) {
+    miniswe::pi::ContextFiles context = miniswe::pi::LoadContextFiles(
+        cwd, home.empty() ? base::FilePath() : base::FilePath(home).Append(".config/miniswe"));
+    for (const std::string& warning : context.warnings)
+      std::fprintf(stderr, "miniswe: %s\n", warning.c_str());
+    for (const auto& file : context.files)
+      std::fprintf(stderr, "Context: %s\n", file.path.value().c_str());
+    return context;
+  }
+
+  std::unique_ptr<miniswe::pi::Session> Make(const base::FilePath& cwd,
+                                             std::unique_ptr<miniswe::pi::SessionStore> store,
+                                             std::vector<miniswe::pi::ContextFile> context_files,
+                                             std::unique_ptr<miniswe::pi::SessionView> view) {
+    environment::CommandRequest command = command_;
+    command.working_directory = cwd;
+    auto session = std::make_unique<miniswe::pi::Session>(
+        client_, environment_, model_.Clone(), std::move(command), config_, options_,
+        context_files, home_, std::move(view));
+    if (store) session->SetStore(std::move(store));
+    return session;
+  }
+
+ private:
+  const raw_ptr<openai::ChatCompletionClient> client_;
+  const raw_ptr<environment::Environment> environment_;
+  const openai::ChatCompletionRequest model_;
+  const environment::CommandRequest command_;
+  const miniswe::pi::AgentConfig config_;
+  const miniswe::pi::SessionOptions options_;
+  const std::string home_;
+};
+
+/// Speaks ACP on standard input and output until the client is gone or a signal comes, and
+/// returns the exit code. A running command is stopped first.
+int RunAcp(cli::PiAcp& acp) {
+  int exit_code = 1;
+  base::RunLoop run_loop;
+  auto controller = WatchSignals(base::BindRepeating(
+      [](cli::PiAcp* acp, int) { acp->Shutdown(); }, base::Unretained(&acp)));
+  acp.Run(base::BindOnce(
+      [](int* exit_code, base::OnceClosure quit, int code) {
+        *exit_code = code;
+        std::move(quit).Run();
+      },
+      &exit_code, run_loop.QuitClosure()));
+  run_loop.Run();
+  return exit_code;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -443,9 +520,16 @@ int main(int argc, char** argv) {
       cl.HasSwitch("harness") ? cl.GetSwitchValueASCII("harness") : "mini";
   if (harness != "mini" && harness != "pi") return Usage("unknown --harness");
   const bool pi_harness = harness == "pi";
+  const bool acp_mode = cl.HasSwitch("acp");
+  if (acp_mode && !pi_harness) return Usage("--acp needs --harness=pi");
+  for (const char* name : {"task", "plain", "continue", "resume", "session"}) {
+    if (acp_mode && cl.HasSwitch(name))
+      return Usage(std::string("--acp does not go with --") + name);
+  }
   // The block at the bottom, where the user types at any time: in a terminal, unless the
   // user or the options ask for the questions one by one.
-  const bool use_ui = pi_harness && !cl.HasSwitch("plain") && !cl.HasSwitch("exit-immediately") &&
+  const bool use_ui = pi_harness && !acp_mode && !cl.HasSwitch("plain") &&
+                      !cl.HasSwitch("exit-immediately") &&
                       cli::PiTerminalUi::IsUsable(STDIN_FILENO, STDOUT_FILENO);
 
   mini::AgentConfig config;
@@ -539,13 +623,16 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "miniswe: HOME is not set: this conversation is not saved.\n");
     else
       sessions_root = base::FilePath(home).Append(".config/miniswe/sessions");
-    const int code = ChooseSession(cl, sessions_root, &command, &store, &resumed);
-    if (code >= 0) return code;
+    // With ACP the client creates the sessions, each in its own directory.
+    if (!acp_mode) {
+      const int code = ChooseSession(cl, sessions_root, &command, &store, &resumed);
+      if (code >= 0) return code;
+    }
   }
 
   // Read before the message loop runs: this blocks.
   miniswe::pi::ContextFiles context;
-  if (pi_harness && !cl.HasSwitch("no-context-files")) {
+  if (pi_harness && !acp_mode && !cl.HasSwitch("no-context-files")) {
     context = miniswe::pi::LoadContextFiles(
         *command.working_directory,
         home.empty() ? base::FilePath() : base::FilePath(home).Append(".config/miniswe"));
@@ -556,7 +643,7 @@ int main(int argc, char** argv) {
   }
 
   std::string task = cl.GetSwitchValueNative("task");
-  if (task.empty()) {
+  if (task.empty() && !acp_mode) {
     if (!isatty(STDIN_FILENO)) return Usage("--task is required when stdin is not a terminal");
     // A session that goes on needs no task: the > prompt comes first.
     if (!resumed && !use_ui) {
@@ -581,10 +668,17 @@ int main(int argc, char** argv) {
     for (int number : {SIGWINCH, SIGCONT, SIGTSTP}) sigaction(number, &action, nullptr);
   }
 
+  if (acp_mode) {
+    // The protocol owns standard output; a pipe that the client closes must not kill us.
+    signal(SIGPIPE, SIG_IGN);
+  }
   if (options.mode == mini::Mode::kYolo) {
-    Print(OutputStyle().Bold("WARNING: yolo mode runs the model's commands with your "
-                             "permissions, unasked. This is not a sandbox.",
-                             miniswe::terminal::Color::kRed) + "\n");
+    const std::string warning =
+        OutputStyle().Bold("WARNING: yolo mode runs the model's commands with your "
+                           "permissions, unasked. This is not a sandbox.",
+                           miniswe::terminal::Color::kRed) + "\n";
+    if (acp_mode) std::fputs(warning.c_str(), stderr);
+    else Print(warning);
   }
 
   int exit_code = 1;
@@ -606,7 +700,31 @@ int main(int argc, char** argv) {
     if (ui) io = ui->io();
     std::string save_error;
     bool ran = true;  // a resumed session can be left at once
-    if (pi_harness) {
+    if (acp_mode) {
+      miniswe::pi::AgentConfig pi_config;
+      pi_config.step_limit = config.step_limit;
+      pi_config.cost_limit = config.cost_limit;
+      pi_config.wall_time_limit = base::Seconds(config.wall_time_limit_seconds);
+      pi_config.output_path = config.output_path;
+      pi_config.compaction = compaction;
+      miniswe::pi::SessionOptions pi_options;
+      pi_options.yolo = options.mode == mini::Mode::kYolo;
+      pi_options.follow_up = true;
+      pi_options.prompt_for_new_limits = false;
+      pi_options.stay_after_limits = true;
+      pi_options.sessions = sessions_root;
+      pi_options.live_input = true;
+      pi_options.thinking = thinking;
+      AcpSessions sessions(&client, &environment, model, command, pi_config, pi_options, home);
+      cli::PiAcp acp(STDIN_FILENO, STDOUT_FILENO,
+                     base::BindRepeating(&AcpSessions::Make, base::Unretained(&sessions)),
+                     cl.HasSwitch("no-context-files")
+                         ? cli::PiAcp::ContextLoader()
+                         : base::BindRepeating(&AcpSessions::LoadContext, home),
+                     sessions_root, kVersion);
+      exit_code = RunAcp(acp);
+      ran = false;  // the sessions saved their own trajectories
+    } else if (pi_harness) {
       miniswe::pi::AgentConfig pi_config;
       pi_config.step_limit = config.step_limit;
       pi_config.cost_limit = config.cost_limit;

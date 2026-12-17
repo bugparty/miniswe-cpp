@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "base/json/json_writer.h"
+#include "base/values.h"
 #include "tests/integration/mock_server.h"
 #include "tests/loop_util.h"
 
@@ -32,6 +33,7 @@ struct Reply {
   std::string error;         ///< the message of an error status; default "scripted error"
   std::string stream_error;  ///< an error object after the text, inside the stream
   std::vector<std::string> more_text;  ///< sent after |text|, each in its own chunk
+  std::vector<std::string> thinking;   ///< `reasoning_content` chunks, sent before |text|
 };
 
 inline Reply Text(const std::string& text) {
@@ -42,7 +44,21 @@ inline Reply Calls(std::vector<std::pair<std::string, std::string>> calls,
   return {.calls = std::move(calls), .finish = finish};
 }
 
+/// A call of the `bash` tool: its name and arguments.
+inline std::pair<std::string, std::string> Bash(const std::string& command) {
+  return {"bash", *base::WriteJson(base::DictValue().Set("command", command))};
+}
+
+/// A reply that streams its text and then waits; the test ends it with End().
+inline Reply Hang(const std::string& text) {
+  Reply reply = Text(text);
+  reply.hang = true;
+  return reply;
+}
+
 struct MockModel {
+  std::optional<int> hung;  ///< the connection of a reply that hangs
+
   MockModel() {
     server.set_handler([this](const MockServer::Request& request) {
       Reply reply = script.empty() ? Reply{.status = 401} : script.front();
@@ -80,11 +96,34 @@ struct MockModel {
     }
     server.StartSse(connection);
     base::DictValue delta = base::DictValue().Set("role", "assistant");
+    if (!reply.thinking.empty()) {
+      Chunk(connection, std::move(delta), "");
+      for (const std::string& text : reply.thinking)
+        Chunk(connection, base::DictValue().Set("reasoning_content", text), "");
+      delta = base::DictValue();
+    }
     if (!reply.text.empty()) delta.Set("content", reply.text);
     Chunk(connection, std::move(delta), "");
     for (const std::string& text : reply.more_text)
       Chunk(connection, base::DictValue().Set("content", text), "");
-    if (reply.hang) return;
+    if (reply.hang) {
+      hung = connection;
+      return;
+    }
+    Finish(connection, reply);
+  }
+
+  /// Ends the reply that is hanging: its calls, finish reason and usage (not its text, which
+  /// was sent). The hanging reply must have been taken from the script by a request.
+  void FinishHung(const Reply& reply) {
+    CHECK(hung.has_value());
+    const int connection = *hung;
+    hung.reset();
+    Finish(connection, reply);
+    Poke();
+  }
+
+  void Finish(int connection, const Reply& reply) {
     if (!reply.stream_error.empty()) {
       server.SendChunk(connection,
                        "data: " +

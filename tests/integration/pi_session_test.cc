@@ -17,6 +17,8 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <sys/stat.h>
+
 #include <utility>
 #include <vector>
 
@@ -26,12 +28,16 @@
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/run_loop.h"
+#include "base/synchronization/waitable_event.h"
+#include "base/threading/thread_restrictions.h"
 #include "base/strings/string_split.h"
 #include "base/task/single_thread_task_runner.h"
 #include "miniswe/environment/local/local_environment.h"
 #include "miniswe/harness/common/user_io.h"
 #include "miniswe/harness/pi/commands.h"
 #include "miniswe/harness/pi/session.h"
+#include "miniswe/harness/pi/session_view.h"
 #include "miniswe/harness/pi/session_store.h"
 #include "tests/integration/mock_model.h"
 #include "tests/loop_util.h"
@@ -48,6 +54,7 @@ inline std::string Print(const std::vector<std::string>& lines) {
 
 using namespace miniswe;
 using namespace miniswe::pi;
+using miniswe::testing::Bash;
 using miniswe::testing::Calls;
 using miniswe::testing::MockModel;
 using miniswe::testing::MockServer;
@@ -62,9 +69,6 @@ bool Has(const std::string& text, const std::string& part) {
   return text.find(part) != std::string::npos;
 }
 
-std::pair<std::string, std::string> Bash(const std::string& command) {
-  return {"bash", *base::WriteJson(base::DictValue().Set("command", command))};
-}
 std::pair<std::string, std::string> Read(const std::string& path) {
   return {"read", *base::WriteJson(base::DictValue().Set("path", path))};
 }
@@ -377,8 +381,71 @@ MINISWE_TEST(Session_AnExtraCommandArgumentCannotHideTheFile) {
   f.answers = {"no"};
   ASSERT_TRUE(f.Run());
   EXPECT_TRUE(Has(f.screen, "[write]real.txt"));
-  EXPECT_TRUE(Has(f.screen, "path: real.txt\n+ data\n"));
+  EXPECT_TRUE(Has(f.screen, "path: real.txt\nnew file\n+ data\n"));
   EXPECT_FALSE(f.Exists("real.txt"));
+}
+
+MINISWE_TEST(Session_AWriteOverAFileSaysSoBeforeTheQuestion) {
+  Fixture f;
+  ASSERT_TRUE(base::WriteFile(f.cwd.Append("old.txt"), "one\ntwo\n"));
+  f.model.script = {Calls({{"write", R"({"path":"old.txt","content":"new"})"}}), Text("done")};
+  f.answers = {"no"};
+  ASSERT_TRUE(f.Run());
+  EXPECT_TRUE(Has(f.screen, "path: old.txt\noverwrites an existing file (2 lines)\n+ new\n"));
+  EXPECT_FALSE(Has(f.screen, "new file"));
+  std::string content;
+  ASSERT_TRUE(base::ReadFileToString(f.cwd.Append("old.txt"), &content));
+  EXPECT_EQ(content, std::string("one\ntwo\n"));  // it was rejected
+}
+
+MINISWE_TEST(Session_AWriteOverABigFileSaysSoWithoutCountingLines) {
+  Fixture f;
+  ASSERT_TRUE(base::WriteFile(f.cwd.Append("big.txt"), std::string(kMaxOverwriteBytes + 1, 'x')));
+  f.model.script = {Calls({{"write", R"({"path":"big.txt","content":"new"})"}}), Text("done")};
+  f.answers = {"no"};
+  ASSERT_TRUE(f.Run());
+  EXPECT_TRUE(Has(f.screen, "overwrites an existing file\n"));
+  EXPECT_FALSE(Has(f.screen, "lines)"));
+}
+
+MINISWE_TEST(Session_AWriteOverABinaryFileSaysSo) {
+  Fixture f;
+  ASSERT_TRUE(base::WriteFile(f.cwd.Append("bin"), std::string("a\0b", 3)));
+  f.model.script = {Calls({{"write", R"({"path":"bin","content":"new"})"}}), Text("done")};
+  f.answers = {"no"};
+  ASSERT_TRUE(f.Run());
+  EXPECT_TRUE(Has(f.screen, "overwrites an existing file\n"));
+}
+
+// A path that the model chose is never opened unless it is a regular file: a FIFO without a
+// writer would block, and a device or a descriptor of the program would be read from.
+MINISWE_TEST(Session_AWriteOverAFifoIsAskedAboutWithoutOpeningIt) {
+  Fixture f;
+  ASSERT_TRUE(mkfifo(f.cwd.Append("pipe").value().c_str(), 0600) == 0);
+  f.model.script = {Calls({{"write", R"({"path":"pipe","content":"new"})"}}), Text("done")};
+  f.answers = {"no"};
+  ASSERT_TRUE(f.Run());
+  EXPECT_TRUE(Has(f.screen, "path: pipe\noverwrites an existing file\n+ new\n"));
+}
+
+MINISWE_TEST(Session_AWriteToADirectorySaysSo) {
+  Fixture f;
+  ASSERT_TRUE(base::CreateDirectory(f.cwd.Append("sub")));
+  f.model.script = {Calls({{"write", R"({"path":"sub","content":"new"})"}}), Text("done")};
+  f.answers = {"no"};
+  ASSERT_TRUE(f.Run());
+  EXPECT_TRUE(Has(f.screen, "path: sub\nis a directory (the write will fail)\n"));
+}
+
+MINISWE_TEST(Session_AnEditHasNoNoteAboutTheFile) {
+  Fixture f;
+  ASSERT_TRUE(base::WriteFile(f.cwd.Append("a.txt"), "old\n"));
+  f.model.script = {Calls({{"edit", R"({"path":"a.txt","oldText":"old","newText":"new"})"}}),
+                    Text("done")};
+  f.answers = {"no"};
+  ASSERT_TRUE(f.Run());
+  EXPECT_FALSE(Has(f.screen, "overwrites"));
+  EXPECT_FALSE(Has(f.screen, "new file"));
 }
 
 MINISWE_TEST(Session_NextMessageContinuesTheConversation) {
@@ -934,6 +1001,48 @@ MINISWE_TEST(Session_TakenMessagesAreGivenBackInOrderAndNeverSent) {
   ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 1; }));
   EXPECT_EQ(f.model.server.requests().size(), size_t{2});
   EXPECT_FALSE(Has(f.screen, "> s1"));
+  ASSERT_TRUE(f.Finish());
+}
+
+MINISWE_TEST(Session_UnqueueTakesOneMessageBackAndKeepsTheOrderOfTheRest) {
+  Fixture f;
+  Live(f);
+  f.model.script = {Calls({Bash("touch started; sleep 0.3")}), Text("one")};
+  f.Start();
+  ASSERT_TRUE(RunUntil([&] { return f.Exists("started"); }));
+  f.Get().Send("f1", Session::Delivery::kFollowUp);
+  f.Get().Send("s1", Session::Delivery::kSteer);
+  f.Get().Send("f2", Session::Delivery::kFollowUp);
+  f.Get().Send("s2", Session::Delivery::kSteer);
+  f.Get().Send("f1", Session::Delivery::kFollowUp);
+  EXPECT_TRUE(f.Get().Unqueue(Session::Delivery::kFollowUp, "f1"));  // the first one
+  EXPECT_TRUE(f.Get().Unqueue(Session::Delivery::kSteer, "s1"));
+  // Not in that queue, nor anywhere else.
+  EXPECT_FALSE(f.Get().Unqueue(Session::Delivery::kSteer, "f2"));
+  EXPECT_FALSE(f.Get().Unqueue(Session::Delivery::kFollowUp, "nope"));
+  EXPECT_EQ(f.Get().TakeQueued(), (std::vector<std::string>{"s2", "f2", "f1"}));
+  ASSERT_TRUE(f.Finish());
+}
+
+MINISWE_TEST(Session_UnqueueFindsAFollowUpThatSendMadeSteeringDuringACompact) {
+  Fixture f;
+  Live(f);
+  f.config.compaction = kTight;
+  f.options.yolo = false;
+  f.model.script = {Text("beta"), Text("delta"), {.text = "part", .hang = true}, Text("epsilon")};
+  f.answers = {"gamma", "/compact"};
+  f.Start("alpha");
+  ASSERT_TRUE(RunUntil([&] { return f.model.server.requests().size() == 3; }));
+  f.hold = true;
+  ASSERT_TRUE(f.Get().compacting());
+  f.Get().Send("a", Session::Delivery::kFollowUp);
+  f.Get().Send("b", Session::Delivery::kFollowUp);
+  EXPECT_EQ(f.Get().agent().steering().size(), size_t{2});
+  EXPECT_TRUE(f.Get().Unqueue(Session::Delivery::kFollowUp, "a"));
+  EXPECT_EQ(f.Get().TakeQueued(), (std::vector<std::string>{"b"}));
+  f.Get().Stop();
+  ASSERT_TRUE(RunUntil([&] { return f.prompts.size() == 3; }));
+  std::move(f.held).Run(std::nullopt);
   ASSERT_TRUE(f.Finish());
 }
 
@@ -2106,5 +2215,245 @@ MINISWE_TEST(Session_HelpListsTheCommands) {
   for (const CommandInfo& command : Commands()) {
     EXPECT_TRUE(Has(g.screen, std::string("/") + command.name));
     EXPECT_TRUE(Has(g.screen, command.description));
+  }
+}
+
+namespace {
+
+/// What a view was told, one line per call, and what it answers.
+struct ViewLog {
+  std::vector<std::string> lines;
+  std::deque<ApprovalAnswer> approvals;  ///< the answers; kCancel when exhausted
+  std::deque<std::optional<std::string>> messages;  ///< nullopt when exhausted
+  std::vector<Notice> notices;
+  base::RepeatingClosure on_tool_start;  ///< runs in OnToolStart(), if set
+};
+
+const char* KindName(WriteTarget::Kind kind) {
+  switch (kind) {
+    case WriteTarget::Kind::kUnknown: return "unknown";
+    case WriteTarget::Kind::kNew: return "new";
+    case WriteTarget::Kind::kText: return "text";
+    case WriteTarget::Kind::kOpaque: return "opaque";
+    case WriteTarget::Kind::kDirectory: return "directory";
+  }
+  return "";
+}
+
+class RecordingView : public SessionView {
+ public:
+  explicit RecordingView(ViewLog* log) : log_(log) {}
+
+  void OnUserMessage(const std::string& text) override { Log("user " + text); }
+  void OnReplyDelta(const std::string& text, bool thinking) override {
+    Log(std::string(thinking ? "thought " : "delta ") + text);
+  }
+  void OnReplyEnd() override { Log("reply_end"); }
+  void OnToolStart(const std::string& id, const std::string& name,
+                   const std::string& arguments) override {
+    Log("tool_start " + name);
+    if (log_->on_tool_start) log_->on_tool_start.Run();
+  }
+  void OnWriteTarget(const std::string& id, const WriteTarget& target) override {
+    Log(std::string("write_target ") + KindName(target.kind));
+  }
+  void OnToolEnd(const std::string& id, bool is_error, const std::string& output) override {
+    Log(std::string("tool_end ") + (is_error ? "1" : "0"));
+  }
+  void OnNotice(const Notice& notice) override {
+    log_->notices.push_back(notice);
+    Log("notice " + notice.text);
+  }
+  void OnResumed(const std::string& session_id, const base::FilePath& cwd,
+                 const base::ListValue& messages) override {
+    Log("resumed");
+  }
+  void RequestApproval(const ApprovalRequest& request,
+                       base::OnceCallback<void(ApprovalAnswer)> answer) override {
+    Log("approval " + request.tool_name +
+        (request.target.kind == WriteTarget::Kind::kUnknown
+             ? std::string()
+             : std::string(" ") + KindName(request.target.kind) + " " +
+                   request.target.old_text));
+    ApprovalAnswer given;
+    if (!log_->approvals.empty()) {
+      given = log_->approvals.front();
+      log_->approvals.pop_front();
+    }
+    Later(std::move(answer), std::move(given));
+  }
+  void AskMessage(Input answer) override {
+    Log("ask_message");
+    std::optional<std::string> line;
+    if (!log_->messages.empty()) {
+      line = log_->messages.front();
+      log_->messages.pop_front();
+    }
+    Later(std::move(answer), std::move(line));
+  }
+  void AskLine(const std::string& prompt, Input answer) override {
+    Log("ask_line " + prompt);
+    Later(std::move(answer), std::nullopt);
+  }
+
+ private:
+  void Log(const std::string& line) {
+    log_->lines.push_back(line);
+    Poke();
+  }
+  template <typename Callback, typename Value>
+  static void Later(Callback callback, Value value) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(std::move(callback), std::move(value)));
+  }
+
+  ViewLog* const log_;
+};
+
+/// A session of |f| that reports to a RecordingView.
+void UseView(Fixture& f, ViewLog* log) {
+  openai::ChatCompletionRequest request;
+  request.model = f.model_name;
+  f.session = std::make_unique<Session>(
+      f.client.get(), f.env.get(), std::move(request), f.command, f.config, f.options,
+      std::vector<ContextFile>(), "/nonexistent-home", std::make_unique<RecordingView>(log));
+}
+
+/// Whether |lines| holds |wanted| in this order, not necessarily next to each other.
+bool HasInOrder(const std::vector<std::string>& lines, const std::vector<std::string>& wanted) {
+  size_t next = 0;
+  for (const std::string& line : lines) {
+    if (next < wanted.size() && line == wanted[next]) ++next;
+  }
+  return next == wanted.size();
+}
+
+}  // namespace
+
+MINISWE_TEST(PiSessionViewReportsATurn) {
+  Fixture f;
+  f.options.follow_up = true;
+  ViewLog log;
+  log.messages = {"do it", std::nullopt};
+  log.approvals = {{ApprovalAnswer::Kind::kAllow, ""}};
+  UseView(f, &log);
+  f.model.script = {Calls({Bash("echo hi")}), Text("done")};
+  ASSERT_TRUE(f.Run(""));
+  EXPECT_TRUE(f.result->status == RunResult::Status::kStopped);
+  const bool in_order =
+      HasInOrder(log.lines, {"ask_message", "tool_start bash", "approval bash", "tool_end 0",
+                             "delta done", "reply_end", "ask_message"});
+  if (!in_order) std::fprintf(stderr, "the view was told:\n%s", Join(log.lines).c_str());
+  EXPECT_TRUE(in_order);
+}
+
+MINISWE_TEST(PiSessionViewGetsWhatAWriteOverwrites) {
+  {
+    Fixture f;
+    ASSERT_TRUE(base::WriteFile(f.cwd.Append("old.txt"), "one\n"));
+    ViewLog log;
+    log.approvals = {{ApprovalAnswer::Kind::kReject, ""}, {ApprovalAnswer::Kind::kReject, ""}};
+    UseView(f, &log);
+    f.model.script = {Calls({{"write", R"({"path":"old.txt","content":"x"})"},
+                             {"write", R"({"path":"new.txt","content":"x"})"}}),
+                      Text("done")};
+    ASSERT_TRUE(f.Run());
+    EXPECT_TRUE(HasInOrder(log.lines, {"approval write text one\n", "approval write new "}));
+  }
+  {
+    // In yolo mode nobody is asked, and the view is told before the file is written.
+    Fixture f;
+    f.options.yolo = true;
+    ASSERT_TRUE(base::WriteFile(f.cwd.Append("old.txt"), "one\n"));
+    ViewLog log;
+    UseView(f, &log);
+    f.model.script = {Calls({{"write", R"({"path":"old.txt","content":"x"})"}}), Text("done")};
+    ASSERT_TRUE(f.Run());
+    EXPECT_TRUE(HasInOrder(log.lines, {"tool_start write", "write_target text", "tool_end 0"}));
+    EXPECT_EQ(CountOf(Join(log.lines), "approval"), size_t{0});
+  }
+}
+
+// The look at the file is held open until the cancel has run, so that the cancel comes
+// while the session waits for it.
+MINISWE_TEST(PiSessionViewACancelWhileAWriteIsLookedAtAsksNothing) {
+  Fixture f;
+  f.options.follow_up = true;
+  ASSERT_TRUE(base::WriteFile(f.cwd.Append("old.txt"), "one\n"));
+  ViewLog log;
+  log.messages = {"go", std::nullopt};
+  base::WaitableEvent cancelled;
+  Session::SetWriteLookHookForTesting(
+      base::BindRepeating(
+          [](base::WaitableEvent* event) {
+            base::ScopedAllowBaseSyncPrimitivesForTesting allow;
+            event->Wait();
+          },
+          &cancelled));
+  log.on_tool_start = base::BindRepeating(
+      [](Fixture* f, base::WaitableEvent* event) {
+        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, base::BindOnce(
+                           [](Fixture* f, base::WaitableEvent* event) {
+                             f->Get().Cancel();
+                             event->Signal();
+                           },
+                           f, event));
+      },
+      &f, &cancelled);
+  UseView(f, &log);
+  f.model.script = {Calls({{"write", R"({"path":"old.txt","content":"x"})"}}), Text("done")};
+  f.Run("");
+  // The look ends after the run did; what its reply does shows only afterwards.
+  base::RunLoop settle;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE, settle.QuitClosure(), base::Milliseconds(300));
+  settle.Run();
+  Session::SetWriteLookHookForTesting(base::RepeatingClosure());
+  EXPECT_EQ(CountOf(Join(log.lines), "approval"), size_t{0});
+  EXPECT_EQ(CountOf(Join(log.lines), "write_target"), size_t{0});
+  std::string content;
+  ASSERT_TRUE(base::ReadFileToString(f.cwd.Append("old.txt"), &content));
+  EXPECT_EQ(content, std::string("one\n"));
+}
+
+MINISWE_TEST(PiSessionViewRejectAndCommand) {
+  {
+    Fixture f;
+    ViewLog log;
+    log.approvals = {{ApprovalAnswer::Kind::kCommand, "/y"}};
+    UseView(f, &log);
+    f.model.script = {Calls({Bash("touch ran")}), Text("done")};
+    ASSERT_TRUE(f.Run());
+    EXPECT_TRUE(f.Exists("ran"));
+    EXPECT_TRUE(f.session->yolo());
+    bool told = false;
+    for (const Notice& notice : log.notices)
+      told |= notice.kind == Notice::Kind::kInfo && Has(notice.text, "yolo");
+    EXPECT_TRUE(told);
+    // Asked once: after the command the session is in yolo mode.
+    EXPECT_EQ(CountOf(Join(log.lines), "approval bash"), size_t{1});
+  }
+  {
+    Fixture f;
+    ViewLog log;
+    log.approvals = {{ApprovalAnswer::Kind::kReject, "not now"}};
+    UseView(f, &log);
+    f.model.script = {Calls({Bash("touch no")}), Text("done")};
+    ASSERT_TRUE(f.Run());
+    EXPECT_FALSE(f.Exists("no"));
+    EXPECT_TRUE(Has(f.LastSent(1),
+                    "The user rejected this call with the following message: not now"));
+  }
+  {
+    // A rejection without a message (as an ACP client gives) is no dangling sentence.
+    Fixture f;
+    ViewLog log;
+    log.approvals = {{ApprovalAnswer::Kind::kReject, ""}};
+    UseView(f, &log);
+    f.model.script = {Calls({Bash("touch no")}), Text("done")};
+    ASSERT_TRUE(f.Run());
+    EXPECT_FALSE(f.Exists("no"));
+    EXPECT_EQ(f.LastSent(1), std::string("The user rejected this call."));
   }
 }

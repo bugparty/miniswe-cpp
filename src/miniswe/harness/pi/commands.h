@@ -41,10 +41,16 @@ struct CommandLine {
 /// Commands().
 std::optional<CommandLine> ParseCommand(std::string_view line);
 
+/// Whether |text| is `/h`, `/y` or `/c`, the commands that answer a question about a call.
+bool IsApprovalCommand(std::string_view text);
+
 /// "default", which sends nothing and leaves it to the server, and pi's levels, lowest
 /// first.
 base::span<const std::string_view> ThinkingLevelNames();
 bool IsThinkingLevel(std::string_view level);
+/// What |level| does, for a client's menu; a level that is not one of the names is "sent to
+/// the server as is".
+std::string_view ThinkingLevelDescription(std::string_view level);
 
 }  // namespace miniswe::pi
 

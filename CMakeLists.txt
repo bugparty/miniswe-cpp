@@ -126,6 +126,13 @@ add_library(terminal STATIC
 target_include_directories(terminal PUBLIC "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}")
 target_link_libraries(terminal PUBLIC foundation::foundation)
 
+# ACP (Agent Client Protocol): JSON-RPC over a pair of file descriptors.
+add_library(acp STATIC
+  src/miniswe/acp/connection.cc
+  src/miniswe/acp/json_line.cc)
+target_include_directories(acp PUBLIC "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}")
+target_link_libraries(acp PUBLIC foundation::foundation)
+
 # What the two agent harnesses share. They do not depend on each other.
 add_library(harness_common STATIC
   src/miniswe/harness/common/chat_history.cc
@@ -149,6 +156,7 @@ add_library(pi STATIC
   src/miniswe/harness/pi/session.cc
   src/miniswe/harness/pi/session_store.cc
   src/miniswe/harness/pi/system_prompt.cc
+  src/miniswe/harness/pi/text_view.cc
   src/miniswe/harness/pi/tool.cc
   src/miniswe/harness/pi/tools/bash_tool.cc
   src/miniswe/harness/pi/tools/edit_diff.cc
@@ -163,9 +171,10 @@ target_include_directories(pi PRIVATE "${_pkg}/include/third_party/icu/source/co
 
 add_executable(miniswe
   src/miniswe/cli/miniswe_main.cc
+  src/miniswe/cli/pi_acp.cc
   src/miniswe/cli/pi_terminal_ui.cc
   src/miniswe/cli/terminal_mode.cc)
-target_link_libraries(miniswe PRIVATE mini pi local_environment terminal)
+target_link_libraries(miniswe PRIVATE mini pi local_environment terminal acp)
 
 add_executable(chat_cli examples/chat_cli.cc)
 target_link_libraries(chat_cli PRIVATE chat_completion_client)
@@ -201,6 +210,12 @@ add_executable(pi_unittests
   tests/unit/unittest_main.cc)
 target_link_libraries(pi_unittests PRIVATE pi)
 add_test(NAME pi_unittests COMMAND pi_unittests)
+
+add_executable(acp_unittests
+  tests/unit/acp_unittest.cc
+  tests/integration/environment_integration_main.cc)
+target_link_libraries(acp_unittests PRIVATE acp)
+add_test(NAME acp_unittests COMMAND acp_unittests)
 
 add_executable(environment_integration_tests
   tests/integration/environment_integration_test.cc
@@ -280,4 +295,14 @@ if(MINISWE_INTEGRATION_TESTS)
   target_compile_definitions(terminal_ui_tests PRIVATE MINISWE_PROGRAM="$<TARGET_FILE:miniswe>")
   add_dependencies(terminal_ui_tests miniswe)
   add_test(NAME terminal_ui_tests COMMAND terminal_ui_tests)
+
+  # The real program on pipes, as an ACP agent, against the scripted model.
+  add_executable(acp_tests
+    tests/integration/acp_test.cc
+    tests/integration/environment_integration_main.cc)
+  target_link_libraries(acp_tests
+    PRIVATE chat_completion_client environment test_http_server)
+  target_compile_definitions(acp_tests PRIVATE MINISWE_PROGRAM="$<TARGET_FILE:miniswe>")
+  add_dependencies(acp_tests miniswe)
+  add_test(NAME acp_tests COMMAND acp_tests)
 endif()

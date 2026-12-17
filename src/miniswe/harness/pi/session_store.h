@@ -25,6 +25,10 @@
 
 namespace miniswe::pi {
 
+/// ISO 8601 in UTC with milliseconds (`2026-01-02T03:04:05.678Z`); for a file name, without
+/// the characters that shells and other systems dislike.
+std::string Timestamp(base::Time time, bool for_name = false);
+
 /// The result given to a call that was interrupted by the end of the program.
 extern const char kInterruptedCall[];
 
@@ -51,6 +55,12 @@ std::vector<SessionInfo> ListSessions(const base::FilePath& root,
                                       const base::FilePath& directory,
                                       size_t limit,
                                       const base::FilePath& except = base::FilePath());
+
+/// The sessions of every directory below |root|, newest first, at most |limit|; |except| as
+/// for ListSessions().
+std::vector<SessionInfo> ListAllSessions(const base::FilePath& root,
+                                         size_t limit,
+                                         const base::FilePath& except = base::FilePath());
 
 /// The file of the session whose id is |id| or, if only one does, starts with it, in any
 /// directory. The error is for the user. See ListSessions() about locks.
@@ -84,6 +94,14 @@ class SessionStore {
   /// text, then the conversation. Empty for a new session. Call once.
   base::ListValue TakeHistory();
 
+  /// The id of the entry of each message of the history, by its index there: the system
+  /// message has an empty one. Grows with every Append() that succeeds.
+  const std::vector<std::string>& entry_ids() const { return entry_ids_; }
+
+  /// The id that the next Append() gives its entry, so that a message that is shown before
+  /// it is written can carry the id it will have in the file. Stays the same until then.
+  const std::string& next_entry_id() const;
+
   /// Writes the next message or compaction record of the history; system messages are
   /// not given to it. After a failure nothing more is written.
   void Append(const base::DictValue& message);
@@ -104,6 +122,7 @@ class SessionStore {
   base::File file_;
   /// Entry ids by index in the history; the system message has an empty one.
   std::vector<std::string> entry_ids_;
+  mutable std::string next_entry_id_;  ///< made by next_entry_id(), used by Append()
   base::ListValue history_;
   std::string error_;
 };

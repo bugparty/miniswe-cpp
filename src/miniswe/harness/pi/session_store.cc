@@ -34,26 +34,12 @@ namespace {
 constexpr char kFormat[] = "miniswe-pi-session";
 constexpr int kVersion = 1;
 constexpr char kExtension[] = ".jsonl";
-constexpr size_t kInfoBytes = 1 << 20;  ///< read of a file for its title
+constexpr size_t kInfoBytes = 1 << 20;  ///< the most that is read of a file for its title
+constexpr size_t kInfoChunkBytes = 16 << 10;  ///< what is read first
 /// Larger counts are not believed: EstimateContext() casts them to integers.
 constexpr double kMaxTokens = 1e12;
 
 double Now() { return base::Time::Now().InSecondsFSinceUnixEpoch(); }
-
-/// ISO 8601 in UTC; for a file name, without the characters that shells and other systems
-/// dislike.
-std::string Timestamp(base::Time time, bool for_name) {
-  base::Time::Exploded t;
-  time.UTCExplode(&t);
-  std::string text = base::StringPrintf("%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", t.year, t.month,
-                                        t.day_of_month, t.hour, t.minute, t.second,
-                                        t.millisecond);
-  if (for_name) {
-    std::ranges::replace(text, ':', '-');
-    std::ranges::replace(text, '.', '-');
-  }
-  return text;
-}
 
 /// The directory of the sessions of |cwd|, as pi names it. Two directories can share it
 /// (`a/b` and `a-b`), so the cwd in the file decides.
@@ -252,11 +238,29 @@ base::expected<Loaded, std::string> Parse(const base::FilePath& path, const std:
 
 }  // namespace
 
-std::optional<SessionInfo> ReadSessionInfo(const base::FilePath& path) {
-  std::string text;
-  base::ReadFileToStringWithMaxSize(path, &text, kInfoBytes);  // the start is enough
+std::string Timestamp(base::Time time, bool for_name) {
+  base::Time::Exploded t;
+  time.UTCExplode(&t);
+  std::string text = base::StringPrintf("%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", t.year, t.month,
+                                        t.day_of_month, t.hour, t.minute, t.second,
+                                        t.millisecond);
+  if (for_name) {
+    std::ranges::replace(text, ':', '-');
+    std::ranges::replace(text, '.', '-');
+  }
+  return text;
+}
+
+namespace {
+
+/// What ReadSessionInfo() finds in |text|, the start of the file: nullopt if there is no
+/// header. |titled| tells whether the title was found.
+std::optional<SessionInfo> ParseSessionInfo(const base::FilePath& path,
+                                            const std::string& text,
+                                            bool* titled) {
   SessionInfo info;
   bool have_header = false;
+  *titled = false;
   for (size_t at = 0; at < text.size();) {
     const size_t newline = text.find('\n', at);
     if (newline == std::string::npos) break;
@@ -279,11 +283,26 @@ std::optional<SessionInfo> ReadSessionInfo(const base::FilePath& path) {
     const std::string* content = message ? message->FindString("content") : nullptr;
     if (role && *role == "user" && content) {
       info.title = content->substr(0, content->find('\n'));
+      *titled = true;
       break;
     }
   }
   if (!have_header) return std::nullopt;
   return info;
+}
+
+}  // namespace
+
+std::optional<SessionInfo> ReadSessionInfo(const base::FilePath& path) {
+  // The start is enough, and the first chunk usually is; more is read only to look further
+  // for the title.
+  for (size_t limit = kInfoChunkBytes;; limit = kInfoBytes) {
+    std::string text;
+    base::ReadFileToStringWithMaxSize(path, &text, limit);
+    bool titled = false;
+    std::optional<SessionInfo> info = ParseSessionInfo(path, text, &titled);
+    if (titled || text.size() < limit || limit >= kInfoBytes) return info;
+  }
 }
 
 std::vector<SessionInfo> ListSessions(const base::FilePath& root,
@@ -306,6 +325,30 @@ std::vector<SessionInfo> ListSessions(const base::FilePath& root,
     if (!except.empty() && (path == except || Resolved(path) == real_except)) continue;
     std::optional<SessionInfo> info = ReadSessionInfo(path);
     if (!info || info->cwd != cwd) continue;
+    info->modified = modified;
+    sessions.push_back(std::move(*info));
+  }
+  return sessions;
+}
+
+std::vector<SessionInfo> ListAllSessions(const base::FilePath& root,
+                                         size_t limit,
+                                         const base::FilePath& except) {
+  const base::FilePath real_except = except.empty() ? except : Resolved(except);
+  std::vector<std::pair<base::Time, base::FilePath>> files;
+  // No pattern: it would also be applied to the directories, which are then not entered.
+  base::FileEnumerator enumerator(root, true, base::FileEnumerator::FILES);
+  for (base::FilePath path = enumerator.Next(); !path.empty(); path = enumerator.Next()) {
+    if (path.MatchesExtension(kExtension))
+      files.emplace_back(enumerator.GetInfo().GetLastModifiedTime(), path);
+  }
+  std::ranges::sort(files, std::greater());
+  std::vector<SessionInfo> sessions;
+  for (const auto& [modified, path] : files) {
+    if (sessions.size() >= limit) break;
+    if (!except.empty() && (path == except || Resolved(path) == real_except)) continue;
+    std::optional<SessionInfo> info = ReadSessionInfo(path);
+    if (!info) continue;
     info->modified = modified;
     sessions.push_back(std::move(*info));
   }
@@ -413,11 +456,17 @@ std::string SessionStore::NewEntryId() const {
   }
 }
 
+const std::string& SessionStore::next_entry_id() const {
+  if (next_entry_id_.empty()) next_entry_id_ = NewEntryId();
+  return next_entry_id_;
+}
+
 void SessionStore::Append(const base::DictValue& message) {
   if (!error_.empty()) return;
   const std::string* role = message.FindString("role");
   const bool is_record = role && *role == "compaction";
-  const std::string id = NewEntryId();
+  const std::string id = next_entry_id();
+  next_entry_id_.clear();
   base::DictValue stored = message.Clone();
   base::DictValue entry;
   entry.Set("type", is_record ? "compaction" : "message");
