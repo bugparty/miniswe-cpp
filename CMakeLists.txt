@@ -74,7 +74,7 @@ add_library(chat_completion_client STATIC
   src/miniswe/model/openai/chat_completion_decoder.cc
   src/miniswe/model/openai/chat_completion_encoder.cc
   src/miniswe/model/openai/chat_completion_types.cc
-  src/miniswe/model/openai/reasoning_efforts.cc
+  src/miniswe/model/openai/model_info.cc
   src/miniswe/model/openai/stream_accumulator.cc
   src/miniswe/transport/http_client.cc
   src/miniswe/transport/sse_decoder.cc)

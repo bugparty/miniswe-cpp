@@ -843,25 +843,25 @@ MINISWE_TEST(Integration_HeadersUnauthenticatedAndExtra) {
   EXPECT_EQ(h.at("user-agent"), std::string("agent-test/1"));
 }
 
-/// What FetchReasoningEfforts() reports.
-struct EffortsRecorder {
+/// What FetchModelInfo() reports.
+struct InfoRecorder {
   int answers = 0;
-  std::optional<ReasoningEfforts> efforts;
+  std::optional<ModelInfo> info;
   bool done() const { return answers > 0; }
-  ReasoningEffortsCallback Callback() {
+  ModelInfoCallback Callback() {
     return base::BindOnce(
-        [](EffortsRecorder* self, std::optional<ReasoningEfforts> efforts) {
+        [](InfoRecorder* self, std::optional<ModelInfo> info) {
           ++self->answers;
-          self->efforts = std::move(efforts);
+          self->info = std::move(info);
           Poke();
         },
         base::Unretained(this));
   }
   /// The values as one text, or "none" when the server did not tell.
   std::string Values() const {
-    if (!efforts) return "nullopt";
+    if (!info) return "nullopt";
     std::string out;
-    for (const std::string& value : efforts->values) out += (out.empty() ? "" : ",") + value;
+    for (const std::string& value : info->values) out += (out.empty() ? "" : ",") + value;
     return "[" + out + "]";
   }
 };
@@ -871,7 +871,7 @@ constexpr const char* kProps =
     "[\"low\",\"high\",\"xhigh\"]}}";
 
 /// The levels of a server: what is sent, and every way the answer can be nullopt.
-MINISWE_TEST(Client_FetchReasoningEfforts) {
+MINISWE_TEST(Client_FetchModelInfo) {
   {  // 200
     MockServer server;
     server.set_handler([&](const MockServer::Request& r) {
@@ -880,8 +880,8 @@ MINISWE_TEST(Client_FetchReasoningEfforts) {
     ClientConfig config = ConfigFor(server);
     config.extra_headers = {{"X-Title", "demo"}};
     ChatCompletionClient client(config);
-    EffortsRecorder rec;
-    client.FetchReasoningEfforts("test-model", rec.Callback());
+    InfoRecorder rec;
+    client.FetchModelInfo("test-model", rec.Callback());
     EXPECT_FALSE(rec.done());  // not inside the call
     EXPECT_EQ(client.active_requests(), size_t{0});  // a chat request is not meant
     ASSERT_TRUE(RunUntil([&] { return rec.done(); }));
@@ -918,8 +918,8 @@ MINISWE_TEST(Client_FetchReasoningEfforts) {
         server.SendJson(r.connection, status, body);
       });
       ChatCompletionClient client(ConfigFor(server));
-      EffortsRecorder rec;
-      client.FetchReasoningEfforts("test-model", rec.Callback());
+      InfoRecorder rec;
+      client.FetchModelInfo("test-model", rec.Callback());
       ASSERT_TRUE(RunUntil([&] { return rec.done(); }));
       EXPECT_EQ(rec.Values(), std::string("nullopt"));
       Settle();
@@ -933,8 +933,8 @@ MINISWE_TEST(Client_FetchReasoningEfforts) {
       origin.Redirect(r.connection, target.origin() + "/props");
     });
     ChatCompletionClient client(ConfigFor(origin));
-    EffortsRecorder rec;
-    client.FetchReasoningEfforts("test-model", rec.Callback());
+    InfoRecorder rec;
+    client.FetchModelInfo("test-model", rec.Callback());
     ASSERT_TRUE(RunUntil([&] { return rec.done(); }));
     EXPECT_EQ(rec.Values(), std::string("nullopt"));
     Settle();
@@ -967,8 +967,8 @@ MINISWE_TEST(Client_FetchReasoningEfforts) {
       send_more(r.connection);
     });
     ChatCompletionClient client(ConfigFor(server));
-    EffortsRecorder rec;
-    client.FetchReasoningEfforts("test-model", rec.Callback());
+    InfoRecorder rec;
+    client.FetchModelInfo("test-model", rec.Callback());
     ASSERT_TRUE(RunUntil([&] { return rec.done(); }));
     EXPECT_EQ(rec.Values(), std::string("nullopt"));
     EXPECT_TRUE(sent_chunks < 20);  // the client hung up early
@@ -979,11 +979,11 @@ MINISWE_TEST(Client_FetchReasoningEfforts) {
   {  // silence: the answer comes when the time is over, once
     MockServer server;  // never answers
     ClientConfig config = ConfigFor(server);
-    config.reasoning_efforts_timeout = base::Milliseconds(300);
+    config.model_info_timeout = base::Milliseconds(300);
     ChatCompletionClient client(config);
-    EffortsRecorder rec;
+    InfoRecorder rec;
     const base::TimeTicks start = base::TimeTicks::Now();
-    client.FetchReasoningEfforts("test-model", rec.Callback());
+    client.FetchModelInfo("test-model", rec.Callback());
     Settle(base::Milliseconds(100));
     EXPECT_FALSE(rec.done());
     ASSERT_TRUE(RunUntil([&] { return rec.done(); }));
@@ -993,14 +993,14 @@ MINISWE_TEST(Client_FetchReasoningEfforts) {
     EXPECT_EQ(rec.answers, 1);
   }
   // The time that is waited by default.
-  EXPECT_EQ(ClientConfig().reasoning_efforts_timeout, base::Seconds(3));
+  EXPECT_EQ(ClientConfig().model_info_timeout, base::Seconds(3));
   {  // a client that cannot send anything
     MockServer server;
     ClientConfig config = ConfigFor(server);
     config.api_key.clear();
     ChatCompletionClient client(config);
-    EffortsRecorder rec;
-    client.FetchReasoningEfforts("test-model", rec.Callback());
+    InfoRecorder rec;
+    client.FetchModelInfo("test-model", rec.Callback());
     EXPECT_FALSE(rec.done());
     ASSERT_TRUE(RunUntil([&] { return rec.done(); }));
     EXPECT_EQ(rec.Values(), std::string("nullopt"));
@@ -1009,8 +1009,8 @@ MINISWE_TEST(Client_FetchReasoningEfforts) {
   {  // the client goes while the server is silent: one answer, from the destructor
     MockServer server;
     auto client = std::make_unique<ChatCompletionClient>(ConfigFor(server));
-    EffortsRecorder rec;
-    client->FetchReasoningEfforts("test-model", rec.Callback());
+    InfoRecorder rec;
+    client->FetchModelInfo("test-model", rec.Callback());
     ASSERT_TRUE(RunUntil([&] { return !server.requests().empty(); }));
     EXPECT_FALSE(rec.done());
     client.reset();
@@ -1022,8 +1022,8 @@ MINISWE_TEST(Client_FetchReasoningEfforts) {
   {  // and one that has not been sent yet
     MockServer server;
     auto client = std::make_unique<ChatCompletionClient>(ConfigFor(server));
-    EffortsRecorder rec;
-    client->FetchReasoningEfforts("test-model", rec.Callback());
+    InfoRecorder rec;
+    client->FetchModelInfo("test-model", rec.Callback());
     client.reset();
     EXPECT_EQ(rec.answers, 1);
     Settle();
@@ -1035,10 +1035,10 @@ MINISWE_TEST(Client_FetchReasoningEfforts) {
       server.SendJson(r.connection, 200, kProps);
     });
     ChatCompletionClient client(ConfigFor(server));
-    std::vector<std::unique_ptr<EffortsRecorder>> recs;
+    std::vector<std::unique_ptr<InfoRecorder>> recs;
     for (int i = 0; i < 4; ++i) {
-      recs.push_back(std::make_unique<EffortsRecorder>());
-      client.FetchReasoningEfforts("test-model", recs.back()->Callback());
+      recs.push_back(std::make_unique<InfoRecorder>());
+      client.FetchModelInfo("test-model", recs.back()->Callback());
     }
     ASSERT_TRUE(RunUntil([&] {
       for (auto& r : recs) if (!r->done()) return false;

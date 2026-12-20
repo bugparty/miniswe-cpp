@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <vector>
@@ -68,8 +69,8 @@ const char kUsage[] =
     "Usage: miniswe --model=NAME --base-url=URL [--task=TEXT] [options]\n"
     "  --harness=mini|pi       which agent (default mini: the mini-SWE-agent port)\n"
     "  --no-context-files      pi: do not read AGENTS.md and CLAUDE.md files\n"
-    "  --context-window=N      pi: the model's context window in tokens (default 128000;\n"
-    "                          or MINISWE_CONTEXT_WINDOW)\n"
+    "  --context-window=N      pi: the model's context window in tokens (default: what\n"
+    "                          the server says, else 128000; or MINISWE_CONTEXT_WINDOW)\n"
     "  --no-compaction         pi: do not summarize old messages when the window fills up\n"
     "  --thinking=LEVEL        pi: how much the model thinks (or MINISWE_THINKING): default\n"
     "                          (send nothing; the server decides), off, minimal, low, medium,\n"
@@ -472,6 +473,24 @@ int RunAcp(cli::PiAcp& acp) {
   return exit_code;
 }
 
+/// The window of |model| in tokens as the server says it, nullopt if it does not tell within
+/// the time the client waits (3 s). The loop runs meanwhile.
+std::optional<int64_t> ServerContextWindow(openai::ChatCompletionClient& client,
+                                           const std::string& model) {
+  base::RunLoop loop;
+  std::optional<int64_t> window;
+  client.FetchModelInfo(
+      model, base::BindOnce(
+                 [](std::optional<int64_t>* out, base::OnceClosure quit,
+                    std::optional<openai::ModelInfo> info) {
+                   if (info) *out = info->context_window;
+                   std::move(quit).Run();
+                 },
+                 &window, loop.QuitClosure()));
+  loop.Run();
+  return window;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -558,7 +577,8 @@ int main(int argc, char** argv) {
   const std::string window = cl.HasSwitch("context-window")
                                  ? cl.GetSwitchValueASCII("context-window")
                                  : EnvOr("MINISWE_CONTEXT_WINDOW", "");
-  if (pi_harness && (cl.HasSwitch("context-window") || !window.empty()) &&
+  const bool window_given = cl.HasSwitch("context-window") || !window.empty();
+  if (pi_harness && window_given &&
       (!base::StringToInt64(window, &compaction.context_window) || compaction.context_window <= 0))
     return Usage("--context-window (or MINISWE_CONTEXT_WINDOW) needs a positive integer");
   // The variable alone means nothing to the other harness; the option is an error there.
@@ -686,6 +706,15 @@ int main(int argc, char** argv) {
     base::FileDescriptorWatcher watcher(executor.task_runner());
     openai::ChatCompletionClient client(client_config);
     environment::LocalEnvironment environment;
+    // Without --context-window the server says how large its window is. Compaction must not
+    // wait for the 128000 of the default on a server that has less, nor start there on one
+    // that has more. A window that is small leaves room for the reply by its quarter at most.
+    if (pi_harness && !window_given) {
+      if (const std::optional<int64_t> detected = ServerContextWindow(client, model.model)) {
+        compaction.context_window = *detected;
+        compaction.reserve = std::min(compaction.reserve, *detected / 4);
+      }
+    }
     // Declared before the session, which it must outlive.
     std::optional<cli::PiTerminalUi> ui;
     if (use_ui) {

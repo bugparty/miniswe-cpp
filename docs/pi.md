@@ -104,7 +104,7 @@ Exit codes: 0 the agent stopped by itself, 3 a limit, 5 model error, 130 interru
 
 When the conversation grows to within 16384 tokens of the context window, the model is asked to summarize the older messages. From then on it is sent the summary and about the last 20000 tokens unchanged. This is checked before each message of yours and between the steps of a run. If the provider refuses a request as too large, the same is done once and the request sent again.
 
-- **`--context-window=N`** (or `MINISWE_CONTEXT_WINDOW`): the size of the model's window in tokens, 128000 by default. Set it if your model's is smaller: otherwise compaction starts only with an error, and a server that silently drops the beginning is not noticed. With 16384 or less, every step would compact.
+- **`--context-window=N`** (or `MINISWE_CONTEXT_WINDOW`): the size of the model's window in tokens. Without it the program asks the server at the start, for at most 3 seconds: llama-server's `/props` (`n_ctx` of one slot) or OpenRouter's entry of the model (`context_length`); the room kept for the reply is then at most a quarter of the window. A server that does not say leaves 128000. Set it if the server says nothing and your model's window is smaller: otherwise compaction starts only with an error, and a server that silently drops the beginning is not noticed. With 16384 or less, every step would compact (a window the server reports leaves a smaller room for the reply, so a small one still works).
 - **`/compact [focus]`** compacts now; `focus` says what the summary should stress.
 - **`--no-compaction`** turns off the automatic kind.
 

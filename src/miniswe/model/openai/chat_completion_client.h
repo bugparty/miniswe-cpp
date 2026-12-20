@@ -16,7 +16,7 @@
 ///    or RequestHandle::Cancel(); it runs from a later task on the client's sequence,
 ///    except when the client is destroyed: then still-pending completions run
 ///    synchronously inside ~ChatCompletionClient() (with kCancelled), and those
-///    callbacks must not use the client. The same holds for FetchReasoningEfforts(),
+///    callbacks must not use the client. The same holds for FetchModelInfo(),
 ///    whose answer is then nullopt.
 ///  * The delta callback runs on the client's sequence, only before the completion
 ///    callback, and never after the request reached a terminal state.
@@ -50,7 +50,7 @@
 #include "base/types/expected.h"
 #include "miniswe/model/openai/chat_completion_result.h"
 #include "miniswe/model/openai/chat_completion_types.h"
-#include "miniswe/model/openai/reasoning_efforts.h"
+#include "miniswe/model/openai/model_info.h"
 #include "miniswe/transport/http_client.h"
 #include "url/gurl.h"
 
@@ -93,8 +93,8 @@ struct ClientConfig {
   /// After "data: [DONE]" the client waits this long for the server to end the
   /// response (so the connection can be reused) before closing it.
   base::TimeDelta done_grace_period = base::Milliseconds(500);
-  /// Total time FetchReasoningEfforts() waits for the server.
-  base::TimeDelta reasoning_efforts_timeout = base::Seconds(3);
+  /// Total time FetchModelInfo() waits for the server.
+  base::TimeDelta model_info_timeout = base::Seconds(3);
 
   /// Borrowed, optional; must outlive the client.
   raw_ptr<net::URLRequestContext> url_request_context = nullptr;
@@ -118,7 +118,7 @@ class RequestHandle {
 
 using CompletionCallback = base::OnceCallback<void(CompletionResult)>;
 using DeltaCallback = base::RepeatingCallback<void(ChatCompletionDelta)>;
-using ReasoningEffortsCallback = base::OnceCallback<void(std::optional<ReasoningEfforts>)>;
+using ModelInfoCallback = base::OnceCallback<void(std::optional<ModelInfo>)>;
 
 class ChatCompletionClient {
  public:
@@ -137,21 +137,21 @@ class ChatCompletionClient {
 
   /// Asks the server which values of `reasoning_effort` it takes for |model|, with the
   /// credentials and headers of a chat request and for at most
-  /// ClientConfig::reasoning_efforts_timeout. The answer is nullopt after a timeout, an
+  /// ClientConfig::model_info_timeout. The answer is nullopt after a timeout, an
   /// error, a redirect, a body over 1 MB, or a reply that does not tell. |done| runs once,
   /// from a later task, or from the destructor, and then must not use the client. Does not
   /// count in active_requests().
-  void FetchReasoningEfforts(std::string model, ReasoningEffortsCallback done);
+  void FetchModelInfo(std::string model, ModelInfoCallback done);
 
   /// Requests that started and have not reached a terminal state yet.
   size_t active_requests() const { return calls_.size(); }
 
   class Call;  ///< implementation detail
-  class EffortsCall;  ///< implementation detail
+  class InfoCall;  ///< implementation detail
 
  private:
   friend class Call;
-  friend class EffortsCall;
+  friend class InfoCall;
 
   std::unique_ptr<RequestHandle> Begin(ChatCompletionRequest request, bool stream,
                                        DeltaCallback on_delta,
@@ -159,8 +159,7 @@ class ChatCompletionClient {
   void Finished(Call* call, CompletionCallback callback, CompletionResult result);
   void Enqueue(CompletionCallback callback, CompletionResult result);
   void EnqueueClosure(base::OnceClosure closure);
-  void EffortsFinished(EffortsCall* call, ReasoningEffortsCallback done,
-                       std::optional<ReasoningEfforts> result);
+  void InfoFinished(InfoCall* call, ModelInfoCallback done, std::optional<ModelInfo> result);
   void DrainReady();
 
   SEQUENCE_CHECKER(sequence_checker_);
@@ -171,8 +170,8 @@ class ChatCompletionClient {
   uint64_t next_call_id_ = 1;
   std::map<uint64_t, std::unique_ptr<Call>> calls_;
   std::vector<std::unique_ptr<Call>> retired_;
-  std::map<uint64_t, std::unique_ptr<EffortsCall>> efforts_calls_;
-  std::vector<std::unique_ptr<EffortsCall>> retired_efforts_;
+  std::map<uint64_t, std::unique_ptr<InfoCall>> info_calls_;
+  std::vector<std::unique_ptr<InfoCall>> retired_info_;
   std::deque<base::OnceClosure> ready_;
   base::WeakPtrFactory<ChatCompletionClient> weak_factory_{this};
 };

@@ -34,6 +34,7 @@ using miniswe::testing::Bash;
 using miniswe::testing::Calls;
 using miniswe::testing::Hang;
 using miniswe::testing::MockModel;
+using miniswe::testing::MockServer;
 using miniswe::testing::PtyProgram;
 using miniswe::testing::Replies;
 using miniswe::testing::Row;
@@ -119,7 +120,7 @@ struct Rig {
   }
   bool WaitIdle() { return WaitUntil([&] { return Idle(); }, "the agent to be idle"); }
   bool WaitRequests(size_t count) {
-    return WaitUntil([&] { return model.server.requests().size() >= count; },
+    return WaitUntil([&] { return ChatRequests().size() >= count; },
                      std::to_string(count) + " requests");
   }
   bool WaitExit() {
@@ -132,7 +133,7 @@ struct Rig {
   }
 
   // The reply that is held open.
-  int Connection() { return model.server.requests().back().connection; }
+  int Connection() { return ChatRequests().back().connection; }
   void More(const std::string& text) {
     model.Chunk(Connection(), base::DictValue().Set("content", text), "");
   }
@@ -150,8 +151,17 @@ struct Rig {
             "\n\n");
     model.server.EndChunks(Connection());
   }
+  /// The chat requests, in order. The program also asks the server about its model at its
+  /// start (a GET), which is not one.
+  std::vector<MockServer::Request> ChatRequests() {
+    std::vector<MockServer::Request> chat;
+    for (const MockServer::Request& request : model.server.requests()) {
+      if (request.method == "POST") chat.push_back(request);
+    }
+    return chat;
+  }
   /// The text of the request |n| (from 0).
-  std::string Request(size_t n) { return model.server.requests().at(n).body; }
+  std::string Request(size_t n) { return ChatRequests().at(n).body; }
 
   /// For looking at what a test saw: TERMINAL_UI_DUMP=1 shows the screen at the end.
   ~Rig() {
@@ -317,7 +327,7 @@ MINISWE_TEST(TerminalUiFollowUpWithAltEnterAndAltUp) {
   rig.End();
   ASSERT_TRUE(rig.WaitIdle());
   Settle(base::Milliseconds(200));
-  EXPECT_EQ(rig.model.server.requests().size(), static_cast<size_t>(3));
+  EXPECT_EQ(rig.ChatRequests().size(), static_cast<size_t>(3));
   EXPECT_TRUE(rig.Has("> q1"));  // still in the box
   rig.Type("\x03");
   rig.Type("\x04");
@@ -629,7 +639,7 @@ MINISWE_TEST(TerminalUiQueueComesBackAfterAnError) {
   ASSERT_TRUE(rig.WaitFor("Model error:"));
   ASSERT_TRUE(rig.WaitGone("Follow-up: keep me"));
   ASSERT_TRUE(rig.WaitFor("> keep me"));
-  EXPECT_EQ(rig.model.server.requests().size(), static_cast<size_t>(2));
+  EXPECT_EQ(rig.ChatRequests().size(), static_cast<size_t>(2));
   EXPECT_FALSE(Contains(rig.Request(1), "keep me"));
   // Enter now sends it as the answer to the question for the next message.
   rig.model.script = {Text("recovered")};
@@ -650,7 +660,7 @@ MINISWE_TEST(TerminalUiLimitQuestionsNeedAQuietBox) {
   ASSERT_TRUE(rig.WaitFor("Waiting for your answer"));
   rig.tty().Type("\r");  // meant for nothing: the box is a message box
   Settle(base::Milliseconds(300));
-  EXPECT_EQ(rig.model.server.requests().size(), static_cast<size_t>(1));
+  EXPECT_EQ(rig.ChatRequests().size(), static_cast<size_t>(1));
   ASSERT_TRUE(rig.WaitFor("New step limit:"));
   rig.Type("5");
   rig.Type("\r");
@@ -658,7 +668,7 @@ MINISWE_TEST(TerminalUiLimitQuestionsNeedAQuietBox) {
   rig.Type("3");
   rig.Type("\r");
   ASSERT_TRUE(rig.WaitFor("continued"));
-  EXPECT_EQ(rig.model.server.requests().size(), static_cast<size_t>(2));
+  EXPECT_EQ(rig.ChatRequests().size(), static_cast<size_t>(2));
   EXPECT_TRUE(rig.Has("| yolo"));
   rig.Type("\x04");
   ASSERT_TRUE(rig.WaitExit());
@@ -819,7 +829,7 @@ MINISWE_TEST(TerminalUiLongPasteIsAMarkAndSentInFull) {
   // A short paste shows as it is, and never sends.
   rig.Type("\x1b[200~one\ntwo\x1b[201~");
   ASSERT_TRUE(rig.WaitFor("  two"));
-  EXPECT_EQ(rig.model.server.requests().size(), static_cast<size_t>(1));
+  EXPECT_EQ(rig.ChatRequests().size(), static_cast<size_t>(1));
   rig.Type("\x03");
   rig.Type("\x04");
   ASSERT_TRUE(rig.WaitExit());
@@ -1082,6 +1092,9 @@ MINISWE_TEST(TerminalUiCompactIsRefusedWhileBusy) {
 // 10. The menu of the commands
 
 constexpr char kArrow[] = "\xe2\x86\x92 ";
+/// The requests of the program that a server with props counts before any command: it asks
+/// for the size of the model's window at its start.
+constexpr int kStartGets = 1;
 constexpr char kLlamaProps[] =
     R"({"chat_template_caps":{"reasoning_effort_levels":["low","high","xhigh"]}})";
 
@@ -1101,7 +1114,7 @@ bool MenuShown(Rig& rig) {
 /// The bodies of the requests that were chat requests, in order.
 std::vector<std::string> ChatBodies(Rig& rig) {
   std::vector<std::string> bodies;
-  for (const auto& request : rig.model.server.requests()) {
+  for (const auto& request : rig.ChatRequests()) {
     if (request.method == "POST") bodies.push_back(request.body);
   }
   return bodies;
@@ -1289,7 +1302,7 @@ MINISWE_TEST(TerminalUiMenuFastTyping) {
   Settle(base::Milliseconds(300));
   EXPECT_FALSE(MenuShown(rig));
   EXPECT_FALSE(rig.Has("Asking the server..."));
-  EXPECT_TRUE(rig.model.gets <= 2);
+  EXPECT_TRUE(rig.model.gets <= 2 + kStartGets);
   rig.Type("go on");
   rig.Type("\r");
   ASSERT_TRUE(rig.WaitFor("answer two"));
@@ -1361,7 +1374,7 @@ MINISWE_TEST(TerminalUiMenuOffersNoConversationWhileBusy) {
   rig.Type("\x15");
   rig.Type("/thinking ");
   ASSERT_TRUE(rig.WaitFor("low"));
-  EXPECT_EQ(rig.model.gets, 1);
+  EXPECT_EQ(rig.model.gets, 1 + kStartGets);
   rig.Type("\x1b");
   ASSERT_TRUE(rig.WaitUntil([&] { return !MenuShown(rig); }, "the menu to close"));
   EXPECT_TRUE(rig.Has("Working "));
@@ -1672,7 +1685,7 @@ MINISWE_TEST(TerminalUiThinking) {
   rig.Start();
   ASSERT_TRUE(Started(rig));
   EXPECT_FALSE(rig.Has("thinking"));
-  EXPECT_EQ(rig.model.gets, 0);
+  EXPECT_EQ(rig.model.gets, kStartGets);
   rig.Type("/thinking ");
   // The levels of the server, and "default" that sends nothing; one request for all keys.
   ASSERT_TRUE(rig.WaitFor("xhigh"));
@@ -1683,7 +1696,7 @@ MINISWE_TEST(TerminalUiThinking) {
   rig.Type("g");
   ASSERT_TRUE(rig.WaitUntil([&] { return SelectedRow(rig).substr(0, 4) == "high"; },
                             "the high level"));
-  EXPECT_EQ(rig.model.gets, 1);
+  EXPECT_EQ(rig.model.gets, 1 + kStartGets);
   rig.Type("\r");
   ASSERT_TRUE(rig.WaitFor("Thinking: high."));
   ASSERT_TRUE(rig.WaitFor("| confirm | thinking high"));
@@ -1712,7 +1725,7 @@ MINISWE_TEST(TerminalUiThinking) {
   rig.Type("d");
   ASSERT_TRUE(rig.WaitUntil([&] { return SelectedRow(rig).substr(0, 7) == "default"; },
                             "the menu again"));
-  EXPECT_EQ(rig.model.gets, 1);
+  EXPECT_EQ(rig.model.gets, 1 + kStartGets);
   rig.Type("\r");
   ASSERT_TRUE(rig.WaitFor("Thinking: default (the server decides)."));
   ASSERT_TRUE(rig.WaitFor("| confirm"));

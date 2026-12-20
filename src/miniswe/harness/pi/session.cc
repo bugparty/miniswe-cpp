@@ -521,21 +521,21 @@ void Session::ThinkingLevels(base::OnceCallback<void(std::vector<std::string>)> 
   }
   level_waiters_.push_back(std::move(done));
   if (std::exchange(levels_asked_, true)) return;
-  client_->FetchReasoningEfforts(
-      model_name_, base::BindOnce(&Session::OnEfforts, weak_factory_.GetWeakPtr()));
+  client_->FetchModelInfo(
+      model_name_, base::BindOnce(&Session::OnModelInfo, weak_factory_.GetWeakPtr()));
 }
 
 void Session::AnswerLevels(base::OnceCallback<void(std::vector<std::string>)> done) {
   std::move(done).Run(*levels_);
 }
 
-void Session::OnEfforts(std::optional<openai::ReasoningEfforts> efforts) {
+void Session::OnModelInfo(std::optional<openai::ModelInfo> info) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   // A server that does not tell is taken to take them all; a wrong one is refused by the
   // server itself.
   std::vector<std::string> levels = {"default"};
-  if (efforts) {
-    for (const std::string& value : efforts->values) levels.push_back(value == "none" ? "off" : value);
+  if (info && info->values_known) {
+    for (const std::string& value : info->values) levels.push_back(value == "none" ? "off" : value);
   } else {
     levels = AllLevels();
   }

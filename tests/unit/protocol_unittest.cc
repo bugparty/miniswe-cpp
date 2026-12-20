@@ -12,7 +12,7 @@
 #include "miniswe/model/openai/chat_completion_client.h"
 #include "miniswe/model/openai/chat_completion_decoder.h"
 #include "miniswe/model/openai/chat_completion_encoder.h"
-#include "miniswe/model/openai/reasoning_efforts.h"
+#include "miniswe/model/openai/model_info.h"
 #include "miniswe/model/openai/stream_accumulator.h"
 #include "tests/fixtures/stream_fixtures.h"
 #include "tests/test_util.h"
@@ -170,39 +170,39 @@ MINISWE_TEST(Encoder_ReasoningEffort) {
   EXPECT_EQ(typed.Clone().reasoning_effort, std::optional<std::string>("medium"));
 }
 
-MINISWE_TEST(ReasoningEfforts_Urls) {
+MINISWE_TEST(ModelInfo_Urls) {
   const GURL openrouter("https://openrouter.ai/api/v1/chat/completions");
-  EXPECT_EQ(ReasoningEffortsUrl(openrouter, "anthropic/claude-opus").spec(),
+  EXPECT_EQ(ModelInfoUrl(openrouter, "anthropic/claude-opus").spec(),
             std::string("https://openrouter.ai/api/v1/model/anthropic/claude-opus"));
-  EXPECT_EQ(ReasoningEffortsUrl(GURL("https://eu.openrouter.ai/v1/chat/completions?a=1#b"),
+  EXPECT_EQ(ModelInfoUrl(GURL("https://eu.openrouter.ai/v1/chat/completions?a=1#b"),
                                 "m")
                 .spec(),
             std::string("https://eu.openrouter.ai/v1/model/m"));
   // What is not a path character is escaped, and cannot start a query.
-  const GURL odd = ReasoningEffortsUrl(openrouter, "a b?c#d");
+  const GURL odd = ModelInfoUrl(openrouter, "a b?c#d");
   EXPECT_FALSE(odd.has_query());
   EXPECT_FALSE(odd.has_ref());
   EXPECT_EQ(odd.path(), std::string("/api/v1/model/a%20b%3Fc%23d"));
   // Any other server is asked at its root.
-  EXPECT_EQ(ReasoningEffortsUrl(GURL("http://127.0.0.1:8080/v1/chat/completions?x=1"), "m")
+  EXPECT_EQ(ModelInfoUrl(GURL("http://127.0.0.1:8080/v1/chat/completions?x=1"), "m")
                 .spec(),
             std::string("http://127.0.0.1:8080/props"));
-  EXPECT_EQ(ReasoningEffortsUrl(GURL("https://example.com/openrouter.ai/chat/completions"), "m")
+  EXPECT_EQ(ModelInfoUrl(GURL("https://example.com/openrouter.ai/chat/completions"), "m")
                 .spec(),
             std::string("https://example.com/props"));
   // Only openrouter.ai and its subdomains are OpenRouter.
   const GURL lookalike =
-      ReasoningEffortsUrl(GURL("https://notopenrouter.ai/v1/chat/completions"), "m");
+      ModelInfoUrl(GURL("https://notopenrouter.ai/v1/chat/completions"), "m");
   EXPECT_EQ(lookalike.path(), std::string("/props"));
   const GURL suffix =
-      ReasoningEffortsUrl(GURL("https://openrouter.ai.example.com/v1/chat/completions"), "m");
+      ModelInfoUrl(GURL("https://openrouter.ai.example.com/v1/chat/completions"), "m");
   EXPECT_EQ(suffix.path(), std::string("/props"));
 }
 
-std::string Joined(const std::optional<ReasoningEfforts>& efforts) {
-  if (!efforts) return "nullopt";
+std::string Joined(const std::optional<ModelInfo>& info) {
+  if (!info) return "nullopt";
   std::string out;
-  for (const std::string& value : efforts->values) out += (out.empty() ? "" : ",") + value;
+  for (const std::string& value : info->values) out += (out.empty() ? "" : ",") + value;
   return "[" + out + "]";
 }
 
@@ -211,8 +211,8 @@ std::string OpenRouter(const std::string& reasoning) {
          "}}";
 }
 
-MINISWE_TEST(ReasoningEfforts_OpenRouter) {
-  auto parse = [](const std::string& json) { return Joined(ParseReasoningEfforts(Parse(json))); };
+MINISWE_TEST(ModelInfo_OpenRouter) {
+  auto parse = [](const std::string& json) { return Joined(ParseModelInfo(Parse(json))); };
   // The list comes highest first and is turned around; off is there unless mandatory.
   EXPECT_EQ(parse(OpenRouter(R"({"supported_efforts":["xhigh","high","low","minimal"]})")),
             std::string("[none,minimal,low,high,xhigh]"));
@@ -241,8 +241,8 @@ MINISWE_TEST(ReasoningEfforts_OpenRouter) {
   EXPECT_EQ(parse("{}"), std::string("nullopt"));
 }
 
-MINISWE_TEST(ReasoningEfforts_LlamaServer) {
-  auto parse = [](const std::string& json) { return Joined(ParseReasoningEfforts(Parse(json))); };
+MINISWE_TEST(ModelInfo_LlamaServer) {
+  auto parse = [](const std::string& json) { return Joined(ParseModelInfo(Parse(json))); };
   EXPECT_EQ(parse(R"({"chat_template_caps":{"reasoning_effort_levels":["low","high","xhigh"]}})"),
             std::string("[none,low,high,xhigh]"));
   EXPECT_EQ(parse(R"({"chat_template_caps":{"reasoning_effort_levels":["xhigh","low","bogus"]},
@@ -256,6 +256,47 @@ MINISWE_TEST(ReasoningEfforts_LlamaServer) {
             std::string("nullopt"));
   EXPECT_EQ(parse(R"({"chat_template_caps":[]})"), std::string("nullopt"));
   EXPECT_EQ(parse(R"({"model_path":"x"})"), std::string("nullopt"));
+}
+
+/// The window of the reply: a number, "none" if the reply tells nothing, "no window" if it
+/// tells the values only.
+std::string WindowOf(const std::string& json) {
+  const std::optional<ModelInfo> info = ParseModelInfo(Parse(json));
+  if (!info) return "none";
+  return info->context_window ? std::to_string(*info->context_window) : "no window";
+}
+
+MINISWE_TEST(ModelInfo_ContextWindow) {
+  // llama-server: what one slot has.
+  EXPECT_EQ(WindowOf(R"({"default_generation_settings":{"n_ctx":262144}})"), std::string("262144"));
+  // With the values in the same reply, which stay what they were.
+  const std::string both =
+      R"({"chat_template_caps":{"reasoning_effort_levels":["low"]},
+          "default_generation_settings":{"n_ctx":8192}})";
+  EXPECT_EQ(WindowOf(both), std::string("8192"));
+  EXPECT_EQ(Joined(ParseModelInfo(Parse(both))), std::string("[none,low]"));
+  // Only the window: the values are not known, which is not the same as none.
+  const std::optional<ModelInfo> only =
+      ParseModelInfo(Parse(R"({"default_generation_settings":{"n_ctx":4096}})"));
+  ASSERT_TRUE(only.has_value());
+  EXPECT_FALSE(only->values_known);
+  // OpenRouter: context_length of the model, with or without the reasoning part.
+  EXPECT_EQ(WindowOf(R"({"data":{"id":"a/b","context_length":128000}})"), std::string("128000"));
+  EXPECT_EQ(WindowOf(OpenRouter(R"({"supported_efforts":["low"]})")), std::string("no window"));
+  const std::optional<ModelInfo> router = ParseModelInfo(
+      Parse(R"({"data":{"id":"a/b","context_length":1000000,"reasoning":{"mandatory":true}}})"));
+  ASSERT_TRUE(router.has_value());
+  EXPECT_TRUE(router->values_known);
+  EXPECT_EQ(*router->context_window, 1000000);
+  // What is not a positive whole number is no window; with nothing else the reply tells
+  // nothing.
+  for (const char* bad : {"0", "-1", "1.5", "\"8192\"", "null", "true", "1e300", "[]"}) {
+    EXPECT_EQ(WindowOf(std::string(R"({"default_generation_settings":{"n_ctx":)") + bad + "}}"),
+              std::string("none"));
+  }
+  EXPECT_EQ(WindowOf(R"({"default_generation_settings":[]})"), std::string("none"));
+  // OpenRouter's reply without a reasoning part tells the values (none), but no window.
+  EXPECT_EQ(WindowOf(R"({"data":{"id":"a/b","context_length":0}})"), std::string("no window"));
 }
 
 MINISWE_TEST(Encoder_ExtraBodyIsMergedButNeverOverwrites) {
