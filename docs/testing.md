@@ -45,6 +45,7 @@ They need `/bin/bash` and util-linux `setsid`; no root, network or Docker. The t
 
 | Program | Coverage |
 | --- | --- |
+| `async_unittests` | the coroutine layer: lazy start, posted resume and done, nested await, soft stop, `waiting()` until the result is consumed, hard stop of a result / answer / sleep / `AwaitAll`, a user answer that resumes at once, a million awaits that complete at once |
 | `agent_unittests` | observation and format-error texts against Jinja's output, tool-call validation, submission detection, output decoding, templates, terminal sanitizing |
 | `agent_integration_tests` | real client and `LocalEnvironment` against a scripted mock model: fixing a bug in a temporary repository and running its test, history sent to the model, trajectory, format errors, step and cost limits, command timeout, model retries, cancellation, destruction, and the interactive modes with scripted answers. Needs `MINISWE_INTEGRATION_TESTS` |
 

@@ -3,15 +3,15 @@
 
 /// @file
 /// C++ port of mini-swe-agent's agents/default.py. The method names follow the original;
-/// Python's synchronous calls become continuations and its exceptions become Flow.
+/// the sequential loop is a coroutine, and upstream's exceptions become Flow.
 
 #ifndef MINISWE_HARNESS_MINI_DEFAULT_AGENT_H_
 #define MINISWE_HARNESS_MINI_DEFAULT_AGENT_H_
 
 #include <map>
-#include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/files/file_path.h"
@@ -20,9 +20,10 @@
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
 #include "base/time/time.h"
-#include "base/timer/timer.h"
 #include "base/types/expected.h"
 #include "base/values.h"
+#include "miniswe/async/stop_signal.h"
+#include "miniswe/async/task.h"
 #include "miniswe/environment/environment.h"
 #include "miniswe/harness/mini/default_templates.h"
 #include "miniswe/harness/mini/toolcall.h"
@@ -52,6 +53,7 @@ struct Flow {
     kFormatError,
     kUserMessage,  ///< rejection, interruption, new task
     kInterrupted,  ///< internal: Interrupt() stopped the current operation
+    kCancelled,    ///< end of input: the run ends with exit_status Cancelled
   };
   Kind kind = Kind::kExit;
   base::ListValue messages;
@@ -96,62 +98,50 @@ class DefaultAgent {
   const std::string& save_error() const { return save_error_; }
 
  protected:
-  using QueryCallback = base::OnceCallback<void(base::expected<base::DictValue, Flow>)>;
-  using StepCallback = base::OnceCallback<void(std::optional<Flow>)>;
-  using OutputsCallback = base::OnceCallback<void(std::vector<CommandOutput>, std::optional<Flow>)>;
-
   /// One turn of the agent: Query(), then ExecuteActions() on the reply. Upstream's
   /// `execute_actions(query())`.
-  ///
-  /// |done| runs once, when the turn is over: with no value if the commands ran normally,
-  /// with a Flow if something else ends the turn (limits, an interruption, a format or
-  /// model error, a submission). The caller is OnStepDone(), which saves the history and
-  /// queues the next turn.
-  ///
-  /// Usually returns while the model request is still on its way.
-  virtual void Step(StepCallback done);
+  async::Task<std::optional<Flow>> Step();
 
   /// Gets the model's next reply.
   ///
   /// Checks the step, cost and time limits, then sends the history to the model, retrying
-  /// transient errors with backoff. |done| runs once with either the reply, already added
-  /// to the history and holding the commands in `extra.actions`, or a Flow saying why
-  /// there is none.
-  ///
-  /// |done| normally runs later, from the event loop, and is kept in pending_query_ until
-  /// then. If a limit is already reached it runs at once, before Query() returns.
-  virtual void Query(QueryCallback done);
+  /// transient errors with backoff. Returns either the reply, already added to the
+  /// history and holding the commands in `extra.actions`, or a Flow saying why there is
+  /// none.
+  virtual async::Task<base::expected<base::DictValue, Flow>> Query();
 
-  virtual void ExecuteActions(base::DictValue message, StepCallback done);
+  virtual async::Task<std::optional<Flow>> ExecuteActions(base::DictValue message);
   virtual void AddMessages(base::ListValue messages);
   virtual std::string AgentType() const;
 
   void AddMessage(base::DictValue message);
-  /// Runs the actions one after another; stops at a submission or an interruption.
-  void RunActions(std::vector<Action> actions, OutputsCallback done);
   /// One observation per action; actions without output are marked as not executed.
   void AddObservations(const base::DictValue& message, const std::vector<CommandOutput>& outputs);
   static std::vector<Action> ActionsOf(const base::DictValue& message);
 
-  /// Invalidated by Cancel(), so no continuation of a cancelled run does anything.
-  base::WeakPtr<DefaultAgent> StepWeakPtr() { return step_factory_.GetWeakPtr(); }
-  /// Stops the running model request, backoff wait or command; its continuation then
-  /// receives Flow::kInterrupted. Returns false if nothing is running.
-  bool InterruptCurrentOperation();
-  void StopCurrentOperation();
+  /// Runs the actions one after another; stops at a submission or an interruption.
+  /// Does not add observations.
+  async::Task<std::pair<std::vector<CommandOutput>, std::optional<Flow>>> RunActions(
+      std::vector<Action> actions);
+
+  /// Destroys the run coroutine, if any, while the members it uses are still alive.
+  void ResetRun();
 
   AgentConfig config_;
   SEQUENCE_CHECKER(sequence_checker_);
+  /// Soft stop of the current model request, retry wait or command. Empty between steps.
+  std::optional<async::StopSignal> operation_;
 
  private:
   base::DictValue Info() const;  ///< the "info" object of the trajectory
-  void DoStep();
-  void OnStepDone(std::optional<Flow> flow);
+  async::Task<void> RunLoop();
+  /// Records |flow| and saves. True when the last message is an exit.
+  bool RecordStep(std::optional<Flow> flow);
   void Finish();
-  void SendQuery();
-  void OnResponse(openai::CompletionResult result);
-  void RunNextAction();
-  void OnCommandDone(environment::CommandResult result);
+  openai::ChatCompletionRequest BuildRequest() const;
+  std::optional<Flow> ReachedLimit() const;
+  base::TimeDelta Backoff(int attempt) const;
+  base::expected<base::DictValue, Flow> UseReply(openai::CompletionResult result);
 
   const raw_ptr<openai::ChatCompletionClient> client_;
   const raw_ptr<environment::Environment> environment_;
@@ -165,33 +155,19 @@ class DefaultAgent {
   std::map<std::string, std::string> template_vars_;
   RunCallback on_done_;
   bool running_ = false;
-  bool interrupted_ = false;
   double cost_ = 0;
   bool cost_reported_ = false;
   int64_t prompt_tokens_ = 0;
   int64_t completion_tokens_ = 0;
   int n_calls_ = 0;
   int n_consecutive_format_errors_ = 0;
-  int attempt_ = 0;
   const base::TimeTicks start_time_ = base::TimeTicks::Now();
   std::string save_error_;
 
-  /// The |done| of the Query() in progress: whom to tell when the model has answered.
-  /// Empty when no query is running.
-  ///
-  /// Set by Query() and run exactly once: by OnResponse() with the reply or the failure,
-  /// or by InterruptCurrentOperation() while waiting to retry. Cancel() drops it unrun.
-  QueryCallback pending_query_;
-  std::unique_ptr<openai::RequestHandle> request_;
-  base::OneShotTimer retry_timer_;
-
-  std::vector<Action> actions_;
-  std::vector<CommandOutput> outputs_;
-  OutputsCallback pending_outputs_;
-  environment::CommandRequest running_command_;
-  std::unique_ptr<environment::ExecutionHandle> command_handle_;
-
-  base::WeakPtrFactory<DefaultAgent> step_factory_{this};
+  base::WeakPtrFactory<DefaultAgent> weak_factory_{this};
+  /// Declared last so that, if the destructor body did not reset it, it is destroyed
+  /// before the members the coroutine uses.
+  async::Task<void> run_;
 };
 
 }  // namespace miniswe::mini

@@ -10,6 +10,21 @@ Current milestone: M3 implemented, in review; M2 in review. Build: Release and D
 
 **Remaining work:** merge M2 and M3; live runs on realistic tasks; M4-M10 (see ROADMAP.md); verify model providers other than OpenRouter.
 
+## Coroutines, step 1, 2026-12-20
+
+Step 1 of the coroutine design: `src/miniswe/async/` and a rewrite of `mini::DefaultAgent` and `mini::InteractiveAgent` ([ADR 0008](docs/adr/0008-coroutines-for-the-agent-loops.md)). `pi::Agent` and `pi::Session` are unchanged. The existing agent tests were not edited. `DestroyingARunningAgentReportsCancelled` still sees the completion before `reset()` returns.
+
+All 13 test programs passed in Release, Debug, ASan with leak detection and UBSan on this host:
+
+| Program | Cases |
+| --- | --- |
+| `async_unittests` | 16 |
+| `agent_unittests` | 18 |
+| `agent_integration_tests` | 20 |
+| the other ten programs | 42, 19, 49, 56, 12, 43, 32, 148, 45, 60 |
+
+Release `miniswe`, not stripped: 30442512 bytes before, 30482632 bytes after. The two agent sources: 1119 lines before, 975 after. The layer is 720 lines, including comments. Sanitizers do not instrument the prebuilt Foundation. Not checked: a live model, or whether the loop is easier to follow; that is for the owner to judge.
+
 | Milestone | Reported | Confirmed here |
 | --- | --- | --- |
 | M0 | complete | The v0.1.1 release package downloads, links and runs on this host. Its own acceptance gate was not re-run for this repository |
