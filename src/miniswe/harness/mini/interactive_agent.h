@@ -47,24 +47,20 @@ class InteractiveAgent : public DefaultAgent {
   Mode mode() const { return options_.mode; }
 
  protected:
-  void Query(QueryCallback done) override;
-  void ExecuteActions(base::DictValue message, StepCallback done) override;
+  async::Task<base::expected<base::DictValue, Flow>> Query() override;
+  async::Task<std::optional<Flow>> ExecuteActions(base::DictValue message) override;
   void AddMessages(base::ListValue messages) override;
   std::string AgentType() const override;
 
  private:
-  using Input = base::OnceCallback<void(std::string)>;
-
   void Notice(std::string text);
 
   /// Prompts, handling /h and the mode switches /u /c /y (which are returned).
-  void Ask(std::string prompt, Input then);
-  void OnAnswer(std::string prompt, Input then, std::optional<std::string> line);
-  void QueryModel(QueryCallback done);
-  void AskForComment(base::OnceCallback<void(Flow)> then);
-  void FinishActions(base::DictValue message, StepCallback done,
-                     std::vector<CommandOutput> outputs, std::optional<Flow> flow);
-  void ConfirmExit(Flow submitted, StepCallback done);
+  /// nullopt: end of input.
+  async::Task<std::optional<std::string>> Ask(std::string prompt);
+  async::Task<base::expected<base::DictValue, Flow>> QueryModel();
+  async::Task<Flow> AskForComment();
+  async::Task<std::optional<Flow>> ConfirmExit(Flow submitted);
 
   InteractiveOptions options_;
   const harness::UserIO io_;

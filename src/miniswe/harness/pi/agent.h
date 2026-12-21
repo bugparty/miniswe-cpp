@@ -22,8 +22,10 @@
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
 #include "base/time/time.h"
-#include "base/timer/timer.h"
+#include "base/types/expected.h"
 #include "base/values.h"
+#include "miniswe/async/stop_signal.h"
+#include "miniswe/async/task.h"
 #include "miniswe/harness/pi/compaction.h"
 #include "miniswe/harness/pi/tool.h"
 #include "miniswe/model/openai/chat_completion_client.h"
@@ -182,70 +184,77 @@ class Agent {
   const std::string& save_error() const { return save_error_; }
 
  private:
-  /// The summary requests of one compaction.
-  struct Compaction {
-    enum class Kind { kThreshold, kOverflow, kManual };
-    Kind kind = Kind::kThreshold;
-    CompactionPlan plan;
-    std::vector<std::string> prompts;
-    std::vector<std::string> replies;
-    double cost = 0;
-    std::optional<std::string> prompt;  ///< kThreshold: the message that waits for the turn
-  };
+  enum class CompactionKind { kThreshold, kOverflow, kManual };
 
+  /// One tool call of the current reply, while it is prepared and run.
   struct Call {
     std::string id;
     std::string name;
     std::string arguments;
     raw_ptr<Tool> tool = nullptr;
     base::DictValue checked;
-    std::unique_ptr<ToolExecution> execution;
     std::optional<ToolResult> result;
   };
 
+  /// Allowed calls of one reply, shared by the workers that run them.
+  struct ToolRun {
+    std::vector<Call> calls;
+    std::deque<size_t> ready;
+  };
+
   void Start(DoneCallback done, std::optional<std::string> prompt);
-  void NextTurn(std::optional<std::string> prompt);
-  void BeginTurn(std::optional<std::string> prompt);
+  /// Destroys the run coroutine, if any, while the members it uses are still alive.
+  void ResetRun();
+  bool Stopped() const { return stop_ && stop_->stopped(); }
+  async::StopSignal* Stop() { return stop_ ? &*stop_ : nullptr; }
+
+  async::Task<void> RunLoop(std::optional<std::string> prompt);
+  /// One turn. Empty when the run goes on.
+  async::Task<std::optional<RunResult>> Turn(std::optional<std::string> prompt);
+  async::Task<std::optional<RunResult>> Ask(bool count_step);
+  async::Task<openai::CompletionResult> Stream(openai::ChatCompletionRequest request,
+                                               bool deltas);
+  async::Task<std::optional<RunResult>> UseReply(openai::CompletionResult result);
+  async::Task<std::optional<RunResult>> OnAskFailure(openai::ChatError error,
+                                                     openai::CompletionResult result,
+                                                     int* retries);
+  async::Task<std::optional<RunResult>> RecoverOverflow(openai::CompletionResult result,
+                                                        std::string text);
+  async::Task<bool> WaitRetry(const openai::ChatError& error, const std::string& text,
+                              int* retries);
+  async::Task<std::optional<RunResult>> RunCalls(std::vector<Call> calls, bool truncated);
+  async::Task<void> PrepareCalls(ToolRun* run);
+  async::Task<void> RunOneTool(ToolRun* run);
+  async::Task<void> CompactLoop(std::string focus);
+  /// Summarizes |plan|. The history changes only on success.
+  async::Task<base::expected<void, std::string>> CompactHistory(CompactionKind kind,
+                                                                std::string focus,
+                                                                CompactionPlan plan);
+
   /// The limit that is reached, if any. Steps are not counted for a request that repeats
   /// one that did not fit.
   std::optional<RunResult::Status> ReachedLimit(bool with_steps) const;
-  void SendRequest();
   void OnDelta(openai::ChatCompletionDelta delta);
-  void OnResponse(openai::CompletionResult result);
-  void OnFailure(const openai::ChatError& error, const openai::CompletionResult& result);
-  void OnOverflow(const openai::CompletionResult& result, const std::string& text);
-  /// Runs |resend| after a delay that grows with each retry. Tells kRetry.
-  void ScheduleRetry(const openai::ChatError& error, const std::string& text,
-                     base::OnceClosure resend);
+  void OnToolUpdate(std::string id, std::string name, const std::string& text);
+  /// Hands an approval to the awaiter. Bound to |approval_factory_|, so Abort() cancels
+  /// the reply the session still holds and a late check asks nothing.
+  void OnApprovalReply(base::OnceCallback<void(Approval)> reply, Approval approval);
   /// Adds the usage of a reply to the totals; returns its cost.
   double AddUsage(const std::optional<openai::Usage>& usage);
-
-  void StartCompaction(Compaction::Kind kind, const std::string& focus, CompactionPlan plan,
-                       std::optional<std::string> prompt);
-  void StartManualCompaction(const std::string& focus);
-  void SendSummary();
-  void OnSummaryResponse(openai::CompletionResult result);
-  void AbortCompaction();
-  void FinishCompaction(bool ok, const std::string& error);
-  void FinishManual();
   int64_t ToolTokens();
   int OutputLimit() const;
-  void EndAbortedTurn();
-  void PrepareCalls();
-  void OnApproval(size_t index, Approval approval);
-  void StartTools();
-  void OnUpdate(size_t index, const std::string& text);
-  void OnResult(size_t index, ToolResult result);
-  void FinishCall(size_t index, ToolResult result);
-  void FinishTools();
-  void EndTurn(bool had_calls);
+  void FinishCall(Call* call, ToolResult result);
+  void AddToolResults(const std::vector<Call>& calls);
+  std::optional<RunResult> EndTurn(bool had_calls);
   void Finish(RunResult result);
+  void FinishManual();
 
   void AddUser(const std::string& text);
   void AddMessage(base::DictValue message, bool started = false);
   void Emit(const Event& event);
   void Emit(Event::Type type);
   void Save(const char* exit_status);
+  openai::ChatCompletionRequest ModelRequest() const;
 
   const raw_ptr<openai::ChatCompletionClient> client_;
   const openai::ChatCompletionRequest model_;
@@ -274,23 +283,19 @@ class Agent {
   // Of the run in progress.
   DoneCallback done_;
   base::OnceClosure manual_done_;  ///< of Compact(), instead of |done_|
-  std::optional<Compaction> compaction_;
   bool running_ = false;
-  bool aborted_ = false;
-  int retries_ = 0;
   bool reply_started_ = false;  ///< kMessageStart of the reply was sent
-  std::unique_ptr<openai::RequestHandle> request_;
-  base::OneShotTimer retry_timer_;
-  std::vector<Call> calls_;
-  size_t next_to_prepare_ = 0;
-  std::deque<size_t> ready_;  ///< allowed calls that have not started
-  size_t running_tools_ = 0;
-  bool awaiting_approval_ = false;
-  int64_t next_call_id_ = 0;  ///< for calls that the provider gave no id
+  int64_t next_call_id_ = 0;    ///< for calls that the provider gave no id
+  /// Soft stop of the current run. Empty when not running.
+  std::optional<async::StopSignal> stop_;
 
   SEQUENCE_CHECKER(sequence_checker_);
+  /// Invalidated by Abort(), so a session check that finishes later sees a cancelled reply.
   base::WeakPtrFactory<Agent> approval_factory_{this};
   base::WeakPtrFactory<Agent> run_factory_{this};  ///< invalidated when a run ends
+  /// Declared last so that, if the destructor body did not reset it, it is destroyed
+  /// before the members the coroutine uses.
+  async::Task<void> run_;
 };
 
 }  // namespace miniswe::pi

@@ -6,10 +6,10 @@
 #include <cstdio>
 #include <utility>
 
-#include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
+#include "miniswe/async/await.h"
 #include "miniswe/harness/common/sanitize.h"
 #include "miniswe/harness/common/shell_command.h"
 
@@ -34,6 +34,12 @@ Flow UserFlow(const std::string& content, const std::string& type) {
                            .Set("role", "user")
                            .Set("content", content)
                            .Set("extra", base::DictValue().Set("interrupt_type", type)));
+  return flow;
+}
+
+Flow CancelledFlow() {
+  Flow flow;
+  flow.kind = Flow::Kind::kCancelled;
   return flow;
 }
 
@@ -99,7 +105,10 @@ InteractiveAgent::InteractiveAgent(openai::ChatCompletionClient* client,
       options_(options),
       io_(std::move(io)) {}
 
-InteractiveAgent::~InteractiveAgent() = default;
+InteractiveAgent::~InteractiveAgent() {
+  // |io_| is destroyed after this body and before ~DefaultAgent.
+  ResetRun();
+}
 
 std::string InteractiveAgent::AgentType() const {
   return "miniswe.agent.InteractiveAgent";
@@ -108,7 +117,11 @@ std::string InteractiveAgent::AgentType() const {
 void InteractiveAgent::Interrupt() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!running()) return;
-  if (!InterruptCurrentOperation()) Cancel();
+  if (operation_ && operation_->waiting()) {
+    operation_->Stop();
+    return;
+  }
+  Cancel();
 }
 
 void InteractiveAgent::AddMessages(base::ListValue messages) {
@@ -143,215 +156,138 @@ void InteractiveAgent::Notice(std::string text) {
   io_.print.Run(display);
 }
 
-void InteractiveAgent::Ask(std::string prompt, Input then) {
-  io_.ask.Run(prompt,
-              base::BindOnce(
-                  [](base::WeakPtr<DefaultAgent> self, std::string prompt, Input then,
-                     std::optional<std::string> line) {
-                    if (self)
-                      static_cast<InteractiveAgent*>(self.get())->OnAnswer(
-                          std::move(prompt), std::move(then), std::move(line));
-                  },
-                  StepWeakPtr(), prompt, std::move(then)));
-}
-
-void InteractiveAgent::OnAnswer(std::string prompt, Input then, std::optional<std::string> line) {
-  if (!line) {
-    Cancel();  // nobody to answer: never assume consent
-    return;
-  }
-  line = harness::DecodeOutput(*line);
-  if (*line == "/h") {
-    Notice(std::string("Current mode: ") + ModeName(options_.mode) +
-                  "\n/y to switch to yolo mode (execute LM commands without confirmation)"
-                  "\n/c to switch to confirmation mode (ask for confirmation before executing LM commands)"
-                  "\n/u to switch to human mode (execute commands issued by the user)\n");
-    Ask(std::move(prompt), std::move(then));
-    return;
-  }
-  if (std::optional<Mode> mode = ModeCommand(*line)) {
-    if (*mode == options_.mode) {
-      Ask(std::string("Already in ") + ModeName(options_.mode) + " mode.\n" + prompt, std::move(then));
-      return;
-    }
-    options_.mode = *mode;
-    Notice(std::string("Switched to ") + ModeName(options_.mode) + " mode.\n");
-  }
-  std::move(then).Run(std::move(*line));
-}
-
-void InteractiveAgent::Query(QueryCallback done) {
-  if (options_.mode != Mode::kHuman) {
-    QueryModel(std::move(done));
-    return;
-  }
-  Ask("> ", base::BindOnce(
-                [](InteractiveAgent* self, QueryCallback done, std::string command) {
-                  if (command == "/y" || command == "/c") {
-                    self->QueryModel(std::move(done));
-                    return;
-                  }
-                  base::DictValue message =
-                      base::DictValue()
-                          .Set("role", "user")
-                          .Set("content", "User command: \n```bash\n" + command + "\n```")
-                          .Set("extra", base::DictValue().Set(
-                                            "actions", base::ListValue().Append(
-                                                           base::DictValue().Set("command", command))));
-                  self->AddMessage(message.Clone());
-                  std::move(done).Run(std::move(message));
-                },
-                base::Unretained(this), std::move(done)));  // only run while |this| lives
-}
-
-void InteractiveAgent::QueryModel(QueryCallback done) {
-  DefaultAgent::Query(base::BindOnce(
-      [](base::WeakPtr<DefaultAgent> weak, QueryCallback done,
-         base::expected<base::DictValue, Flow> result) {
-        if (!weak) return;
-        InteractiveAgent* self = static_cast<InteractiveAgent*>(weak.get());
-        if (result.has_value()) {
-          std::move(done).Run(std::move(result));
-          return;
-        }
-        if (result.error().kind == Flow::Kind::kInterrupted) {
-          self->AskForComment(base::BindOnce(
-              [](QueryCallback done, Flow flow) {
-                std::move(done).Run(base::unexpected(std::move(flow)));
-              },
-              std::move(done)));
-          return;
-        }
-        // Step and cost limits can be raised at a terminal; a time limit cannot.
-        const base::ListValue& messages = result.error().messages;
-        const bool limits =
-            result.error().kind == Flow::Kind::kExit && !messages.empty() &&
-            messages.front().GetDict().FindString("content") &&
-            *messages.front().GetDict().FindString("content") == "LimitsExceeded";
-        if (!limits || !self->options_.prompt_for_new_limits) {
-          std::move(done).Run(std::move(result));
-          return;
-        }
-        char text[200];
-        std::snprintf(text, sizeof(text),
-                      "Limits exceeded. Limits: %d steps, $%g.\nCurrent spend: %d steps, $%.2f.\n",
-                      self->config_.step_limit, self->config_.cost_limit, self->n_calls(),
-                      self->cost());
-        self->Notice(text);
-        self->Ask("New step limit: ", base::BindOnce(
-            [](InteractiveAgent* self, QueryCallback done, Flow stop, std::string steps) {
-              int step_limit = 0;
-              if (!base::StringToInt(Trim(steps), &step_limit)) {
-                std::move(done).Run(base::unexpected(std::move(stop)));
-                return;
-              }
-              self->Ask("New cost limit: ", base::BindOnce(
-                  [](InteractiveAgent* self, QueryCallback done, Flow stop, int step_limit,
-                     std::string cost) {
-                    double cost_limit = 0;
-                    if (!base::StringToDouble(Trim(cost), &cost_limit)) {
-                      std::move(done).Run(base::unexpected(std::move(stop)));
-                      return;
-                    }
-                    self->config_.step_limit = step_limit;
-                    self->config_.cost_limit = cost_limit;
-                    self->QueryModel(std::move(done));
-                  },
-                  base::Unretained(self), std::move(done), std::move(stop), step_limit));
+async::Task<std::optional<std::string>> InteractiveAgent::Ask(std::string prompt) {
+  for (;;) {
+    std::optional<std::optional<std::string>> answer =
+        co_await async::AwaitUserAnswer<std::optional<std::string>>(
+            [this, prompt](base::OnceCallback<void(std::optional<std::string>)> done) {
+              io_.ask.Run(prompt, std::move(done));
             },
-            base::Unretained(self), std::move(done), std::move(result.error())));
-      },
-      StepWeakPtr(), std::move(done)));
+            nullptr);
+    std::optional<std::string> line = answer.value_or(std::nullopt);
+    if (!line) co_return std::nullopt;
+    line = harness::DecodeOutput(*line);
+    if (*line == "/h") {
+      Notice(std::string("Current mode: ") + ModeName(options_.mode) +
+                    "\n/y to switch to yolo mode (execute LM commands without confirmation)"
+                    "\n/c to switch to confirmation mode (ask for confirmation before executing LM commands)"
+                    "\n/u to switch to human mode (execute commands issued by the user)\n");
+      continue;
+    }
+    if (std::optional<Mode> mode = ModeCommand(*line)) {
+      if (*mode == options_.mode) {
+        prompt = std::string("Already in ") + ModeName(options_.mode) + " mode.\n" + prompt;
+        continue;
+      }
+      options_.mode = *mode;
+      Notice(std::string("Switched to ") + ModeName(options_.mode) + " mode.\n");
+    }
+    co_return *line;
+  }
 }
 
-void InteractiveAgent::AskForComment(base::OnceCallback<void(Flow)> then) {
-  Ask("\n\nInterrupted. Type a comment/command (/h for available commands)\n> ",
-      base::BindOnce(
-          [](base::OnceCallback<void(Flow)> then, std::string input) {
-            std::string comment = Trim(input);
-            if (comment.empty() || ModeCommand(comment)) comment = "Temporary interruption caught.";
-            std::move(then).Run(UserFlow("Interrupted by user: " + comment, "UserInterruption"));
-          },
-          std::move(then)));
+async::Task<base::expected<base::DictValue, Flow>> InteractiveAgent::Query() {
+  if (options_.mode != Mode::kHuman) co_return co_await QueryModel();
+  std::optional<std::string> command = co_await Ask("> ");
+  if (!command) co_return base::unexpected(CancelledFlow());
+  if (*command == "/y" || *command == "/c") co_return co_await QueryModel();
+  base::DictValue message =
+      base::DictValue()
+          .Set("role", "user")
+          .Set("content", "User command: \n```bash\n" + *command + "\n```")
+          .Set("extra", base::DictValue().Set(
+                            "actions", base::ListValue().Append(
+                                           base::DictValue().Set("command", *command))));
+  AddMessage(message.Clone());
+  co_return message;
 }
 
-void InteractiveAgent::ExecuteActions(base::DictValue message, StepCallback done) {
+async::Task<base::expected<base::DictValue, Flow>> InteractiveAgent::QueryModel() {
+  for (;;) {
+    base::expected<base::DictValue, Flow> result = co_await DefaultAgent::Query();
+    if (result.has_value()) co_return result;
+    if (result.error().kind == Flow::Kind::kInterrupted) {
+      Flow comment = co_await AskForComment();
+      co_return base::unexpected(std::move(comment));
+    }
+    // Step and cost limits can be raised at a terminal; a time limit cannot.
+    const base::ListValue& messages = result.error().messages;
+    const bool limits =
+        result.error().kind == Flow::Kind::kExit && !messages.empty() &&
+        messages.front().GetDict().FindString("content") &&
+        *messages.front().GetDict().FindString("content") == "LimitsExceeded";
+    if (!limits || !options_.prompt_for_new_limits) co_return result;
+    char text[200];
+    std::snprintf(text, sizeof(text),
+                  "Limits exceeded. Limits: %d steps, $%g.\nCurrent spend: %d steps, $%.2f.\n",
+                  config_.step_limit, config_.cost_limit, n_calls(), cost());
+    Notice(text);
+    std::optional<std::string> steps = co_await Ask("New step limit: ");
+    if (!steps) co_return base::unexpected(CancelledFlow());
+    int step_limit = 0;
+    if (!base::StringToInt(Trim(*steps), &step_limit)) co_return result;
+    std::optional<std::string> cost = co_await Ask("New cost limit: ");
+    if (!cost) co_return base::unexpected(CancelledFlow());
+    double cost_limit = 0;
+    if (!base::StringToDouble(Trim(*cost), &cost_limit)) co_return result;
+    config_.step_limit = step_limit;
+    config_.cost_limit = cost_limit;
+  }
+}
+
+async::Task<Flow> InteractiveAgent::AskForComment() {
+  std::optional<std::string> input =
+      co_await Ask("\n\nInterrupted. Type a comment/command (/h for available commands)\n> ");
+  if (!input) co_return CancelledFlow();
+  std::string comment = Trim(*input);
+  if (comment.empty() || ModeCommand(comment)) comment = "Temporary interruption caught.";
+  co_return UserFlow("Interrupted by user: " + comment, "UserInterruption");
+}
+
+async::Task<std::optional<Flow>> InteractiveAgent::ExecuteActions(base::DictValue message) {
   const std::vector<Action> actions = ActionsOf(message);
-  auto run = [](InteractiveAgent* self, base::DictValue message, StepCallback done) {
-    std::vector<Action> actions = ActionsOf(message);
-    self->RunActions(std::move(actions),
-                     base::BindOnce(
-                         [](base::WeakPtr<DefaultAgent> weak, base::DictValue message,
-                            StepCallback done, std::vector<CommandOutput> outputs,
-                            std::optional<Flow> flow) {
-                           if (weak)
-                             static_cast<InteractiveAgent*>(weak.get())->FinishActions(
-                                 std::move(message), std::move(done), std::move(outputs),
-                                 std::move(flow));
-                         },
-                         self->StepWeakPtr(), std::move(message), std::move(done)));
-  };
-  if (options_.mode != Mode::kConfirm || actions.empty()) {
-    run(this, std::move(message), std::move(done));
-    return;
+  if (options_.mode == Mode::kConfirm && !actions.empty()) {
+    const std::string prompt = "Execute " + std::to_string(actions.size()) +
+                               " action(s)? Enter to confirm, type comment to reject, or /h to show "
+                               "available commands\n> ";
+    std::optional<std::string> input = co_await Ask(prompt);
+    if (!input) co_return CancelledFlow();
+    const std::string answer = Trim(*input);
+    if (answer.empty() || answer == "/y") {
+      // confirmed
+    } else {
+      AddObservations(message, {});  // "action was not executed"
+      co_return UserFlow(
+          answer == "/u" ? std::string("Commands not executed. Switching to human mode")
+                         : "Commands not executed. The user rejected your commands with the "
+                           "following message: " +
+                               answer,
+          "UserRejection");
+    }
   }
-  const std::string prompt = "Execute " + std::to_string(actions.size()) +
-                             " action(s)? Enter to confirm, type comment to reject, or /h to show "
-                             "available commands\n> ";
-  Ask(prompt, base::BindOnce(
-                  [](InteractiveAgent* self, base::DictValue message, StepCallback done,
-                     decltype(run) run, std::string input) {
-                    const std::string answer = Trim(input);
-                    if (answer.empty() || answer == "/y") {
-                      run(self, std::move(message), std::move(done));
-                      return;
-                    }
-                    self->AddObservations(message, {});  // "action was not executed"
-                    std::move(done).Run(UserFlow(
-                        answer == "/u"
-                            ? std::string("Commands not executed. Switching to human mode")
-                            : "Commands not executed. The user rejected your commands with the "
-                              "following message: " + answer,
-                        "UserRejection"));
-                  },
-                  base::Unretained(this), std::move(message), std::move(done), run));
+  std::pair<std::vector<CommandOutput>, std::optional<Flow>> ran =
+      co_await RunActions(ActionsOf(message));
+  AddObservations(message, ran.first);  // upstream's `finally`: partial outputs are kept
+  if (ran.second && ran.second->kind == Flow::Kind::kSubmitted)
+    co_return co_await ConfirmExit(std::move(*ran.second));
+  if (ran.second && ran.second->kind == Flow::Kind::kInterrupted)
+    co_return co_await AskForComment();
+  co_return std::move(ran.second);
 }
 
-void InteractiveAgent::FinishActions(base::DictValue message, StepCallback done,
-                                     std::vector<CommandOutput> outputs, std::optional<Flow> flow) {
-  AddObservations(message, outputs);  // upstream's `finally`: partial outputs are kept
-  if (flow && flow->kind == Flow::Kind::kSubmitted) {
-    ConfirmExit(std::move(*flow), std::move(done));
-    return;
+async::Task<std::optional<Flow>> InteractiveAgent::ConfirmExit(Flow submitted) {
+  if (!options_.confirm_exit) co_return std::move(submitted);
+  for (;;) {
+    std::optional<std::string> input = co_await Ask(
+        "Agent wants to finish. Type new task or Enter to quit (/h for commands)\n> ");
+    if (!input) co_return CancelledFlow();
+    const std::string answer = Trim(*input);
+    if (answer == "/u") co_return UserFlow("Switched to human mode.", "UserInterruption");
+    if (ModeCommand(answer)) continue;
+    if (!answer.empty())
+      co_return UserFlow("The user added a new task: " + answer, "UserNewTask");
+    co_return std::move(submitted);
   }
-  if (flow && flow->kind == Flow::Kind::kInterrupted) {
-    AskForComment(base::BindOnce([](StepCallback done, Flow f) { std::move(done).Run(std::move(f)); },
-                                 std::move(done)));
-    return;
-  }
-  std::move(done).Run(std::move(flow));
-}
-
-void InteractiveAgent::ConfirmExit(Flow submitted, StepCallback done) {
-  if (!options_.confirm_exit) {
-    std::move(done).Run(std::move(submitted));
-    return;
-  }
-  Ask("Agent wants to finish. Type new task or Enter to quit (/h for commands)\n> ",
-      base::BindOnce(
-          [](InteractiveAgent* self, Flow submitted, StepCallback done, std::string input) {
-            const std::string answer = Trim(input);
-            if (answer == "/u") {
-              std::move(done).Run(UserFlow("Switched to human mode.", "UserInterruption"));
-            } else if (ModeCommand(answer)) {
-              self->ConfirmExit(std::move(submitted), std::move(done));
-            } else if (!answer.empty()) {
-              std::move(done).Run(UserFlow("The user added a new task: " + answer, "UserNewTask"));
-            } else {
-              std::move(done).Run(std::move(submitted));
-            }
-          },
-          base::Unretained(this), std::move(submitted), std::move(done)));
 }
 
 }  // namespace miniswe::mini

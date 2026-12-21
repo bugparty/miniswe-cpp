@@ -10,6 +10,7 @@
 
 #include "base/functional/bind.h"
 #include "base/task/single_thread_task_runner.h"
+#include "miniswe/async/await.h"
 #include "miniswe/harness/common/chat_history.h"
 #include "miniswe/harness/common/shell_command.h"
 
@@ -32,6 +33,12 @@ base::ListValue ListOf(base::DictValue message) {
 Flow ExitFlow(const std::string& status) {
   Flow flow;
   flow.messages = ListOf(ExitMessage(status, "", status));
+  return flow;
+}
+
+Flow InterruptedFlow() {
+  Flow flow;
+  flow.kind = Flow::Kind::kInterrupted;
   return flow;
 }
 
@@ -58,12 +65,16 @@ DefaultAgent::DefaultAgent(openai::ChatCompletionClient* client,
 
 DefaultAgent::~DefaultAgent() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  step_factory_.InvalidateWeakPtrs();
-  StopCurrentOperation();
+  ResetRun();
   if (running_) {
     std::move(on_done_).Run(
         base::DictValue().Set("exit_status", "Cancelled").Set("submission", ""));
   }
+}
+
+void DefaultAgent::ResetRun() {
+  run_.Reset();
+  operation_.reset();
 }
 
 void DefaultAgent::Run(std::string task, RunCallback on_done) {
@@ -93,18 +104,24 @@ void DefaultAgent::Run(std::string task, RunCallback on_done) {
   initial.Append(Message("system", *system));
   initial.Append(Message("user", *instance));
   AddMessages(std::move(initial));
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(&DefaultAgent::DoStep, StepWeakPtr()));
+  run_ = RunLoop();
+  run_.Start(base::BindOnce(&DefaultAgent::Finish, weak_factory_.GetWeakPtr()));
 }
 
-void DefaultAgent::DoStep() {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  interrupted_ = false;
-  Step(base::BindOnce(&DefaultAgent::OnStepDone, StepWeakPtr()));
+async::Task<void> DefaultAgent::RunLoop() {
+  do {
+    operation_.emplace();
+  } while (!RecordStep(co_await Step()));
+  operation_.reset();
 }
 
-void DefaultAgent::OnStepDone(std::optional<Flow> flow) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+async::Task<std::optional<Flow>> DefaultAgent::Step() {
+  base::expected<base::DictValue, Flow> message = co_await Query();
+  if (!message.has_value()) co_return std::move(message.error());
+  co_return co_await ExecuteActions(std::move(*message));
+}
+
+bool DefaultAgent::RecordStep(std::optional<Flow> flow) {
   if (!flow) {
     n_consecutive_format_errors_ = 0;
   } else if (flow->kind == Flow::Kind::kFormatError) {
@@ -114,38 +131,34 @@ void DefaultAgent::OnStepDone(std::optional<Flow> flow) {
         n_consecutive_format_errors_ >= config_.max_consecutive_format_errors)
       flow->messages.Append(ExitMessage("RepeatedFormatError", "", "RepeatedFormatError"));
     AddMessages(std::move(flow->messages));
+  } else if (flow->kind == Flow::Kind::kCancelled) {
+    AddMessage(ExitMessage("Cancelled", "", "Cancelled"));
   } else {
     AddMessages(std::move(flow->messages));
   }
   Save();
   const std::string* role =
       messages_.empty() ? nullptr : messages_.back().GetDict().FindString("role");
-  if (role && *role == "exit") {
-    Finish();
-    return;
-  }
-  // Through the task queue: no recursion however many steps there are.
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(&DefaultAgent::DoStep, StepWeakPtr()));
+  return role && *role == "exit";
 }
 
 void DefaultAgent::Finish() {
+  if (!running_) return;
   running_ = false;
   base::DictValue extra;
   if (!messages_.empty()) {
     if (const base::DictValue* e = messages_.back().GetDict().FindDict("extra")) extra = e->Clone();
   }
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(std::move(on_done_), std::move(extra)));
+  if (on_done_) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(std::move(on_done_), std::move(extra)));
+  }
 }
 
 void DefaultAgent::Cancel() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!running_) return;
-  step_factory_.InvalidateWeakPtrs();
-  StopCurrentOperation();
-  pending_query_.Reset();
-  pending_outputs_.Reset();
+  ResetRun();
   AddMessage(ExitMessage("Cancelled", "", "Cancelled"));
   Save();
   Finish();
@@ -155,95 +168,52 @@ void DefaultAgent::Interrupt() {
   Cancel();
 }
 
-bool DefaultAgent::InterruptCurrentOperation() {
-  if (request_ || command_handle_) {
-    interrupted_ = true;
-    if (request_) request_->Cancel();
-    if (command_handle_) command_handle_->Cancel();
-    return true;
-  }
-  if (retry_timer_.IsRunning()) {
-    retry_timer_.Stop();
-    Flow flow;
-    flow.kind = Flow::Kind::kInterrupted;
-    std::move(pending_query_).Run(base::unexpected(std::move(flow)));
-    return true;
-  }
-  return false;
-}
-
-void DefaultAgent::StopCurrentOperation() {
-  if (request_) request_->Cancel();
-  if (command_handle_) command_handle_->Cancel();
-  request_.reset();
-  command_handle_.reset();
-  retry_timer_.Stop();
-}
-
-void DefaultAgent::Step(StepCallback done) {
-  Query(base::BindOnce(
-      [](base::WeakPtr<DefaultAgent> self, StepCallback done,
-         base::expected<base::DictValue, Flow> message) {
-        if (!self) return;
-        if (!message.has_value()) {
-          std::move(done).Run(std::move(message.error()));
-          return;
-        }
-        self->ExecuteActions(std::move(*message), std::move(done));
-      },
-      StepWeakPtr(), std::move(done)));
-}
-
-void DefaultAgent::Query(QueryCallback done) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+std::optional<Flow> DefaultAgent::ReachedLimit() const {
   if ((config_.step_limit > 0 && n_calls_ >= config_.step_limit) ||
       (config_.cost_limit > 0 && cost_ >= config_.cost_limit)) {
-    std::move(done).Run(base::unexpected(ExitFlow("LimitsExceeded")));
-    return;
+    return ExitFlow("LimitsExceeded");
   }
   if (config_.wall_time_limit_seconds > 0 &&
       (base::TimeTicks::Now() - start_time_).InSeconds() >= config_.wall_time_limit_seconds) {
-    std::move(done).Run(base::unexpected(ExitFlow("TimeExceeded")));
-    return;
+    return ExitFlow("TimeExceeded");
   }
-  ++n_calls_;
-  attempt_ = 0;
-  pending_query_ = std::move(done);
-  SendQuery();
+  return std::nullopt;
 }
 
-void DefaultAgent::SendQuery() {
-  ++attempt_;
+openai::ChatCompletionRequest DefaultAgent::BuildRequest() const {
   openai::ChatCompletionRequest request = model_.Clone();
   request.messages.clear();
   for (const base::Value& m : messages_)
     request.messages.push_back(harness::ToChatMessage(m.GetDict()));
   request.tools.clear();
   request.tools.push_back(BashTool());
-  // The client reports every outcome asynchronously, so |request_| is set before it runs.
-  request_ = client_->CreateCompletion(
-      std::move(request), base::BindOnce(&DefaultAgent::OnResponse, StepWeakPtr()));
+  return request;
 }
 
-void DefaultAgent::OnResponse(openai::CompletionResult result) {
+base::TimeDelta DefaultAgent::Backoff(int attempt) const {
+  const base::TimeDelta backoff = base::Seconds(1 << std::min(attempt - 1, 20));
+  return std::clamp(backoff, config_.retry_min_delay, config_.retry_max_delay);
+}
+
+async::Task<base::expected<base::DictValue, Flow>> DefaultAgent::Query() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  request_.reset();
-  if (interrupted_) {
-    Flow flow;
-    flow.kind = Flow::Kind::kInterrupted;
-    std::move(pending_query_).Run(base::unexpected(std::move(flow)));
-    return;
-  }
-  const openai::Choice* choice = result.completion ? result.completion->FirstChoice() : nullptr;
-  if (!result.ok() || !choice) {
+  if (std::optional<Flow> limit = ReachedLimit()) co_return base::unexpected(std::move(*limit));
+  ++n_calls_;
+  for (int attempt = 1;; ++attempt) {
+    openai::CompletionResult result = co_await async::AwaitResult<openai::CompletionResult>(
+        [this](openai::CompletionCallback done) {
+          return client_->CreateCompletion(BuildRequest(), std::move(done));
+        },
+        &*operation_);
+    if (operation_->stopped()) co_return base::unexpected(InterruptedFlow());
+    if (result.ok() && result.completion && result.completion->FirstChoice())
+      co_return UseReply(std::move(result));
     openai::ChatError error = result.error.value_or(openai::ChatError{
         .category = openai::ErrorCategory::kJsonParse, .message = "response has no choices"});
-    if (harness::IsRetryable(error) && attempt_ < config_.model_attempts) {
-      const base::TimeDelta backoff = base::Seconds(1 << std::min(attempt_ - 1, 20));
-      retry_timer_.Start(
-          FROM_HERE, std::clamp(backoff, config_.retry_min_delay, config_.retry_max_delay),
-          base::BindOnce(&DefaultAgent::SendQuery, base::Unretained(this)));
-      return;
+    if (harness::IsRetryable(error) && attempt < config_.model_attempts) {
+      if (!co_await async::Sleep(Backoff(attempt), &*operation_))
+        co_return base::unexpected(InterruptedFlow());
+      continue;
     }
     // Upstream records the exception in an exit message and re-raises.
     const std::string text = harness::DecodeOutput(
@@ -252,10 +222,12 @@ void DefaultAgent::OnResponse(openai::CompletionResult result) {
     message.FindDict("extra")->Set("exception_str", text);
     Flow flow;
     flow.messages = ListOf(std::move(message));
-    std::move(pending_query_).Run(base::unexpected(std::move(flow)));
-    return;
+    co_return base::unexpected(std::move(flow));
   }
+}
 
+base::expected<base::DictValue, Flow> DefaultAgent::UseReply(openai::CompletionResult result) {
+  const openai::Choice* choice = result.completion->FirstChoice();
   const openai::ChatCompletion& completion = *result.completion;
   double cost = 0;
   if (completion.usage) {
@@ -280,8 +252,7 @@ void DefaultAgent::OnResponse(openai::CompletionResult result) {
                              .Set("cost", cost)
                              .Set("response", harness::ResponseToDict(completion)));
     flow.messages = ListOf(std::move(message));
-    std::move(pending_query_).Run(base::unexpected(std::move(flow)));
-    return;
+    return base::unexpected(std::move(flow));
   }
 
   cost_ += cost;
@@ -297,7 +268,7 @@ void DefaultAgent::OnResponse(openai::CompletionResult result) {
                            .Set("cost", cost)
                            .Set("timestamp", Now()));
   AddMessage(message.Clone());
-  std::move(pending_query_).Run(std::move(message));
+  return message;
 }
 
 std::vector<Action> DefaultAgent::ActionsOf(const base::DictValue& message) {
@@ -314,68 +285,45 @@ std::vector<Action> DefaultAgent::ActionsOf(const base::DictValue& message) {
   return actions;
 }
 
-void DefaultAgent::ExecuteActions(base::DictValue message, StepCallback done) {
-  std::vector<Action> actions = ActionsOf(message);
-  RunActions(std::move(actions),
-             base::BindOnce(
-                 [](base::WeakPtr<DefaultAgent> self, base::DictValue message, StepCallback done,
-                    std::vector<CommandOutput> outputs, std::optional<Flow> flow) {
-                   if (!self) return;
-                   // As upstream's DefaultAgent: a submission ends the step before any
-                   // observation of this turn is added.
-                   if (!flow) self->AddObservations(message, outputs);
-                   std::move(done).Run(std::move(flow));
-                 },
-                 StepWeakPtr(), std::move(message), std::move(done)));
+async::Task<std::optional<Flow>> DefaultAgent::ExecuteActions(base::DictValue message) {
+  std::pair<std::vector<CommandOutput>, std::optional<Flow>> ran =
+      co_await RunActions(ActionsOf(message));
+  // As upstream's DefaultAgent: a submission ends the step before any observation of
+  // this turn is added.
+  if (!ran.second) AddObservations(message, ran.first);
+  co_return std::move(ran.second);
 }
 
-void DefaultAgent::RunActions(std::vector<Action> actions, OutputsCallback done) {
-  actions_ = std::move(actions);
-  outputs_.clear();
-  pending_outputs_ = std::move(done);
-  RunNextAction();
-}
-
-void DefaultAgent::RunNextAction() {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (outputs_.size() == actions_.size()) {
-    std::move(pending_outputs_).Run(std::move(outputs_), std::nullopt);
-    return;
+async::Task<std::pair<std::vector<CommandOutput>, std::optional<Flow>>> DefaultAgent::RunActions(
+    std::vector<Action> actions) {
+  std::vector<CommandOutput> outputs;
+  for (const Action& action : actions) {
+    environment::CommandRequest request = harness::CommandFor(command_, action.command);
+    environment::CommandResult result = co_await async::AwaitResult<environment::CommandResult>(
+        [this, request](environment::ExecutionCallback done) {
+          return environment_->Execute(request, environment::OutputCallback(), std::move(done));
+        },
+        &*operation_);
+    if (operation_->stopped()) {
+      // Unlike upstream, do not report this command as "not executed": it may have had
+      // effects, and the model must not blindly repeat it.
+      CommandOutput partial = ToCommandOutput(result, action.command, request);
+      partial.returncode = -1;
+      partial.exception_info = "The command was interrupted by the user; it may have partially run.";
+      partial.exception_type = "Interrupted";
+      outputs.push_back(std::move(partial));
+      co_return std::pair{std::move(outputs), InterruptedFlow()};
+    }
+    CommandOutput output = ToCommandOutput(result, action.command, request);
+    if (std::optional<std::string> submission = SubmissionFrom(output)) {
+      Flow flow;
+      flow.kind = Flow::Kind::kSubmitted;
+      flow.messages = ListOf(ExitMessage("Submitted", *submission, *submission));
+      co_return std::pair{std::move(outputs), std::move(flow)};
+    }
+    outputs.push_back(std::move(output));
   }
-  running_command_ = harness::CommandFor(command_, actions_[outputs_.size()].command);
-  command_handle_ = environment_->Execute(
-      running_command_, environment::OutputCallback(),
-      base::BindOnce(&DefaultAgent::OnCommandDone, StepWeakPtr()));
-}
-
-void DefaultAgent::OnCommandDone(environment::CommandResult result) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  command_handle_.reset();
-  if (interrupted_) {
-    // Unlike upstream, do not report this command as "not executed": it may have had
-    // effects, and the model must not blindly repeat it.
-    CommandOutput partial =
-        ToCommandOutput(result, actions_[outputs_.size()].command, running_command_);
-    partial.returncode = -1;
-    partial.exception_info = "The command was interrupted by the user; it may have partially run.";
-    partial.exception_type = "Interrupted";
-    outputs_.push_back(std::move(partial));
-    Flow flow;
-    flow.kind = Flow::Kind::kInterrupted;
-    std::move(pending_outputs_).Run(std::move(outputs_), std::move(flow));
-    return;
-  }
-  CommandOutput output =
-      ToCommandOutput(result, actions_[outputs_.size()].command, running_command_);
-  if (std::optional<std::string> submission = SubmissionFrom(output)) {
-    Flow flow;
-    flow.kind = Flow::Kind::kSubmitted;
-    flow.messages = ListOf(ExitMessage("Submitted", *submission, *submission));
-    std::move(pending_outputs_).Run(std::move(outputs_), std::move(flow));
-    return;
-  }
-  outputs_.push_back(std::move(output));
-  RunNextAction();
+  co_return std::pair{std::move(outputs), std::nullopt};
 }
 
 void DefaultAgent::AddObservations(const base::DictValue& message,

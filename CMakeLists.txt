@@ -91,6 +91,13 @@ add_library(local_environment STATIC
   src/miniswe/environment/local/process_lifecycle.cc)
 target_link_libraries(local_environment PUBLIC environment)
 
+# Coroutine Task, stop, and awaiters. Depends only on the Foundation (ADR 0008).
+add_library(async STATIC
+  src/miniswe/async/stop_signal.cc
+  src/miniswe/async/task.cc)
+target_include_directories(async PUBLIC "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}")
+target_link_libraries(async PUBLIC foundation::foundation)
+
 add_executable(bash_cli examples/bash_cli.cc)
 target_link_libraries(bash_cli PRIVATE local_environment)
 
@@ -146,7 +153,7 @@ add_library(mini STATIC
   src/miniswe/harness/mini/interactive_agent.cc
   src/miniswe/harness/mini/toolcall.cc)
 target_link_libraries(mini PUBLIC harness_common
-                      PRIVATE template_renderer)
+                      PRIVATE template_renderer async)
 
 # A port of pi's agent harness.
 add_library(pi STATIC
@@ -164,7 +171,8 @@ add_library(pi STATIC
   src/miniswe/harness/pi/tools/output_accumulator.cc
   src/miniswe/harness/pi/tools/path_utils.cc
   src/miniswe/harness/pi/tools/truncate.cc)
-target_link_libraries(pi PUBLIC harness_common)
+target_link_libraries(pi PUBLIC harness_common
+                      PRIVATE async)
 
 add_executable(miniswe
   src/miniswe/cli/miniswe_main.cc
@@ -195,6 +203,12 @@ add_executable(agent_unittests
   tests/unit/unittest_main.cc)
 target_link_libraries(agent_unittests PRIVATE mini)
 add_test(NAME agent_unittests COMMAND agent_unittests)
+
+add_executable(async_unittests
+  tests/unit/async_unittest.cc
+  tests/integration/environment_integration_main.cc)
+target_link_libraries(async_unittests PRIVATE async)
+add_test(NAME async_unittests COMMAND async_unittests)
 
 add_executable(terminal_unittests
   tests/unit/terminal_unittest.cc

@@ -15,6 +15,7 @@ Linux x86-64 only; the first configure downloads the Foundation package. Sanitiz
 
 ## Coding conventions
 - Chromium style and the C++ standard the package's flags select. No exceptions, no RTTI.
+- Coroutines are allowed only in `src/miniswe/async/` and in `harness/` (ADR 0008). Parameters by value or pointers to what outlives the owner. No coroutine lambda with captures. A plain lambda passed as `start` lists what it captures (`[this]`, or the pointers and values it needs), not `[&]` or `[=]`. Public interfaces keep callbacks.
 - Sources in `src/miniswe/`, included as `"miniswe/..."`.
 - Doxygen comments: `/// @file` after the license lines, `///` above declarations, `///<` after members. Comments inside function bodies stay `//`. Put code, backslashes and `<...>` in backticks.
 - Asynchronous, sequence-confined objects with `SEQUENCE_CHECKER`; `base::OnceCallback`/`RepeatingCallback`; `WeakPtr` for handles. Never block the event loop; no thread per request or command.

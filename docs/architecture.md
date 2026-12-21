@@ -41,6 +41,19 @@ Independent of the Chat Completions client and of both CLIs.
 
 `mini` and `pi` depend on `harness_common`, not on each other ([ADR 0006](adr/0006-harness-directories.md)). None depends on a CLI.
 
+The sequential loops of `mini` and of `pi::Agent` are coroutines on `src/miniswe/async/` ([ADR 0008](adr/0008-coroutines-for-the-agent-loops.md)). `pi::Session` still uses callbacks.
+
+## Coroutines
+
+- Parameters by value, or pointers to what outlives the owner. No references: a reference to a temporary dangles after the first suspension.
+- No coroutine lambda with captures: the captures live in the lambda, not in the coroutine.
+- A plain lambda passed as `start` lists what it captures: `[this]`, or the pointers and values it needs. Not `[&]` or `[=]`.
+- No reference or iterator into `messages_`, or another container that can change, across a `co_await`.
+- After a `co_await`, look at the state again: anything may have happened.
+- The frame is destroyed only while suspended, and only while the members it uses are alive.
+- Only in `harness/`. Public interfaces keep callbacks; a class starts its coroutine inside.
+- Streaming (reply deltas, tool output) stays a callback bound to a `WeakPtr`: it is pushed, not awaited.
+
 ## The pi harness
 
 ```text
