@@ -250,20 +250,20 @@ std::string LiveScreen::ReplaceBlock() {
   return out;
 }
 
-std::string LiveScreen::Draw(const Block& block_in) {
-  Block block;
-  for (const std::string& row : block_in.rows)
-    block.rows.push_back(CutToColumns(Clean(row, false, nullptr), columns_));
-  if (block.rows.empty()) block.rows.emplace_back();
-  block.cursor_row = std::clamp(block_in.cursor_row, 0, static_cast<int>(block.rows.size()) - 1);
-  block.cursor_column = std::clamp(block_in.cursor_column, 0, columns_ - 1);
-  if (drawn_ && !dirty_ && Same(block, requested_)) return std::string();
-  requested_ = block;
+std::string LiveScreen::Draw(const Block& block) {
+  Block cut;
+  for (const std::string& row : block.rows)
+    cut.rows.push_back(CutToColumns(Clean(row, false, nullptr), columns_));
+  if (cut.rows.empty()) cut.rows.emplace_back();
+  cut.cursor_row = std::clamp(block.cursor_row, 0, static_cast<int>(cut.rows.size()) - 1);
+  cut.cursor_column = std::clamp(block.cursor_column, 0, columns_ - 1);
+  if (drawn_ && !dirty_ && Same(cut, requested_)) return std::string();
+  requested_ = cut;
 
   // The unfinished line gives up its upper rows when it takes more than half the screen
   // or more than the block leaves. What it keeps are the first rows of the block.
   if (!UnitsOf(tail_).empty()) {
-    const int room = rows_ - 1 - static_cast<int>(block.rows.size());
+    const int room = rows_ - 1 - static_cast<int>(cut.rows.size());
     const size_t allowed = static_cast<size_t>(std::clamp(room, 1, std::max(rows_ / 2, 1)));
     std::vector<size_t> starts = RowStarts(tail_, columns_);
     for (; starts.size() > allowed; starts = RowStarts(tail_, columns_)) {
@@ -279,27 +279,27 @@ std::string LiveScreen::Draw(const Block& block_in) {
       rows.push_back(color + row);
       FollowColors(color, row);
     }
-    block.rows.insert(block.rows.begin(), rows.begin(), rows.end());
-    block.cursor_row += static_cast<int>(rows.size());
+    cut.rows.insert(cut.rows.begin(), rows.begin(), rows.end());
+    cut.cursor_row += static_cast<int>(rows.size());
   }
-  DropRows(block, std::max(rows_ - 1, 1));
+  DropRows(cut, std::max(rows_ - 1, 1));
 
   // Rows are cut to the width and wrapping is off: each is exactly one row, even if the
   // terminal does not agree with us about the width of a character.
   std::string out = ReplaceBlock() + "\x1b[?7l";
-  for (size_t i = 0; i < block.rows.size(); ++i) {
+  for (size_t i = 0; i < cut.rows.size(); ++i) {
     if (i > 0) out += "\r\n";
-    out += block.rows[i];
-    if (block.rows[i].find('\x1b') != std::string::npos) out += kReset;
+    out += cut.rows[i];
+    if (cut.rows[i].find('\x1b') != std::string::npos) out += kReset;
   }
-  const int up = static_cast<int>(block.rows.size()) - 1 - block.cursor_row;
+  const int up = static_cast<int>(cut.rows.size()) - 1 - cut.cursor_row;
   if (up > 0) out += Csi(up, 'A');
-  out += Csi(block.cursor_column + 1, 'G');
+  out += Csi(cut.cursor_column + 1, 'G');
   out += "\x1b[?7h\x1b[?2026l";
 
   drawn_ = true;
   dirty_ = false;
-  shown_ = std::move(block);
+  shown_ = std::move(cut);
   MeasureBlock();
   return out;
 }

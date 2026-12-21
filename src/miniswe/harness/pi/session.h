@@ -177,16 +177,16 @@ class Session {
   const std::string& cwd_path() const { return cwd_.value(); }
 
  private:
-  /// Marks that |waiting| is asked, and wraps |then| as the answer: it is dropped if the
+  /// Marks that |waiting| is asked, and wraps |answer| as the answer: it is dropped if the
   /// question is withdrawn.
-  Input Answering(Waiting waiting, Input then);
-  void AskLine(const std::string& prompt, Input then);
+  Input Answering(Waiting waiting, Input answer);
+  void AskLine(const std::string& prompt, Input answer);
   /// Tells the user |text|, which may be several lines.
   void Info(std::string text);
   void Notify(Notice::Kind kind,
               std::string text,
               Notice::Compaction compaction = Notice::Compaction::kNone);
-  void OnAnswer(Input then, std::optional<std::string> line);
+  void OnAnswer(Input answer, std::optional<std::string> line);
   /// Handles /h, /y and /c. Returns true if |line| was one of them.
   bool Command(const std::string& line);
   /// Handles /session and /thinking. Returns false if |command| is neither. With |then_ask|,

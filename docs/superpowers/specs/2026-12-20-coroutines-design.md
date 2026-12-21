@@ -80,8 +80,8 @@ The handle types we have (`RequestHandle`, `ExecutionHandle`, `ToolExecution`) a
 
 Guarantees, each with a test:
 
-1. **A result, a timer or a `pi::Agent` approval resumes the coroutine from a posted task**, also if the callback ran inside `start`. So a coroutine never continues inside `CreateCompletion`, `Execute`, a delta or an approval callback. `pi::Agent::OnApproval` already posts, because the answer may come from inside that callback. Only a `co_await` of a `Task` continues directly. A mini user answer is different: `UserIO` already delivers it asynchronously, and today's `OnAnswer` handles it, and may start the next command, before that callback returns. That answer therefore resumes the coroutine at once, so that Ctrl+C after Enter still sees the command that the answer started.
-2. **The awaiter delivers a result that arrived.** The code after the await sees that result and `stop.stopped()`, and decides. Soft stop wins over a successful result: after `AwaitResult`, if `stopped()`, the success is discarded, as `OnResponse` and `OnCommandDone` discard a result when `interrupted_` is set. For `AwaitAnswer`, an answer after the stop is dropped.
+1. **A result, a timer or a `pi::Agent` approval resumes the coroutine from a posted task**, also if the callback ran inside `start`. So a coroutine never continues inside `CreateCompletion`, `Execute`, a delta or an approval callback. `pi::Agent::OnApprovalReply` already posts, because the answer may come from inside that callback. Only a `co_await` of a `Task` continues directly. A mini user answer is different: `UserIO` already delivers it asynchronously, and today's `OnAnswer` handles it, and may start the next command, before that callback returns. That answer therefore resumes the coroutine at once, so that Ctrl+C after Enter still sees the command that the answer started.
+2. **The awaiter delivers a result that arrived.** The code after the await sees that result and `stop.stopped()`, and decides. Soft stop wins over a successful result: after `AwaitResult`, if `stopped()`, the success is discarded, as the old `OnResponse` and `OnCommandDone` discarded a result when `interrupted_` was set. For `AwaitAnswer`, an answer after the stop is dropped.
 3. **Destruction is a hard stop.** An awaiter that is destroyed before the await has returned to the coroutine calls `Cancel()` on its handle, drops its callback, and ignores a later completion, even if the result had already arrived. Destroying `Sleep` stops its timer. Destroying `AwaitAll` destroys the workers still waiting and cancels their operations. A late result is not written into the history.
 4. **A running coroutine cannot be destroyed**: `CHECK`, in Release too. Anything else would be a use after free.
 5. No exceptions: errors are values (`base::expected`, `Flow`, `RunResult`). `unhandled_exception()` is `NOTREACHED()`.
@@ -112,7 +112,7 @@ For `docs/architecture.md`, checked in review:
 - No reference or iterator into `messages_`, or another container that can change, across a `co_await`.
 - After a `co_await`, look at the state again: anything may have happened.
 - The frame is destroyed only while suspended, and only while the members it uses are alive.
-- Only in `harness/`. Public interfaces keep callbacks; a class starts its coroutine inside.
+- Only in `src/miniswe/async/` and in `harness/`. Public interfaces keep callbacks; a class starts its coroutine inside.
 - Streaming (reply deltas, tool output) stays a callback bound to a `WeakPtr`: it is pushed, not awaited.
 
 ## Step 1: `mini`
@@ -178,9 +178,9 @@ The public interface, the events and their order stay; the 47 tests in `pi_agent
 
 - One `StopSignal` per run replaces `aborted_`. `Abort()` is `stop_.Stop()` and can still be called from an event.
 - `RunLoop` is a loop over `Turn`. `Turn` compacts if needed, asks (with retries and one recovery from overflow), prepares the calls one by one (`AwaitAnswer<Approval>`), runs them and adds the results in the order of the calls.
-- Parallel tools: `std::max(max_parallel_tools, 1)` workers, and no more than the number of allowed calls. Each worker takes the next allowed call, under `AwaitAll`. `max_parallel_tools == 0` still means one worker, as `StartTools()` and `Agent_ALimitOfNoParallelToolsMeansOne` require. After a stop the remaining calls get the result "aborted", as now. Approvals stay one at a time, and no call starts before every approval of that reply has been answered.
-- A compaction is `Task<base::expected<void, std::string>> Compact(kind, focus, plan)`. Its caller goes on with what it was doing, so the waiting prompt and the `switch` over the kind at the end of `FinishCompaction()` go away. A threshold compaction still continues the turn whether the summary worked or not. An overflow recovery that fails is still a model error. A manual compaction still reports "Nothing to compact" as an error and does not emit `kAgentStart` or `kAgentEnd`.
-- Gone: `compaction_`, `aborted_`, `retries_`, `request_`, `retry_timer_`, `calls_`, `next_to_prepare_`, `ready_`, `running_tools_`, `awaiting_approval_`, `approval_factory_`. `run_factory_` stays for the streaming callbacks.
+- Parallel tools: `std::max(max_parallel_tools, 1)` workers, and no more than the number of allowed calls. Each worker takes the next allowed call, under `AwaitAll`. `max_parallel_tools == 0` still means one worker, as `Agent_ALimitOfNoParallelToolsMeansOne` requires. After a stop the remaining calls get the result "aborted", as now. Approvals stay one at a time, and no call starts before every approval of that reply has been answered.
+- A compaction is `Task<base::expected<void, std::string>> CompactHistory(kind, focus, plan)`. Its caller goes on with what it was doing, so the waiting prompt and the `switch` over the kind at the end of the old `FinishCompaction()` go away. A threshold compaction still continues the turn whether the summary worked or not. An overflow recovery that fails is still a model error. A manual compaction still reports "Nothing to compact" as an error and does not emit `kAgentStart` or `kAgentEnd`.
+- Gone: `compaction_`, `aborted_`, `retries_`, `request_`, `retry_timer_`, `calls_`, `next_to_prepare_`, `ready_`, `running_tools_`, `awaiting_approval_`. `approval_factory_` stays so `Abort()` can drop a late approval reply; `run_factory_` stays for the streaming callbacks.
 
 ## Step 3: `pi::Session`
 

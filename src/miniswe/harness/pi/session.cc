@@ -367,24 +367,24 @@ void Session::Info(std::string text) {
   Notify(Notice::Kind::kInfo, std::move(text));
 }
 
-Input Session::Answering(Waiting waiting, Input then) {
+Input Session::Answering(Waiting waiting, Input answer) {
   asking_ = true;
   waiting_ = waiting;
-  return base::BindOnce(&Session::OnAnswer, ask_factory_.GetWeakPtr(), std::move(then));
+  return base::BindOnce(&Session::OnAnswer, ask_factory_.GetWeakPtr(), std::move(answer));
 }
 
-void Session::AskLine(const std::string& prompt, Input then) {
-  view_->AskLine(prompt, Answering(Waiting::kLimit, std::move(then)));
+void Session::AskLine(const std::string& prompt, Input answer) {
+  view_->AskLine(prompt, Answering(Waiting::kLimit, std::move(answer)));
   Changed();  // after the question was handed out
 }
 
-void Session::OnAnswer(Input then, std::optional<std::string> line) {
+void Session::OnAnswer(Input answer, std::optional<std::string> line) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   asking_ = false;
   waiting_ = Waiting::kNothing;
   if (line) line = NormalizeLine(*line);
   Changed();
-  std::move(then).Run(std::move(line));
+  std::move(answer).Run(std::move(line));
 }
 
 std::string Session::HelpText() const {
