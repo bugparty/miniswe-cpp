@@ -136,35 +136,36 @@ std::string ToJsonString(std::string_view utf8) {
   return out + "\"";
 }
 
-std::string FormatObservation(const CommandOutput& o) {
-  std::string s = "{\n  \"returncode\": " + std::to_string(o.returncode) + ",\n";
-  const size_t length = CountCodePoints(o.output);
+std::string FormatObservation(const CommandOutput& output) {
+  std::string s = "{\n  \"returncode\": " + std::to_string(output.returncode) + ",\n";
+  const size_t length = CountCodePoints(output.output);
   if (length < kObservationLimit) {
-    s += "  \"output\": " + ToJsonString(o.output);
+    s += "  \"output\": " + ToJsonString(output.output);
   } else {
-    const std::string_view text = o.output;
+    const std::string_view text = output.output;
     s += "  \"output_head\": " + ToJsonString(text.substr(0, OffsetOfCodePoint(text, kHalf))) + ",\n";
     s += "  \"output_tail\": " + ToJsonString(text.substr(OffsetOfCodePoint(text, length - kHalf))) + ",\n";
     s += "  \"elided_chars\": " + std::to_string(length - kObservationLimit) + ",\n";
     s += "  \"warning\": \"Output too long.\"";
   }
-  if (!o.exception_info.empty()) s += ", \"exception_info\": " + ToJsonString(o.exception_info);
+  if (!output.exception_info.empty())
+    s += ", \"exception_info\": " + ToJsonString(output.exception_info);
   return s + "\n}";
 }
 
-CommandOutput ToCommandOutput(const environment::CommandResult& r,
+CommandOutput ToCommandOutput(const environment::CommandResult& result,
                               const std::string& command,
                               const environment::CommandRequest& request) {
   using environment::ExecutionStatus;
   CommandOutput out;
-  out.output = harness::DecodeOutput(r.stdout_data + r.stderr_data);
+  out.output = harness::DecodeOutput(result.stdout_data + result.stderr_data);
   const std::string prefix = "An error occurred while executing the command: ";
-  switch (r.status) {
+  switch (result.status) {
     case ExecutionStatus::kExited:
-      out.returncode = r.exit_code.value_or(-1);
+      out.returncode = result.exit_code.value_or(-1);
       break;
     case ExecutionStatus::kSignaled:
-      out.returncode = -r.termination_signal.value_or(1);  // as Python reports it
+      out.returncode = -result.termination_signal.value_or(1);  // as Python reports it
       break;
     case ExecutionStatus::kTimedOut: {
       char seconds[32];
@@ -175,8 +176,9 @@ CommandOutput ToCommandOutput(const environment::CommandResult& r,
       break;
     }
     default:
-      out.exception_info = prefix + environment::ExecutionStatusToString(r.status) + ": " + r.error_message;
-      out.exception_type = environment::ExecutionStatusToString(r.status);
+      out.exception_info =
+          prefix + environment::ExecutionStatusToString(result.status) + ": " + result.error_message;
+      out.exception_type = environment::ExecutionStatusToString(result.status);
       break;
   }
   auto note = [&](const std::string& text) {
@@ -184,16 +186,16 @@ CommandOutput ToCommandOutput(const environment::CommandResult& r,
     out.exception_info += text;
   };
   // Differences from upstream that the model must not be left to guess about.
-  if (r.stdout_truncated)
+  if (result.stdout_truncated)
     note("The output was larger than the capture limit; its end was not captured.");
-  if (r.output_drain_incomplete)
+  if (result.output_drain_incomplete)
     note("Background processes still holding the output were killed.");
   return out;
 }
 
-std::optional<std::string> SubmissionFrom(const CommandOutput& o) {
-  if (o.returncode != 0) return std::nullopt;
-  std::string_view text = o.output;
+std::optional<std::string> SubmissionFrom(const CommandOutput& output) {
+  if (output.returncode != 0) return std::nullopt;
+  std::string_view text = output.output;
   const size_t start = text.find_first_not_of(" \t\n\r\f\v");
   if (start == std::string_view::npos) return std::nullopt;
   text.remove_prefix(start);

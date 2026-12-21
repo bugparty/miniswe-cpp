@@ -302,8 +302,8 @@ async::Task<std::optional<RunResult>> Agent::Ask(bool count_step) {
     openai::CompletionResult result = co_await Stream(ModelRequest(), true);
     const openai::Choice* choice = result.completion ? result.completion->FirstChoice() : nullptr;
     if (Stopped()) {
-      // A whole reply is still recorded, as OnResponse() did; a cancel keeps only what
-      // the deltas had already shown.
+      // A whole reply is still recorded; a cancel keeps only what the deltas had
+      // already shown.
       if (result.ok() && choice) co_return co_await UseReply(std::move(result));
       if (reply_started_) AddMessage(PartialReply(result, kAborted), true);
       Emit(Event::Type::kTurnEnd);

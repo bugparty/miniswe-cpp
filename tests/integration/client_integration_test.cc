@@ -857,7 +857,7 @@ struct EffortsRecorder {
         },
         base::Unretained(this));
   }
-  /// The values as one text, or "none" when the server did not tell.
+  /// The values as one text, or "nullopt" when the server did not tell.
   std::string Values() const {
     if (!efforts) return "nullopt";
     std::string out;

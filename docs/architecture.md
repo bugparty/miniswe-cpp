@@ -51,7 +51,7 @@ The sequential loops of `mini` and of `pi::Agent` are coroutines on `src/miniswe
 - No reference or iterator into `messages_`, or another container that can change, across a `co_await`.
 - After a `co_await`, look at the state again: anything may have happened.
 - The frame is destroyed only while suspended, and only while the members it uses are alive.
-- Only in `harness/`. Public interfaces keep callbacks; a class starts its coroutine inside.
+- Only in `src/miniswe/async/` and in `harness/`. Public interfaces keep callbacks; a class starts its coroutine inside.
 - Streaming (reply deltas, tool output) stays a callback bound to a `WeakPtr`: it is pushed, not awaited.
 
 ## The pi harness

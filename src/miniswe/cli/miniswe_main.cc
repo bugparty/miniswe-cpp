@@ -217,11 +217,11 @@ std::optional<std::string> BlockingReadLine(Prompt prompt) {
   return result;
 }
 
-void Ask(const std::string& text, harness::UserIO::Answer answer) {
-  const Prompt prompt = ShowPrompt(text, /*signals=*/true);
+void Ask(const std::string& prompt, harness::UserIO::Answer answer) {
+  const Prompt shown = ShowPrompt(prompt, /*signals=*/true);
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::MayBlock(), base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
-      base::BindOnce(&BlockingReadLine, prompt), std::move(answer));
+      base::BindOnce(&BlockingReadLine, shown), std::move(answer));
 }
 
 /// Values from .env files. Kept here, not exported, so commands never inherit them.

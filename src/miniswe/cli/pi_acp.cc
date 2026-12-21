@@ -1108,7 +1108,7 @@ void PiAcp::Run(base::OnceCallback<void(int)> done) {
   connection_->Start();
 }
 
-base::DictValue PiAcp::Initialize(const base::DictValue&) {
+base::DictValue PiAcp::Initialize(const base::DictValue& params) {
   return base::DictValue()
       .Set("info", base::DictValue().Set("name", "miniswe").Set("version", version_))
       .Set("capabilities",
