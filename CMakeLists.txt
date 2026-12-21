@@ -171,7 +171,8 @@ add_library(pi STATIC
   src/miniswe/harness/pi/tools/output_accumulator.cc
   src/miniswe/harness/pi/tools/path_utils.cc
   src/miniswe/harness/pi/tools/truncate.cc)
-target_link_libraries(pi PUBLIC harness_common)
+target_link_libraries(pi PUBLIC harness_common
+                      PRIVATE async)
 
 add_executable(miniswe
   src/miniswe/cli/miniswe_main.cc

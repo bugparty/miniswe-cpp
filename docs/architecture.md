@@ -41,7 +41,7 @@ Independent of the Chat Completions client and of both CLIs.
 
 `mini` and `pi` depend on `harness_common`, not on each other ([ADR 0006](adr/0006-harness-directories.md)). None depends on a CLI.
 
-The sequential loop of `mini` is a coroutine on `src/miniswe/async/` ([ADR 0008](adr/0008-coroutines-for-the-agent-loops.md)). `pi` still uses callbacks.
+The sequential loops of `mini` and of `pi::Agent` are coroutines on `src/miniswe/async/` ([ADR 0008](adr/0008-coroutines-for-the-agent-loops.md)). `pi::Session` still uses callbacks.
 
 ## Coroutines
 

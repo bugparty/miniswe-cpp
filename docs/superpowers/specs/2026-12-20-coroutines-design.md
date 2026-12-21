@@ -1,6 +1,6 @@
 # Design: coroutines for the agent loops
 
-Status: approved by the owner on 2026-12-20 for step 1. Step 1 is implemented. Steps 2 and 3 are not started.
+Status: approved by the owner on 2026-12-20 for step 1. Steps 1 and 2 are implemented. Step 3 is not started.
 
 ## Intent
 

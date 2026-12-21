@@ -10,6 +10,24 @@ Current milestone: M3 implemented, in review; M2 in review. Build: Release and D
 
 **Remaining work:** merge M2 and M3; live runs on realistic tasks; M4-M10 (see ROADMAP.md); verify model providers other than OpenRouter.
 
+## Coroutines, step 2, 2026-12-20
+
+Step 2 of the coroutine design: `pi::Agent` is a coroutine on `src/miniswe/async/` ([ADR 0008](docs/adr/0008-coroutines-for-the-agent-loops.md)). `pi::Session` is unchanged. The existing pi tests were not edited. `~Agent` still reports `kAborted` before it returns. `Abort()` still cancels the approval reply the session holds, so `Session_StopWhileTheReadCheckIsStillRunning` and `PiSessionViewACancelWhileAWriteIsLookedAtAsksNothing` ask nothing.
+
+All 13 test programs passed in Release, Debug, ASan with leak detection and UBSan on this host:
+
+| Program | Cases |
+| --- | --- |
+| `async_unittests` | 16 |
+| `agent_unittests` | 18 |
+| `agent_integration_tests` | 20 |
+| `pi_integration_tests` | 148 |
+| the other nine programs | 42, 19, 49, 56, 12, 43, 32, 45, 60 |
+
+The same programs passed under ThreadSanitizer with `ignore_noninstrumented_modules=1`. A default ThreadSanitizer run still reports the Foundation mutex race and exits 66.
+
+Release `miniswe`, not stripped: 30482632 bytes before, 30555736 bytes after. The agent sources: 1209 lines before, 1177 after. Sanitizers do not instrument the prebuilt Foundation. Not checked: a live model, or whether the loop is easier to follow.
+
 ## Coroutines, step 1, 2026-12-20
 
 Step 1 of the coroutine design: `src/miniswe/async/` and a rewrite of `mini::DefaultAgent` and `mini::InteractiveAgent` ([ADR 0008](docs/adr/0008-coroutines-for-the-agent-loops.md)). `pi::Agent` and `pi::Session` are unchanged. The existing agent tests were not edited. `DestroyingARunningAgentReportsCancelled` still sees the completion before `reset()` returns.
