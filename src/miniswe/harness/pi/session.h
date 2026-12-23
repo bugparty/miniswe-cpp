@@ -197,7 +197,7 @@ class Session {
   void ShowSession();
   void ShowThinking(bool then_ask);
   void OnLevelsShown(bool then_ask, std::vector<std::string> levels);
-  void OnEfforts(std::optional<openai::ReasoningEfforts> efforts);
+  void OnModelInfo(std::optional<openai::ModelInfo> info);
   void AnswerLevels(base::OnceCallback<void(std::vector<std::string>)> done);
   void AnswerList(base::OnceCallback<void(std::vector<SessionInfo>)> done,
                   std::vector<SessionInfo> sessions);

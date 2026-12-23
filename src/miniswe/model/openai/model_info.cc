@@ -1,9 +1,10 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
 
-#include "miniswe/model/openai/reasoning_efforts.h"
+#include "miniswe/model/openai/model_info.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "base/strings/escape.h"
 #include "base/strings/string_util.h"
@@ -41,14 +42,26 @@ std::vector<std::string> RisingLevels(const base::ListValue& list) {
   return out;
 }
 
-ReasoningEfforts WithNone(bool none, std::vector<std::string> levels) {
-  ReasoningEfforts efforts;
+ModelInfo WithNone(bool none, std::vector<std::string> levels) {
+  ModelInfo efforts;
+  efforts.values_known = true;
   if (none) efforts.values.push_back("none");
   for (std::string& level : levels) efforts.values.push_back(std::move(level));
   return efforts;
 }
 
-std::optional<ReasoningEfforts> ParseOpenRouter(const base::DictValue& data) {
+/// |value| as a window: a positive whole number that fits in 53 bits (JSON numbers are
+/// doubles).
+std::optional<int64_t> AsWindow(const base::Value* value) {
+  if (!value || !(value->is_int() || value->is_double())) return std::nullopt;
+  const double number = value->GetDouble();
+  if (!(number >= 1) || number > 9007199254740992.0 || number != std::floor(number))
+    return std::nullopt;
+  return static_cast<int64_t>(number);
+}
+
+/// The values: nullopt if |data| does not tell.
+std::optional<ModelInfo> OpenRouterValues(const base::DictValue& data) {
   const base::DictValue* reasoning = data.FindDict("reasoning");
   if (!reasoning) return WithNone(false, {});  // the model does not think
   const bool mandatory = reasoning->FindBool("mandatory").value_or(false);
@@ -61,9 +74,33 @@ std::optional<ReasoningEfforts> ParseOpenRouter(const base::DictValue& data) {
   return WithNone(!mandatory, RisingLevels(supported->GetList()));
 }
 
+std::optional<ModelInfo> ParseOpenRouter(const base::DictValue& data) {
+  std::optional<ModelInfo> info = OpenRouterValues(data);
+  const std::optional<int64_t> window = AsWindow(data.Find("context_length"));
+  if (!window) return info;
+  if (!info) info.emplace();
+  info->context_window = window;
+  return info;
+}
+
+std::optional<ModelInfo> ParseLlamaServer(const base::DictValue& reply) {
+  std::optional<ModelInfo> info;
+  if (const base::DictValue* caps = reply.FindDict("chat_template_caps")) {
+    if (const base::ListValue* levels = caps->FindList("reasoning_effort_levels"))
+      info = WithNone(true, RisingLevels(*levels));
+  }
+  if (const base::DictValue* settings = reply.FindDict("default_generation_settings")) {
+    if (const std::optional<int64_t> window = AsWindow(settings->Find("n_ctx"))) {
+      if (!info) info.emplace();
+      info->context_window = window;
+    }
+  }
+  return info;
+}
+
 }  // namespace
 
-GURL ReasoningEffortsUrl(const GURL& chat_endpoint, std::string_view model) {
+GURL ModelInfoUrl(const GURL& chat_endpoint, std::string_view model) {
   std::string path = "/props";
   if (IsOpenRouter(chat_endpoint)) {
     constexpr std::string_view kSuffix = "/chat/completions";
@@ -78,16 +115,11 @@ GURL ReasoningEffortsUrl(const GURL& chat_endpoint, std::string_view model) {
   return chat_endpoint.ReplaceComponents(replacements);
 }
 
-std::optional<ReasoningEfforts> ParseReasoningEfforts(const base::DictValue& reply) {
+std::optional<ModelInfo> ParseModelInfo(const base::DictValue& reply) {
   if (const base::DictValue* data = reply.FindDict("data")) {
     if (data->FindString("id")) return ParseOpenRouter(*data);
   }
-  if (const base::DictValue* caps = reply.FindDict("chat_template_caps")) {
-    const base::ListValue* levels = caps->FindList("reasoning_effort_levels");
-    if (!levels) return std::nullopt;
-    return WithNone(true, RisingLevels(*levels));
-  }
-  return std::nullopt;
+  return ParseLlamaServer(reply);
 }
 
 }  // namespace miniswe::openai

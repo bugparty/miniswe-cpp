@@ -61,6 +61,11 @@ struct MockModel {
 
   MockModel() {
     server.set_handler([this](const MockServer::Request& request) {
+      if (request.method == "GET") {  // a server that has nothing to say of its model
+        server.SendJson(request.connection, 404, "{}");
+        Poke();
+        return;
+      }
       Reply reply = script.empty() ? Reply{.status = 401} : script.front();
       if (!script.empty()) script.pop_front();
       Send(request.connection, reply);

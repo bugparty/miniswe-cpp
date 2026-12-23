@@ -551,10 +551,10 @@ class ChatCompletionClient::Call {
   base::WeakPtrFactory<Call> weak_factory_{this};
 };
 
-// Asks for the reasoning efforts; everything but an answer that tells is nullopt.
-class ChatCompletionClient::EffortsCall {
+// Asks what the server says of the model; everything but an answer that tells is nullopt.
+class ChatCompletionClient::InfoCall {
  public:
-  EffortsCall(ChatCompletionClient* client, uint64_t id, ReasoningEffortsCallback done)
+  InfoCall(ChatCompletionClient* client, uint64_t id, ModelInfoCallback done)
       : client_(client), id_(id), done_(std::move(done)) {}
 
   uint64_t id() const { return id_; }
@@ -570,13 +570,13 @@ class ChatCompletionClient::EffortsCall {
       request.headers.emplace_back("Authorization", "Bearer " + config.api_key);
     }
     for (const auto& header : config.extra_headers) request.headers.push_back(header);
-    request.total_timeout = config.reasoning_efforts_timeout;
+    request.total_timeout = config.model_info_timeout;
     request.max_response_bytes = kMaxBytes;
     HttpCallbacks callbacks;
-    callbacks.on_head = base::BindOnce(&EffortsCall::OnHead, base::Unretained(this));
-    callbacks.on_data = base::BindRepeating(&EffortsCall::OnData, base::Unretained(this));
+    callbacks.on_head = base::BindOnce(&InfoCall::OnHead, base::Unretained(this));
+    callbacks.on_data = base::BindRepeating(&InfoCall::OnData, base::Unretained(this));
     callbacks.on_complete =
-        base::BindOnce(&EffortsCall::OnComplete, base::Unretained(this));
+        base::BindOnce(&InfoCall::OnComplete, base::Unretained(this));
     transport_ = client_->http_client_->Start(std::move(request), std::move(callbacks));
   }
 
@@ -590,17 +590,17 @@ class ChatCompletionClient::EffortsCall {
   }
 
   void OnComplete(HttpResult result) {
-    std::optional<ReasoningEfforts> efforts;
+    std::optional<ModelInfo> info;
     if (result.failure == HttpFailure::kNone && status_ >= 200 && status_ < 300) {
       std::optional<base::Value> reply = base::JSONReader::Read(body_, base::JSON_PARSE_RFC);
-      if (reply && reply->is_dict()) efforts = ParseReasoningEfforts(reply->GetDict());
+      if (reply && reply->is_dict()) info = ParseModelInfo(reply->GetDict());
     }
-    client_->EffortsFinished(this, std::move(done_), std::move(efforts));
+    client_->InfoFinished(this, std::move(done_), std::move(info));
   }
 
   raw_ptr<ChatCompletionClient> client_;
   uint64_t id_;
-  ReasoningEffortsCallback done_;
+  ModelInfoCallback done_;
   std::unique_ptr<HttpRequestHandle> transport_;
   int status_ = 0;
   std::string body_;
@@ -648,8 +648,8 @@ ChatCompletionClient::~ChatCompletionClient() {
   for (base::OnceClosure& closure : ready) std::move(closure).Run();
   calls_.clear();
   retired_.clear();
-  efforts_calls_.clear();
-  retired_efforts_.clear();
+  info_calls_.clear();
+  retired_info_.clear();
 }
 
 std::unique_ptr<RequestHandle> ChatCompletionClient::CreateCompletion(
@@ -702,26 +702,26 @@ std::unique_ptr<RequestHandle> ChatCompletionClient::Begin(
   return handle;
 }
 
-void ChatCompletionClient::FetchReasoningEfforts(std::string model,
-                                                 ReasoningEffortsCallback done) {
+void ChatCompletionClient::FetchModelInfo(std::string model, ModelInfoCallback done) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (config_error_ || model.empty()) {
     EnqueueClosure(base::BindOnce(std::move(done), std::nullopt));
     return;
   }
   const uint64_t id = next_call_id_++;
-  auto call = std::make_unique<EffortsCall>(this, id, std::move(done));
-  EffortsCall* raw = call.get();
-  efforts_calls_[id] = std::move(call);
-  raw->Start(ReasoningEffortsUrl(endpoint_, model));
+  auto call = std::make_unique<InfoCall>(this, id, std::move(done));
+  InfoCall* raw = call.get();
+  info_calls_[id] = std::move(call);
+  raw->Start(ModelInfoUrl(endpoint_, model));
 }
 
-void ChatCompletionClient::EffortsFinished(EffortsCall* call, ReasoningEffortsCallback done,
-                                           std::optional<ReasoningEfforts> result) {
-  auto it = efforts_calls_.find(call->id());
-  if (it != efforts_calls_.end()) {
-    retired_efforts_.push_back(std::move(it->second));
-    efforts_calls_.erase(it);
+void ChatCompletionClient::InfoFinished(InfoCall* call,
+                                        ModelInfoCallback done,
+                                        std::optional<ModelInfo> result) {
+  auto it = info_calls_.find(call->id());
+  if (it != info_calls_.end()) {
+    retired_info_.push_back(std::move(it->second));
+    info_calls_.erase(it);
   }
   EnqueueClosure(base::BindOnce(std::move(done), std::move(result)));
 }
@@ -761,7 +761,7 @@ void ChatCompletionClient::DrainReady() {
   }
   if (weak) {
     retired_.clear();
-    retired_efforts_.clear();
+    retired_info_.clear();
   }
 }
 

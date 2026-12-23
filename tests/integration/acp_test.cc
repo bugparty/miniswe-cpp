@@ -915,6 +915,44 @@ MINISWE_TEST(AcpUsageAndCost) {
   EXPECT_EQ(update->FindDict("cost")->FindDouble("amount").value_or(0), 0.25);
 }
 
+/// The size of the window that the usage update tells, after one prompt.
+int64_t UsageSize(Rig& rig, std::vector<std::string> extra) {
+  Reply reply = Text("hello");
+  reply.prompt_tokens = 10;
+  rig.model.script = {reply};
+  rig.Start(std::move(extra));
+  Client client(rig);
+  const std::optional<std::string> session = client.Open(rig.work);
+  if (!session || !client.Result(client.Prompt(*session, "go")).has_value()) return -1;
+  const std::optional<Message> usage = client.Wait(
+      [](const Message& m) {
+        const base::DictValue* update = UpdateOf(m);
+        const std::string* kind = update ? update->FindString("sessionUpdate") : nullptr;
+        return kind && *kind == "usage_update";
+      },
+      "the usage update");
+  return usage ? UpdateOf(*usage)->FindInt("size").value_or(-1) : -1;
+}
+
+// Without --context-window the window is the one that the server says; one that does not
+// say leaves the default; the option wins over the server.
+MINISWE_TEST(AcpContextWindowComesFromTheServer) {
+  {
+    Rig rig;
+    rig.model.ServeProps(R"({"default_generation_settings":{"n_ctx":262144}})");
+    EXPECT_EQ(UsageSize(rig, {}), 262144);
+  }
+  {
+    Rig rig;  // says nothing of a window
+    EXPECT_EQ(UsageSize(rig, {}), 128000);
+  }
+  {
+    Rig rig;
+    rig.model.ServeProps(R"({"default_generation_settings":{"n_ctx":262144}})");
+    EXPECT_EQ(UsageSize(rig, {"--context-window=10000"}), 10000);
+  }
+}
+
 MINISWE_TEST(AcpModelErrorIsANoticeAndAnErrorStop) {
   Rig rig;
   Reply failure;
