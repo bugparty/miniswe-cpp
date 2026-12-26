@@ -69,6 +69,16 @@ const CommandInfo* FindCommand(std::string_view name) {
 std::optional<CommandLine> ParseCommand(std::string_view line) {
   line = base::TrimWhitespaceASCII(line, base::TRIM_ALL);
   if (line.size() < 2 || line[0] != '/') return std::nullopt;
+  // `/skill:name` — the colon is part of the command name.
+  if (line.starts_with("/skill:")) {
+    size_t end = 7;
+    while (end < line.size() && !base::IsAsciiWhitespace(line[end])) ++end;
+    if (end == 7) return std::nullopt;
+    CommandLine command;
+    command.name = std::string(line.substr(1, end - 1));
+    command.argument = std::string(base::TrimWhitespaceASCII(line.substr(end), base::TRIM_ALL));
+    return command;
+  }
   size_t end = 1;
   while (end < line.size() && IsNameCharacter(line[end])) ++end;
   if (end == 1) return std::nullopt;

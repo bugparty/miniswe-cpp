@@ -37,7 +37,8 @@ struct CommandLine {
 };
 
 /// The trimmed |line| is `/`, then one or more of `[a-z0-9_-]`, then the end or white
-/// space. nullopt: |line| is a message, such as a path. The name need not be one of
+/// space. `/skill:name` is a command too: the name is `skill:` and the skill name.
+/// nullopt: |line| is a message, such as a path. The name need not be one of
 /// Commands().
 std::optional<CommandLine> ParseCommand(std::string_view line);
 

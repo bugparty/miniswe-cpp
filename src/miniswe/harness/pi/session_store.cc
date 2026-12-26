@@ -22,6 +22,7 @@
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/uuid.h"
+#include "miniswe/harness/pi/skills.h"
 
 namespace miniswe::pi {
 
@@ -282,7 +283,7 @@ std::optional<SessionInfo> ParseSessionInfo(const base::FilePath& path,
     const std::string* role = message ? message->FindString("role") : nullptr;
     const std::string* content = message ? message->FindString("content") : nullptr;
     if (role && *role == "user" && content) {
-      info.title = content->substr(0, content->find('\n'));
+      info.title = SessionTitle(*content);
       *titled = true;
       break;
     }
@@ -292,6 +293,11 @@ std::optional<SessionInfo> ParseSessionInfo(const base::FilePath& path,
 }
 
 }  // namespace
+
+std::string SessionTitle(const std::string& message) {
+  const std::string text = CollapseSkillBlock(message);
+  return text.substr(0, text.find('\n'));
+}
 
 std::optional<SessionInfo> ReadSessionInfo(const base::FilePath& path) {
   // The start is enough, and the first chunk usually is; more is read only to look further

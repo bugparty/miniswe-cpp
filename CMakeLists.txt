@@ -162,6 +162,8 @@ add_library(pi STATIC
   src/miniswe/harness/pi/compaction.cc
   src/miniswe/harness/pi/session.cc
   src/miniswe/harness/pi/session_store.cc
+  src/miniswe/harness/pi/skill_frontmatter.cc
+  src/miniswe/harness/pi/skills.cc
   src/miniswe/harness/pi/system_prompt.cc
   src/miniswe/harness/pi/text_view.cc
   src/miniswe/harness/pi/tool.cc

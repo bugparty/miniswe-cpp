@@ -22,6 +22,7 @@
 #include "miniswe/cli/view.h"
 #include "miniswe/harness/common/sanitize.h"
 #include "miniswe/harness/pi/commands.h"
+#include "miniswe/harness/pi/skills.h"
 #include "miniswe/harness/pi/tools/truncate.h"
 #include "miniswe/terminal/width.h"
 
@@ -63,10 +64,15 @@ std::string OneLine(const std::string& text) {
   return out;
 }
 
-std::vector<terminal::Menu::Entry> CommandEntries() {
+std::vector<terminal::Menu::Entry> CommandEntries(const pi::Session* session) {
   std::vector<terminal::Menu::Entry> entries;
   for (const pi::CommandInfo& command : pi::Commands())
     entries.push_back({command.name, command.name, command.description, ""});
+  if (!session) return entries;
+  for (const pi::Skill& skill : session->skills()) {
+    const std::string name = "skill:" + skill.name;
+    entries.push_back({name, name, skill.description, ""});
+  }
   return entries;
 }
 
@@ -365,7 +371,8 @@ void PiTerminalUi::SubmitMessage(pi::Session::Delivery delivery) {
   // paste is no sign of either.
   if (!message_.has_paste()) {
     const std::optional<pi::CommandLine> command = pi::ParseCommand(trimmed);
-    if (command && !pi::FindCommand(command->name) && text != refused_text_) {
+    if (command && !pi::FindCommand(command->name) && !pi::IsSkillCommand(command->name) &&
+        text != refused_text_) {
       ForgetRefusal();
       refused_text_ = text;
       refusal_notice_ = "No command /" + command->name + ". Enter again sends it as a message.";
@@ -448,7 +455,7 @@ void PiTerminalUi::UpdateMenu() {
   if (context != menu_context_) {
     CloseMenu();
     menu_context_ = context;
-    if (context == MenuContext::kName) LoadEntries(CommandEntries());
+    if (context == MenuContext::kName) LoadEntries(CommandEntries(session_));
     else StartListing(context);
   }
   if (menu_loaded_) menu_.SetFilter(filter);
@@ -554,7 +561,8 @@ void PiTerminalUi::MenuTab() {
   if (!entry) return;
   if (menu_context_ == MenuContext::kName) {
     const pi::CommandInfo* command = pi::FindCommand(entry->value);
-    message_.SetText("/" + entry->value + (command && *command->hint ? " " : ""));
+    const bool takes_argument = (command && *command->hint) || pi::IsSkillCommand(entry->value);
+    message_.SetText("/" + entry->value + (takes_argument ? " " : ""));
   } else {
     message_.SetText(ArgumentPrefix(menu_context_) + entry->value);
   }
@@ -678,6 +686,10 @@ void PiTerminalUi::ReclaimQueue() {
   std::vector<std::string> queued = session_->TakeQueued();
   if (queued.empty()) return;
   std::string text = base::JoinString(queued, "\n\n");
+  // The command, if it would send the same again: the skill of a message that is not the
+  // first stays written out.
+  std::string command = pi::CollapseSkillBlock(text);
+  if (pi::ExpandSkillCommand(command, session_->skills()) == text) text = std::move(command);
   if (!message_.empty()) text += "\n\n" + message_.text();
   CloseMenu();
   message_.SetText(text);
@@ -694,7 +706,7 @@ void PiTerminalUi::RememberUserMessages() {
     const base::DictValue& dict = message.GetDict();
     const std::string* role = dict.FindString("role");
     const std::string* content = dict.FindString("content");
-    if (role && *role == "user" && content) texts.push_back(*content);
+    if (role && *role == "user" && content) texts.push_back(pi::CollapseSkillBlock(*content));
   }
   const size_t first = texts.size() > kHistoryFromSession ? texts.size() - kHistoryFromSession : 0;
   for (size_t i = first; i < texts.size(); ++i) message_.AddHistory(texts[i]);
@@ -816,10 +828,12 @@ terminal::LiveScreen::Block PiTerminalUi::BuildBlock() {
   terminal::LiveScreen::Block block;
   const pi::Agent& agent = session_->agent();
   block.rows.emplace_back();  // apart from the conversation
-  for (const std::string& text : agent.steering())
-    block.rows.push_back(style_.Dim("Steering: " + OneLine(text.substr(0, text.find('\n')))));
-  for (const std::string& text : agent.follow_up())
-    block.rows.push_back(style_.Dim("Follow-up: " + OneLine(text.substr(0, text.find('\n')))));
+  const auto add_queued = [this, &block](const char* label, const std::string& message) {
+    const std::string text = pi::CollapseSkillBlock(message);
+    block.rows.push_back(style_.Dim(label + OneLine(text.substr(0, text.find('\n')))));
+  };
+  for (const std::string& text : agent.steering()) add_queued("Steering: ", text);
+  for (const std::string& text : agent.follow_up()) add_queued("Follow-up: ", text);
   if (!agent.steering().empty() || !agent.follow_up().empty())
     block.rows.push_back(style_.Dim("Alt+Up to edit the queued messages"));
   if (!notice_.empty()) block.rows.push_back(style_.Dim(notice_));

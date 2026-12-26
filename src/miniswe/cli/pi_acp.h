@@ -25,6 +25,7 @@
 #include "miniswe/harness/pi/session.h"
 #include "miniswe/harness/pi/session_store.h"
 #include "miniswe/harness/pi/session_view.h"
+#include "miniswe/harness/pi/skills.h"
 #include "miniswe/harness/pi/system_prompt.h"
 
 namespace miniswe::cli {
@@ -41,16 +42,19 @@ class PiAcp {
       const base::FilePath& cwd,
       std::unique_ptr<pi::SessionStore> store,
       std::vector<pi::ContextFile> context_files,
+      std::vector<pi::Skill> skills,
       std::unique_ptr<pi::SessionView> view)>;
   /// Reads the context files (AGENTS.md and the like) for |cwd|. Runs on a thread pool
   /// thread, where it may block, and so from any thread at the same time. May be null.
   using ContextLoader = base::RepeatingCallback<pi::ContextFiles(const base::FilePath& cwd)>;
+  /// Reads the skills for |cwd|, on the same kind of thread as ContextLoader. May be null.
+  using SkillLoader = base::RepeatingCallback<pi::Skills(const base::FilePath& cwd)>;
 
   /// Speaks on |in_fd| and |out_fd|, which stay the caller's and must outlive this object.
   /// New conversations are saved below |sessions_root| (none if it is empty). |version| is
   /// what `initialize` tells.
   PiAcp(int in_fd, int out_fd, Factory factory, ContextLoader context_loader,
-        base::FilePath sessions_root, std::string version);
+        SkillLoader skill_loader, base::FilePath sessions_root, std::string version);
   ~PiAcp();
   PiAcp(const PiAcp&) = delete;
   PiAcp& operator=(const PiAcp&) = delete;
@@ -102,6 +106,7 @@ class PiAcp {
                      std::string id,
                      std::unique_ptr<pi::SessionStore> store,
                      std::vector<pi::ContextFile> context_files,
+                     std::vector<pi::Skill> skills,
                      bool replay);
   /// The sequence on which session files are listed and opened, one at a time.
   base::SequencedTaskRunner* Files();
@@ -126,6 +131,7 @@ class PiAcp {
   const int out_fd_;
   const Factory factory_;
   const ContextLoader context_loader_;
+  const SkillLoader skill_loader_;
   const base::FilePath sessions_root_;
   const std::string version_;
   std::unique_ptr<acp::Connection> connection_;

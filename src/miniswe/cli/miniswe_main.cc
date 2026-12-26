@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/at_exit.h"
@@ -47,6 +48,7 @@
 #include "miniswe/harness/pi/commands.h"
 #include "miniswe/harness/pi/session.h"
 #include "miniswe/harness/pi/session_store.h"
+#include "miniswe/harness/pi/skills.h"
 #include "miniswe/harness/pi/tools/truncate.h"
 
 namespace {
@@ -69,6 +71,8 @@ const char kUsage[] =
     "Usage: miniswe --model=NAME --base-url=URL [--task=TEXT] [options]\n"
     "  --harness=mini|pi       which agent (default mini: the mini-SWE-agent port)\n"
     "  --no-context-files      pi: do not read AGENTS.md and CLAUDE.md files\n"
+    "  --skill=PATH            pi: also load this skill file or directory; may be repeated\n"
+    "  --no-skills             pi: do not look for skills, except those named by --skill\n"
     "  --context-window=N      pi: the model's context window in tokens (default: what\n"
     "                          the server says, else 128000; or MINISWE_CONTEXT_WINDOW)\n"
     "  --no-compaction         pi: do not summarize old messages when the window fills up\n"
@@ -114,7 +118,7 @@ const char kUsage[] =
     "/compact [focus] at the > prompt summarizes older messages; /new starts another\n"
     "conversation; /resume [id] continues another saved one (alone it lists them);\n"
     "/session shows where this one is saved and how large it is; /thinking [level] shows\n"
-    "or sets how much the model thinks.\n"
+    "or sets how much the model thinks; /skill:name [text] sends that skill's instructions.\n"
     "pi in a terminal (needs 40 x 10): type at any time. Enter sends, and steers the agent\n"
     "while it works; Alt+Enter sends a follow-up; Alt+Up takes queued messages back;\n"
     "Shift+Enter or Ctrl+J: new line; Esc stops the agent; Ctrl+C clears the box, then\n"
@@ -127,6 +131,34 @@ const char kUsage[] =
     "/compact, /new and /resume work only when the agent is idle.\n"
     "Exit: 0 submitted (pi: finished), 3 limit reached, 4 format errors, 5 model error, 130 cancelled,\n"
     "      2 usage, 1 other.\n";
+
+/// Paths of every `--skill`, in command-line order. CommandLine keeps only the last.
+bool CollectSkillPaths(int argc,
+                       char** argv,
+                       const base::FilePath& current,
+                       std::vector<base::FilePath>* paths,
+                       std::string* error) {
+  auto absolute = [&](const base::FilePath& p) { return p.IsAbsolute() ? p : current.Append(p); };
+  for (int i = 1; i < argc; ++i) {
+    const std::string_view arg(argv[i]);
+    if (arg == "--") break;
+    if (arg.starts_with("--skill=")) {
+      const std::string_view value = arg.substr(8);
+      if (value.empty()) {
+        *error = "--skill needs a path";
+        return false;
+      }
+      paths->push_back(absolute(base::FilePath(std::string(value))));
+    } else if (arg == "--skill") {
+      if (i + 1 >= argc || std::string_view(argv[i + 1]).starts_with("-")) {
+        *error = "--skill needs a path";
+        return false;
+      }
+      paths->push_back(absolute(base::FilePath(argv[++i])));
+    }
+  }
+  return true;
+}
 
 int Usage(const std::string& message) {
   std::fprintf(stderr, "miniswe: %s\n\n%s", message.c_str(), kUsage);
@@ -413,35 +445,52 @@ class AcpSessions {
               const environment::CommandRequest& command,
               const miniswe::pi::AgentConfig& config,
               const miniswe::pi::SessionOptions& options,
-              std::string home)
+              std::string home,
+              miniswe::pi::SkillLoadOptions skills)
       : client_(client),
         environment_(environment),
         model_(model.Clone()),
         command_(command),
         config_(config),
         options_(options),
-        home_(std::move(home)) {}
+        home_(std::move(home)),
+        skills_(std::move(skills)) {}
 
   /// Reads the context files of |cwd|; on a thread that may block.
   static miniswe::pi::ContextFiles LoadContext(std::string home, const base::FilePath& cwd) {
     miniswe::pi::ContextFiles context = miniswe::pi::LoadContextFiles(
         cwd, home.empty() ? base::FilePath() : base::FilePath(home).Append(".config/miniswe"));
     for (const std::string& warning : context.warnings)
-      std::fprintf(stderr, "miniswe: %s\n", warning.c_str());
+      std::fprintf(stderr, "miniswe: %s\n", harness::SanitizeForTerminal(warning).c_str());
     for (const auto& file : context.files)
-      std::fprintf(stderr, "Context: %s\n", file.path.value().c_str());
+      std::fprintf(stderr, "Context: %s\n",
+                   harness::SanitizeForTerminal(file.path.value()).c_str());
     return context;
+  }
+
+  /// Reads the skills of |cwd|; on a thread that may block.
+  static miniswe::pi::Skills LoadSkills(miniswe::pi::SkillLoadOptions options,
+                                       const base::FilePath& cwd) {
+    options.cwd = cwd;
+    miniswe::pi::Skills skills = miniswe::pi::LoadSkills(options);
+    for (const std::string& warning : skills.warnings)
+      std::fprintf(stderr, "miniswe: %s\n", harness::SanitizeForTerminal(warning).c_str());
+    for (const auto& skill : skills.skills)
+      std::fprintf(stderr, "Skill: %s\n",
+                   harness::SanitizeForTerminal(skill.file_path.value()).c_str());
+    return skills;
   }
 
   std::unique_ptr<miniswe::pi::Session> Make(const base::FilePath& cwd,
                                              std::unique_ptr<miniswe::pi::SessionStore> store,
                                              std::vector<miniswe::pi::ContextFile> context_files,
+                                             std::vector<miniswe::pi::Skill> skills,
                                              std::unique_ptr<miniswe::pi::SessionView> view) {
     environment::CommandRequest command = command_;
     command.working_directory = cwd;
     auto session = std::make_unique<miniswe::pi::Session>(
         client_, environment_, model_.Clone(), std::move(command), config_, options_,
-        context_files, home_, std::move(view));
+        context_files, home_, std::move(view), std::move(skills));
     if (store) session->SetStore(std::move(store));
     return session;
   }
@@ -454,6 +503,7 @@ class AcpSessions {
   const miniswe::pi::AgentConfig config_;
   const miniswe::pi::SessionOptions options_;
   const std::string home_;
+  const miniswe::pi::SkillLoadOptions skills_;
 };
 
 /// Speaks ACP on standard input and output until the client is gone or a signal comes, and
@@ -559,6 +609,8 @@ int main(int argc, char** argv) {
   else if (!mode.empty() && mode != "confirm") return Usage("unknown --mode");
   if (pi_harness && options.mode == mini::Mode::kHuman)
     return Usage("--harness=pi has no human mode");
+  if (!pi_harness && (cl.HasSwitch("skill") || cl.HasSwitch("no-skills")))
+    return Usage("--skill and --no-skills need --harness=pi");
   options.confirm_exit = !cl.HasSwitch("exit-immediately");
   options.prompt_for_new_limits = isatty(STDIN_FILENO);
 
@@ -599,6 +651,10 @@ int main(int argc, char** argv) {
   base::FilePath current;
   if (!base::GetCurrentDirectory(&current)) return Usage("cannot read the current directory");
   auto absolute = [&](const base::FilePath& p) { return p.IsAbsolute() ? p : current.Append(p); };
+  std::vector<base::FilePath> skill_paths;
+  std::string skill_error;
+  if (!CollectSkillPaths(argc, argv, current, &skill_paths, &skill_error))
+    return Usage(skill_error);
   config.output_path =
       cl.HasSwitch("output")
           ? absolute(cl.GetSwitchValuePath("output"))
@@ -657,10 +713,18 @@ int main(int argc, char** argv) {
         *command.working_directory,
         home.empty() ? base::FilePath() : base::FilePath(home).Append(".config/miniswe"));
     for (const std::string& warning : context.warnings)
-      std::fprintf(stderr, "miniswe: %s\n", warning.c_str());
+      std::fprintf(stderr, "miniswe: %s\n", harness::SanitizeForTerminal(warning).c_str());
     for (const auto& file : context.files)
-      std::fprintf(stderr, "Context: %s\n", file.path.value().c_str());
+      std::fprintf(stderr, "Context: %s\n",
+                   harness::SanitizeForTerminal(file.path.value()).c_str());
   }
+  miniswe::pi::SkillLoadOptions skill_options;
+  skill_options.cwd = *command.working_directory;
+  skill_options.home = home.empty() ? base::FilePath() : base::FilePath(home);
+  skill_options.extra_paths = skill_paths;
+  skill_options.include_defaults = !cl.HasSwitch("no-skills");
+  miniswe::pi::Skills skills;
+  if (pi_harness && !acp_mode) skills = AcpSessions::LoadSkills(skill_options, skill_options.cwd);
 
   std::string task = cl.GetSwitchValueNative("task");
   if (task.empty() && !acp_mode) {
@@ -744,13 +808,15 @@ int main(int argc, char** argv) {
       pi_options.sessions = sessions_root;
       pi_options.live_input = true;
       pi_options.thinking = thinking;
-      AcpSessions sessions(&client, &environment, model, command, pi_config, pi_options, home);
+      AcpSessions sessions(&client, &environment, model, command, pi_config, pi_options, home,
+                           skill_options);
       cli::PiAcp acp(STDIN_FILENO, STDOUT_FILENO,
                      base::BindRepeating(&AcpSessions::Make, base::Unretained(&sessions)),
                      cl.HasSwitch("no-context-files")
                          ? cli::PiAcp::ContextLoader()
                          : base::BindRepeating(&AcpSessions::LoadContext, home),
-                     sessions_root, kVersion);
+                     base::BindRepeating(&AcpSessions::LoadSkills, skill_options), sessions_root,
+                     kVersion);
       exit_code = RunAcp(acp);
       ran = false;  // the sessions saved their own trajectories
     } else if (pi_harness) {
@@ -768,7 +834,8 @@ int main(int argc, char** argv) {
       pi_options.live_input = use_ui;
       pi_options.thinking = thinking;
       miniswe::pi::Session session(&client, &environment, std::move(model), std::move(command),
-                                   std::move(pi_config), pi_options, context.files, home, io);
+                                   std::move(pi_config), pi_options, context.files, home, io,
+                                   std::move(skills.skills));
       if (store) session.SetStore(std::move(store));
       exit_code = RunPi(session, task, ui ? &*ui : nullptr, &save_error);
       ran = session.agent().n_calls() > 0;

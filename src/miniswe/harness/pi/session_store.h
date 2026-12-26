@@ -37,12 +37,16 @@ struct SessionInfo {
   std::string id;
   base::FilePath cwd;
   base::Time modified;
-  std::string title;  ///< the first line of the first user message; not sanitized
+  std::string title;  ///< SessionTitle() of the first user message; not sanitized
 };
 
-/// The id, directory and first line of the first user message of the session in |path|,
-/// without |modified|; nullopt if it is not a session. Reads the start of the file and
-/// closes it: see ListSessions() about locks. Changes nothing.
+/// What a session is listed as: the first line of |message|, its first user message. A skill
+/// is told as its command.
+std::string SessionTitle(const std::string& message);
+
+/// The id, directory and title of the session in |path|, without |modified|; nullopt if it
+/// is not a session. Reads the start of the file and closes it: see ListSessions() about
+/// locks. Changes nothing.
 std::optional<SessionInfo> ReadSessionInfo(const base::FilePath& path);
 
 /// The sessions of |directory| below |root|, newest first, at most |limit|. Files that are not

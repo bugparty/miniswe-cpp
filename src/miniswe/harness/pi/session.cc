@@ -133,15 +133,17 @@ Session::Session(openai::ChatCompletionClient* client,
                  SessionOptions options,
                  const std::vector<ContextFile>& context_files,
                  const std::string& home,
-                 std::unique_ptr<SessionView> view)
+                 std::unique_ptr<SessionView> view,
+                 std::vector<Skill> skills)
     : options_(options),
       client_(client),
       model_name_(model.model),
       view_(std::move(view)),
       cwd_(*command.working_directory),
-      home_(home) {
+      home_(home),
+      skills_(std::move(skills)) {
   std::vector<std::unique_ptr<Tool>> tools = CreateCodingTools(environment, command, home);
-  config.system_prompt = BuildSystemPrompt(tools, context_files, cwd_);
+  config.system_prompt = BuildSystemPrompt(tools, context_files, cwd_, skills_);
   agent_ = std::make_unique<Agent>(
       client, std::move(model), std::move(tools), std::move(config),
       base::BindRepeating(&Session::Approve, base::Unretained(this)),
@@ -161,7 +163,8 @@ Session::Session(openai::ChatCompletionClient* client,
                  SessionOptions options,
                  const std::vector<ContextFile>& context_files,
                  const std::string& home,
-                 harness::UserIO io)
+                 harness::UserIO io,
+                 std::vector<Skill> skills)
     : Session(client,
               environment,
               std::move(model),
@@ -170,7 +173,8 @@ Session::Session(openai::ChatCompletionClient* client,
               options,
               context_files,
               home,
-              std::make_unique<TextView>(std::move(io))) {}
+              std::make_unique<TextView>(std::move(io)),
+              std::move(skills)) {}
 
 Session::~Session() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -194,7 +198,7 @@ void Session::Run(std::string task, DoneCallback done) {
   done_ = std::move(done);
   if (resumed_) view_->OnResumed(store_->id(), cwd_, agent_->messages());
   if (task.empty()) AskMessage();
-  else agent_->Prompt(std::move(task), RunDone());
+  else agent_->Prompt(ExpandSkillCommand(task, skills_), RunDone());
 }
 
 void Session::OnEntry(const base::DictValue& entry) {
@@ -279,6 +283,7 @@ bool Session::Send(std::string text, Delivery delivery) {
       return false;
     }
   }
+  text = ExpandSkillCommand(text, skills_);
   // The compaction rewrites the history; a follow-up would wait for no turn at all.
   if (delivery == Delivery::kSteer || compacting_) agent_->Steer(std::move(text));
   else agent_->FollowUp(std::move(text));
@@ -413,6 +418,9 @@ std::string Session::HelpText() const {
     line.resize(width, ' ');
     text += "  " + line + "  " + command.description +
             (command.idle_only ? " (only when the agent is idle)" : "") + "\n";
+  }
+  for (const Skill& skill : skills_) {
+    text += "  /skill:" + skill.name + "  " + skill.description + "\n";
   }
   return text;
 }
@@ -784,7 +792,7 @@ void Session::OnMessage(std::optional<std::string> line) {
     }
     if (Inform(*command, /*then_ask=*/true)) return;
   }
-  agent_->Prompt(std::move(*line), RunDone());
+  agent_->Prompt(ExpandSkillCommand(*line, skills_), RunDone());
 }
 
 void Session::OnCompactDone() {

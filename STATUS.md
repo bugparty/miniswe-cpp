@@ -10,6 +10,26 @@ Current milestone: M3 implemented, in review; M2 in review. Build: Release and D
 
 **Remaining work:** merge M2 and M3; live runs on realistic tasks; M4-M10 (see ROADMAP.md); verify model providers other than OpenRouter.
 
+## Pi skills, 2026-12-23
+
+The pi harness now loads skills ([docs/pi.md](docs/pi.md#skills), [design](docs/superpowers/specs/2026-12-23-pi-skills-design.md)). Visible skills are listed in the system prompt. `/skill:name` expands in the terminal, plain mode and ACP. `--skill` and `--no-skills` are on the command line. `pi::Agent` is unchanged.
+
+All 13 test programs passed in Release, Debug, ASan and UBSan on this host (2026-12-25):
+
+| Program | Cases |
+| --- | --- |
+| `pi_unittests` | 75 |
+| `pi_integration_tests` | 149 |
+| `terminal_ui_tests` | 48 |
+| `acp_tests` | 65 |
+| the other nine programs | 43, 19, 18, 16, 49, 12, 43, 32, 20 |
+
+A review on 2026-12-25 found that the frontmatter reader refused valid skills (24 of 53 in one real directory: `>-` blocks, lists, text over several lines), took nested fields for top-level ones, never ended on links that lead back, and passed invalid UTF-8 in a name to the ACP client. Fixed, with tests. The reader was then compared with PyYAML on 1187 real `SKILL.md` files: the same name, description and flag in all that both load.
+
+An invoked skill is shown as the command that was typed, in the conversation, the queue, the input history, the titles of saved conversations and to the ACP client; the model and the saved file have the whole text. A `SKILL.md` that an ignore file excludes no longer hides the skills below it, as in pi. Paths of skills and context files are printed to stderr with control characters made visible.
+
+Not checked: a live model.
+
 ## Coroutines, step 2, 2026-12-20
 
 Step 2 of the coroutine design: `pi::Agent` is a coroutine on `src/miniswe/async/` ([ADR 0008](docs/adr/0008-coroutines-for-the-agent-loops.md)). `pi::Session` is unchanged. The existing pi tests were not edited. `~Agent` still reports `kAborted` before it returns. `Abort()` still cancels the approval reply the session holds, so `Session_StopWhileTheReadCheckIsStillRunning` and `PiSessionViewACancelWhileAWriteIsLookedAtAsksNothing` ask nothing.
