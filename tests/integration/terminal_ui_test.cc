@@ -941,6 +941,8 @@ MINISWE_TEST(TerminalUiSuspendAndContinue) {
   // And once more, with SIGTSTP from outside.
   rig.tty().Signal(SIGTSTP);
   ASSERT_TRUE(rig.WaitUntil([&] { return rig.tty().stopped(); }, "the second stop"));
+  ASSERT_TRUE(rig.WaitUntil([&] { return !rig.tty().screen().bracketed_paste(); },
+                            "the modes to be undone again"));
   EXPECT_TRUE(SameAttributes(rig.tty().initial(), rig.tty().Attributes()));
   rig.tty().Continue();
   ASSERT_TRUE(rig.WaitUntil([&] { return rig.tty().screen().bracketed_paste(); },
