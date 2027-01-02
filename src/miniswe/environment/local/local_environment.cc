@@ -56,14 +56,10 @@ void BlockingReap(pid_t pid) {
   HANDLE_EINTR(waitpid(pid, &status, 0));
 }
 
-/// Runs in the child between `fork` and `execve`. An ignored signal stays ignored across
-/// `execve`; a program that ignores `SIGPIPE` would pass that on to the commands.
-/// `base::LaunchProcess` resets every signal on x86-64, but only a few on arm64.
+/// Runs in the child between `fork` and `execve`.
 class ResetSignals : public base::LaunchOptions::PreExecDelegate {
  public:
-  void RunAsyncSafe() override {
-    for (int number = 1; number < NSIG; ++number) signal(number, SIG_DFL);
-  }
+  void RunAsyncSafe() override { ResetSignalsToDefault(); }
 };
 
 }  // namespace

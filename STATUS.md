@@ -12,7 +12,7 @@ Current milestone: M3 implemented, in review; M2 in review. Build: Release and D
 
 ## Foundation v0.3.0 and Linux arm64, 2027-01-01
 
-`-DFOUNDATION_ARCH=aarch64` cross-compiles for arm64 on x86-64, with the Foundation's new arm64 package. CI gets an arm64 build and runs its tests on an arm64 runner; a release tag now makes an x86-64 and an arm64 archive. **These workflow changes have not run yet, and nothing has run on real arm64 hardware:** the arm64 results below are from QEMU.
+`-DFOUNDATION_ARCH=aarch64` cross-compiles for arm64 on x86-64, with the Foundation's new arm64 package. CI gets an arm64 build and runs its tests on an arm64 runner; a release tag now makes an x86-64 and an arm64 archive. All 13 test programs passed there in Release (pull request 13). The changed release workflow has not run; it needs a tag.
 
 Found and fixed: on arm64 the commands of the model inherited the signals that `miniswe` ignores (`SIGPIPE` with `--acp`), because `base::LaunchProcess` resets all signals on x86-64 but only nine on arm64. `LocalEnvironment` now resets them itself (`Env_ChildrenDoNotInheritIgnoredSignals`, which failed on arm64 before).
 

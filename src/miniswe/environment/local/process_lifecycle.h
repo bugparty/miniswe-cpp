@@ -20,6 +20,11 @@ enum class LifecycleState {
 };
 const char* LifecycleStateToString(LifecycleState state);
 
+/// For a child before `execve` (async-signal-safe). An ignored signal stays ignored across
+/// `execve`; a program that ignores `SIGPIPE` would pass that on to the commands.
+/// `base::LaunchProcess` resets every signal on x86-64, but only a few on arm64.
+void ResetSignalsToDefault();
+
 /// The state machine of one execution, and the commit point of its terminal reason.
 /// The reason is decided exactly once, by whichever of exit, timeout and cancellation
 /// is observed first, and is never overwritten afterwards.

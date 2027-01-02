@@ -7,15 +7,15 @@ set -eu
 build=$1 version=$2 out=$3
 repo=$(cd "$(dirname "$0")/.." && pwd)
 foundation=$build/foundation-package/foundation-prebuilt
-cached() { sed -n "s/^$1:[A-Z]*=//p" "$build/CMakeCache.txt"; }
-arch=$(cached FOUNDATION_ARCH)
+arch=$(sed -n 's/^FOUNDATION_ARCH:STRING=//p' "$build/CMakeCache.txt")
+strip=$(sed -n 's/^CMAKE_STRIP:FILEPATH=//p' "$build/CMakeCache.txt")
 name=miniswe-$version-linux-$arch
 stage=$out/$name
 
 rm -rf "$stage"
 mkdir -p "$stage/licenses"
 cp "$build/miniswe" "$stage/miniswe"
-"$(cached CMAKE_STRIP)" "$stage/miniswe"  # the host's strip may not know the target CPU
+"$strip" "$stage/miniswe"  # the host's strip may not know the target CPU
 
 # Promise of the release: Linux with glibc 2.17 or newer.
 newest=$(readelf --version-info -W "$stage/miniswe" | grep -oE 'GLIBC_[0-9.]+' | cut -d_ -f2 | sort -uV | tail -1)
