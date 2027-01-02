@@ -12,8 +12,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  FOUNDATION_PACKAGE_SHA256: af8b2f19c7bcb917572566e0826719b2bf8f488b561636222766f9f5d4bb832b
-  MINISWE_SNAPSHOT_SHA256: 013185e203ee86d139e4e09365a54cbeb0a97da676e9c922cf7b3637395a3f35
+  FOUNDATION_PACKAGE_SHA256: e1c79bceb8f2e490a1fc7c6f11cc466b878aa58f97851a69f46319f301cee5e5
+  FOUNDATION_PACKAGE_SHA256_AARCH64: c0afb3d8489350c79c40b955533a836a68ecac87a2a15db0b67ce13d6c5501b6
+  MINISWE_SNAPSHOT_SHA256: 40188f804e02be0550283a1fe8f76a67850f24c1aea9ad264304e534ed49610b
 
 jobs:
   test:
@@ -38,7 +39,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/foundation-toolchain
-          key: foundation-toolchain-v0.2.1
+          key: foundation-toolchain-v0.3.0
       - name: Configure
         env:
           SANITIZER: ${{ matrix.sanitizer }}
@@ -57,3 +58,48 @@ jobs:
         run: cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure --timeout 300
+
+  # The pinned Clang runs on x86-64 only: arm64 is cross-compiled, then tested on arm64.
+  arm64-build:
+    name: arm64 build
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Cache the pinned Clang and sysroot
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/foundation-toolchain
+          key: foundation-toolchain-aarch64-v0.3.0
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFOUNDATION_ARCH=aarch64 \
+            -DFOUNDATION_PACKAGE_SHA256="$FOUNDATION_PACKAGE_SHA256_AARCH64" \
+            -DMINISWE_SNAPSHOT_SHA256="$MINISWE_SNAPSHOT_SHA256"
+          cmake --build build
+      - name: Pack the test programs
+        run: tools/pack-tests.sh build arm64-tests.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: arm64-tests
+          path: arm64-tests.tar.gz
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  arm64-test:
+    name: arm64
+    needs: arm64-build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: arm64-tests
+      - name: Test
+        run: |
+          mkdir build && tar -C build -xzf arm64-tests.tar.gz
+          ctest --test-dir build --output-on-failure --timeout 300

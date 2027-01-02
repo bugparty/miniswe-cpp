@@ -56,6 +56,16 @@ void BlockingReap(pid_t pid) {
   HANDLE_EINTR(waitpid(pid, &status, 0));
 }
 
+/// Runs in the child between `fork` and `execve`. An ignored signal stays ignored across
+/// `execve`; a program that ignores `SIGPIPE` would pass that on to the commands.
+/// `base::LaunchProcess` resets every signal on x86-64, but only a few on arm64.
+class ResetSignals : public base::LaunchOptions::PreExecDelegate {
+ public:
+  void RunAsyncSafe() override {
+    for (int number = 1; number < NSIG; ++number) signal(number, SIG_DFL);
+  }
+};
+
 }  // namespace
 
 LocalEnvironmentConfig::LocalEnvironmentConfig()
@@ -207,6 +217,8 @@ class LocalEnvironment::Execution {
     options.clear_environment = true;
     options.environment.insert(child_env_.begin(), child_env_.end());
     options.new_process_group = true;
+    ResetSignals reset_signals;
+    options.pre_exec_delegate = &reset_signals;
     options.fds_to_remap.emplace_back(env_->dev_null_.get(), STDIN_FILENO);
     options.fds_to_remap.emplace_back(out_w.get(), STDOUT_FILENO);
     options.fds_to_remap.emplace_back(err_w.get(), STDERR_FILENO);

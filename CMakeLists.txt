@@ -7,7 +7,10 @@ cmake_minimum_required(VERSION 3.20)
 #   ctest --test-dir build --output-on-failure
 #
 # Options (all cache variables):
-#   FOUNDATION_VERSION          release tag to download            (default v0.2.1)
+#   FOUNDATION_VERSION          release tag to download            (default v0.3.0)
+#   FOUNDATION_ARCH             target CPU: x86_64 (default) or aarch64. The build itself
+#                               always runs on x86-64, so aarch64 is a cross build; give
+#                               it a build directory of its own.
 #   FOUNDATION_PACKAGE_DIR      an already unpacked package (skips the download)
 #   FOUNDATION_PACKAGE_SHA256   optional SHA-256 of the package archive
 #   MINISWE_INTEGRATION_TESTS   build the mock-server integration tests (default ON). They
@@ -18,7 +21,12 @@ cmake_minimum_required(VERSION 3.20)
 #
 # CMAKE_BUILD_TYPE=Debug selects the package's Debug libraries (DCHECKs enabled); anything
 # else selects Release. Only single-configuration generators are supported.
-set(FOUNDATION_VERSION "v0.2.1" CACHE STRING "Foundation release tag")
+set(FOUNDATION_VERSION "v0.3.0" CACHE STRING "Foundation release tag")
+set(FOUNDATION_ARCH "x86_64" CACHE STRING "Target CPU: x86_64 or aarch64")
+set_property(CACHE FOUNDATION_ARCH PROPERTY STRINGS x86_64 aarch64)
+if(NOT FOUNDATION_ARCH MATCHES "^(x86_64|aarch64)$")
+  message(FATAL_ERROR "FOUNDATION_ARCH must be x86_64 or aarch64, not \"${FOUNDATION_ARCH}\"")
+endif()
 set(FOUNDATION_PACKAGE_DIR "" CACHE PATH "Unpacked Foundation package; empty downloads one")
 set(FOUNDATION_PACKAGE_SHA256 "" CACHE STRING "Optional SHA-256 of the package archive")
 option(MINISWE_INTEGRATION_TESTS "Build the mock-server integration tests" ON)
@@ -50,7 +58,7 @@ else()
   set(_pkg "${_root}/foundation-prebuilt")
   if(NOT EXISTS "${_pkg}/cmake/FoundationToolchain.cmake")
     set(_archive "${CMAKE_BINARY_DIR}/foundation-prebuilt.tar.zst")
-    _miniswe_fetch("${_base_url}/foundation-prebuilt-${FOUNDATION_VERSION}-linux-x86_64.tar.zst"
+    _miniswe_fetch("${_base_url}/foundation-prebuilt-${FOUNDATION_VERSION}-linux-${FOUNDATION_ARCH}.tar.zst"
                    "${_archive}" "${FOUNDATION_PACKAGE_SHA256}")
     file(ARCHIVE_EXTRACT INPUT "${_archive}" DESTINATION "${_root}")
     file(REMOVE "${_archive}")
@@ -67,6 +75,11 @@ set(CMAKE_TOOLCHAIN_FILE "${_pkg}/cmake/FoundationToolchain.cmake")
 list(APPEND CMAKE_PREFIX_PATH "${_pkg}")
 
 project(miniswe_cpp CXX)
+# A package unpacked earlier, or given by FOUNDATION_PACKAGE_DIR, may be for the other CPU.
+if(NOT CMAKE_SYSTEM_PROCESSOR STREQUAL FOUNDATION_ARCH)
+  message(FATAL_ERROR "${_pkg} is for ${CMAKE_SYSTEM_PROCESSOR}, but FOUNDATION_ARCH is "
+                      "${FOUNDATION_ARCH}. Use a build directory for each CPU.")
+endif()
 find_package(Foundation REQUIRED CONFIG)
 
 add_library(chat_completion_client STATIC

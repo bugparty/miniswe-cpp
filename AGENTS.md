@@ -11,7 +11,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release     # Debug enables DCHE
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
-Linux x86-64 only; the first configure downloads the Foundation package. Sanitizers: add `-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_CXX_FLAGS="-fsanitize=address" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address -fuse-ld=lld"` (or `undefined`).
+Builds run on Linux x86-64 only; the first configure downloads the Foundation package. `-DFOUNDATION_ARCH=aarch64`, in a build directory of its own, cross-compiles for arm64 ([testing](docs/testing.md#arm64)). Sanitizers: add `-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_CXX_FLAGS="-fsanitize=address" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address -fuse-ld=lld"` (or `undefined`).
 
 ## Coding conventions
 - Chromium style and the C++ standard the package's flags select. No exceptions, no RTTI.

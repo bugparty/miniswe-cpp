@@ -7,15 +7,17 @@ set -eu
 build=$1 version=$2 out=$3
 repo=$(cd "$(dirname "$0")/.." && pwd)
 foundation=$build/foundation-package/foundation-prebuilt
-name=miniswe-$version-linux-x86_64
+cached() { sed -n "s/^$1:[A-Z]*=//p" "$build/CMakeCache.txt"; }
+arch=$(cached FOUNDATION_ARCH)
+name=miniswe-$version-linux-$arch
 stage=$out/$name
 
 rm -rf "$stage"
 mkdir -p "$stage/licenses"
 cp "$build/miniswe" "$stage/miniswe"
-strip "$stage/miniswe"
+"$(cached CMAKE_STRIP)" "$stage/miniswe"  # the host's strip may not know the target CPU
 
-# Promise of the release: x86-64 Linux with glibc 2.17 or newer.
+# Promise of the release: Linux with glibc 2.17 or newer.
 newest=$(readelf --version-info -W "$stage/miniswe" | grep -oE 'GLIBC_[0-9.]+' | cut -d_ -f2 | sort -uV | tail -1)
 if [ "$(printf '%s\n2.17\n' "$newest" | sort -V | tail -1)" != 2.17 ]; then
   echo "error: needs glibc $newest, newer than 2.17" >&2
@@ -23,7 +25,7 @@ if [ "$(printf '%s\n2.17\n' "$newest" | sort -V | tail -1)" != 2.17 ]; then
 fi
 for library in $(readelf -d "$stage/miniswe" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do
   case $library in
-    libc.so.6 | libm.so.6 | libdl.so.2 | libpthread.so.0 | libgcc_s.so.1 | ld-linux-x86-64.so.2) ;;
+    libc.so.6 | libm.so.6 | libdl.so.2 | libpthread.so.0 | libgcc_s.so.1 | ld-linux-x86-64.so.2 | ld-linux-aarch64.so.1) ;;
     *) echo "error: unexpected shared library $library" >&2; exit 1 ;;
   esac
 done

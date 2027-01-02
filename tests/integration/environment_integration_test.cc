@@ -5,6 +5,7 @@
 /// LocalEnvironment against real Bash processes. Synchronization uses FIFOs and pid
 /// files, not sleeps; the only sleeping commands are ones the test intends to kill.
 
+#include <signal.h>
 #include <stdlib.h>
 
 #include "tests/integration/environment_util.h"
@@ -681,6 +682,19 @@ MINISWE_TEST(Env_ChildrenDoNotInheritDescriptors) {
   // 0-2 are the redirected stdio; 3 is `ls`'s own handle on the directory it lists.
   // Anything else, in particular `leaked` or one of our pipes, would show up here.
   EXPECT_EQ(r.stdout_data, std::string("0\n1\n2\n3\n"));
+}
+
+/// A signal that the host ignores stays ignored across `execve`, unless it is reset.
+/// `base::LaunchProcess` resets all of them on x86-64 but only a few on arm64.
+MINISWE_TEST(Env_ChildrenDoNotInheritIgnoredSignals) {
+  const auto old_pipe = signal(SIGPIPE, SIG_IGN);
+  const auto old_usr1 = signal(SIGUSR1, SIG_IGN);
+  LocalEnvironment env;
+  auto r = RunOne(env, Req("grep SigIgn /proc/self/status; yes | head -n 1; echo ${PIPESTATUS[0]}"));
+  signal(SIGPIPE, old_pipe);
+  signal(SIGUSR1, old_usr1);
+  EXPECT_EQ(r.stdout_data, std::string("SigIgn:\t0000000000000000\ny\n141\n"));
+  EXPECT_EQ(r.stderr_data, std::string());
 }
 
 MINISWE_TEST(Env_NoDescriptorLeaksAcrossAllPaths) {

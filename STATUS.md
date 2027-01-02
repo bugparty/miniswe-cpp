@@ -10,6 +10,18 @@ Current milestone: M3 implemented, in review; M2 in review. Build: Release and D
 
 **Remaining work:** merge M2 and M3; live runs on realistic tasks; M4-M10 (see ROADMAP.md); verify model providers other than OpenRouter.
 
+## Foundation v0.3.0 and Linux arm64, 2027-01-01
+
+`-DFOUNDATION_ARCH=aarch64` cross-compiles for arm64 on x86-64, with the Foundation's new arm64 package. CI gets an arm64 build and runs its tests on an arm64 runner; a release tag now makes an x86-64 and an arm64 archive. **These workflow changes have not run yet, and nothing has run on real arm64 hardware:** the arm64 results below are from QEMU.
+
+Found and fixed: on arm64 the commands of the model inherited the signals that `miniswe` ignores (`SIGPIPE` with `--acp`), because `base::LaunchProcess` resets all signals on x86-64 but only nine on arm64. `LocalEnvironment` now resets them itself (`Env_ChildrenDoNotInheritIgnoredSignals`, which failed on arm64 before).
+
+On top of the pi skills, all 13 test programs (591 cases) passed in Release on x86-64 and, in QEMU, on arm64. Before that rebase (564 cases) they also passed in Debug and ASan on x86-64; in UBSan, and in Debug on arm64 in QEMU, only `TerminalUiSuspendAndContinue` failed, whose race is fixed since. `AcpListDuringAResumeKeepsTheLock` needed a longer limit in that emulated Debug build, where it takes 40 s. In QEMU `TerminalUiSuspendAndContinue` also fails when bash starts it ([testing](docs/testing.md#arm64)).
+
+Both archives need only glibc 2.17 and started on CentOS 7. Kernels with 16 or 64 KiB pages (the Raspberry Pi 5's default) are untested, in the Foundation as well.
+
+An existing build directory keeps v0.2.1 in its cache: delete it and configure again.
+
 ## Pi skills, 2026-12-23
 
 The pi harness now loads skills ([docs/pi.md](docs/pi.md#skills), [design](docs/superpowers/specs/2026-12-23-pi-skills-design.md)). Visible skills are listed in the system prompt. `/skill:name` expands in the terminal, plain mode and ACP. `--skill` and `--no-skills` are on the command line. `pi::Agent` is unchanged.
