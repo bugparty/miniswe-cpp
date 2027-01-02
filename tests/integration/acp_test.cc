@@ -2048,4 +2048,146 @@ MINISWE_TEST(AcpStreamedReplyIsNotRepeated) {
   EXPECT_TRUE(message_ids[0] != thought_ids[0]);
 }
 
+MINISWE_TEST(AcpSkillCommandIsAdvertisedAndExpanded) {
+  Rig rig;
+  const base::FilePath skill = rig.work.Append(".pi/skills/pdf-tools/SKILL.md");
+  ASSERT_TRUE(base::CreateDirectory(skill.DirName()));
+  ASSERT_TRUE(base::WriteFile(skill, "---\nname: pdf-tools\ndescription: Work with PDF files\n---\n"
+                                    "Extract the text first.\n"));
+  rig.model.script = {Text("ok")};
+  rig.Start();
+  Client client(rig);
+  const int64_t init = client.Send("initialize", base::DictValue().Set("protocolVersion", 2));
+  ASSERT_TRUE(client.Result(init).has_value());
+  const int64_t id = client.Send(
+      "session/new",
+      base::DictValue().Set("cwd", rig.work.value()).Set("mcpServers", base::ListValue()));
+  const std::optional<base::DictValue> result = client.Result(id);
+  ASSERT_TRUE(result.has_value());
+  const base::ListValue* commands = result->FindList("availableCommands");
+  ASSERT_TRUE(commands != nullptr);
+  ASSERT_TRUE(commands->size() == size_t{3});
+  EXPECT_EQ(*(*commands)[2].GetDict().FindString("name"), std::string("skill:pdf-tools"));
+  EXPECT_EQ(*(*commands)[2].GetDict().FindString("description"),
+            std::string("Work with PDF files"));
+  const std::string* session = result->FindString("sessionId");
+  ASSERT_TRUE(session != nullptr);
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "the idle update").has_value());
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "/skill:pdf-tools do-this")).has_value());
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle after the skill").has_value());
+  ASSERT_TRUE(rig.ChatBodies().size() == size_t{1});
+  EXPECT_TRUE(Contains(rig.ChatBodies()[0], "available_skills"));
+  EXPECT_TRUE(Contains(rig.ChatBodies()[0], "skill name="));
+  EXPECT_TRUE(Contains(rig.ChatBodies()[0], "Extract the text first."));
+  EXPECT_TRUE(Contains(rig.ChatBodies()[0], "do-this"));
+  rig.program->CloseInput();
+  ASSERT_TRUE(rig.program->WaitExit(base::Seconds(10)));
+  EXPECT_EQ(rig.program->exit_code(), 0);
+}
+
+/// The text of |message| if it is a `user_message`, or empty.
+std::string UserText(const Message& message) {
+  const base::DictValue* update = UpdateOf(message);
+  const std::string* kind = update ? update->FindString("sessionUpdate") : nullptr;
+  if (!kind || *kind != "user_message") return std::string();
+  return *(*update->FindList("content"))[0].GetDict().FindString("text");
+}
+
+MINISWE_TEST(AcpSkillIsToldAsTheCommand) {
+  Rig rig;
+  const base::FilePath skill = rig.work.Append(".pi/skills/pdf-tools/SKILL.md");
+  ASSERT_TRUE(base::CreateDirectory(skill.DirName()));
+  ASSERT_TRUE(base::WriteFile(skill, "---\nname: pdf-tools\ndescription: Work with PDF files\n---\n"
+                                    "Extract the text first.\n"));
+  const std::string typed = "/skill:pdf-tools do-this";
+  const auto title = [](Client& client) {
+    const std::optional<base::DictValue> listed =
+        client.Result(client.Send("session/list", base::DictValue()));
+    const base::ListValue* sessions = listed ? listed->FindList("sessions") : nullptr;
+    if (!sessions || sessions->size() != 1) return std::string("no single session");
+    return *(*sessions)[0].GetDict().FindString("title");
+  };
+  rig.model.script = {Text("ok"), Text("again")};
+  std::string saved;
+  {
+    rig.Start();
+    Client client(rig);
+    const std::optional<std::string> session = client.Open(rig.work);
+    ASSERT_TRUE(session.has_value());
+    saved = *session;
+    ASSERT_TRUE(client.Result(client.Prompt(saved, typed)).has_value());
+    const std::optional<Message> told = client.Wait(Update("user_message"), "the message");
+    ASSERT_TRUE(told.has_value());
+    EXPECT_EQ(UserText(*told), typed);
+    ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle").has_value());
+    EXPECT_EQ(title(client), typed);  // from memory
+    rig.program->CloseInput();
+    ASSERT_TRUE(rig.program->WaitExit(base::Seconds(10)));
+  }
+  rig.Start();
+  Client client(rig);
+  ASSERT_TRUE(client.Initialize());
+  EXPECT_EQ(title(client), typed);  // from the file
+  const int64_t resume = client.Resume(saved, rig.work, /*replay=*/true);
+  std::string replayed;
+  for (const Message& message : client.Before(resume)) replayed += UserText(message);
+  EXPECT_EQ(replayed, typed);
+  // The model still has the whole text.
+  ASSERT_TRUE(client.Result(client.Prompt(saved, "more")).has_value());
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle").has_value());
+  EXPECT_TRUE(Contains(rig.ChatBodies().back(), "Extract the text first."));
+}
+
+MINISWE_TEST(AcpPathsOnStderrAreSanitized) {
+  Rig rig;
+  rig.context_files = true;
+  const base::FilePath work = rig.work.Append("w\x1b[2J");
+  for (const char* name : {"good\x1b[31m", "bad\x1b[32m"})
+    ASSERT_TRUE(base::CreateDirectory(work.Append(".pi/skills").Append(name)));
+  ASSERT_TRUE(base::WriteFile(work.Append("AGENTS.md"), "Be brief."));
+  ASSERT_TRUE(base::WriteFile(work.Append(".pi/skills/good\x1b[31m/SKILL.md"),
+                              "---\nname: good\ndescription: d\n---\nbody\n"));
+  ASSERT_TRUE(base::WriteFile(work.Append(".pi/skills/bad\x1b[32m/SKILL.md"), "no description\n"));
+  rig.Start();
+  Client client(rig);
+  ASSERT_TRUE(client.Open(work).has_value());
+  rig.program->CloseInput();
+  ASSERT_TRUE(rig.program->WaitExit(base::Seconds(10)));
+  const std::string text = rig.program->stderr_text();
+  EXPECT_TRUE(Contains(text, "Context: "));
+  EXPECT_TRUE(Contains(text, "Skill: "));
+  EXPECT_TRUE(Contains(text, "description is required"));
+  EXPECT_FALSE(Contains(text, "\x1b"));
+}
+
+MINISWE_TEST(AcpSkillWithInvalidUtf8) {
+  Rig rig;
+  const base::FilePath skill = rig.work.Append(".pi/skills/dir\xff/SKILL.md");
+  ASSERT_TRUE(base::CreateDirectory(skill.DirName()));
+  ASSERT_TRUE(base::WriteFile(skill, "---\nname: b\xff\ndescription: d\xff\n---\nThe body \xff.\n"));
+  rig.model.script = {Text("ok")};
+  rig.Start();
+  Client client(rig);
+  const int64_t init = client.Send("initialize", base::DictValue().Set("protocolVersion", 2));
+  ASSERT_TRUE(client.Result(init).has_value());
+  const std::optional<base::DictValue> result = client.Result(client.Send(
+      "session/new",
+      base::DictValue().Set("cwd", rig.work.value()).Set("mcpServers", base::ListValue())));
+  ASSERT_TRUE(result.has_value());
+  const base::ListValue* commands = result->FindList("availableCommands");
+  ASSERT_TRUE(commands != nullptr && commands->size() == size_t{3});
+  EXPECT_EQ(*(*commands)[2].GetDict().FindString("name"), std::string("skill:b\xef\xbf\xbd"));
+  const std::string* session = result->FindString("sessionId");
+  ASSERT_TRUE(session != nullptr);
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "the idle update").has_value());
+  // It is answered when the session tells the same text that was sent.
+  ASSERT_TRUE(client.Result(client.Prompt(*session, "/skill:b\xef\xbf\xbd go")).has_value());
+  ASSERT_TRUE(client.Wait(State("idle", "end_turn"), "idle after the skill").has_value());
+  ASSERT_TRUE(rig.ChatBodies().size() == size_t{1});
+  EXPECT_TRUE(Contains(rig.ChatBodies()[0], "The body"));
+  rig.program->CloseInput();
+  ASSERT_TRUE(rig.program->WaitExit(base::Seconds(10)));
+  EXPECT_EQ(rig.program->exit_code(), 0);
+}
+
 }  // namespace

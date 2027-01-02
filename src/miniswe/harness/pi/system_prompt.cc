@@ -60,7 +60,8 @@ ContextFiles LoadContextFiles(const base::FilePath& cwd, const base::FilePath& g
 
 std::string BuildSystemPrompt(const std::vector<std::unique_ptr<Tool>>& tools,
                               const std::vector<ContextFile>& context_files,
-                              const base::FilePath& cwd) {
+                              const base::FilePath& cwd,
+                              const std::vector<Skill>& skills) {
   std::string list;
   std::vector<std::string> rules;
   auto add_rule = [&rules](const std::string& rule) {
@@ -93,6 +94,15 @@ std::string BuildSystemPrompt(const std::vector<std::unique_ptr<Tool>>& tools,
               "\n</project_instructions>";
     }
     section("project_context", text);
+  }
+  std::string read_tool;
+  for (const auto& tool : tools) {
+    if (tool->name() == "read") read_tool = "read";
+    else if (read_tool.empty() && tool->name() == "bash") read_tool = "bash";
+  }
+  if (!read_tool.empty()) {
+    const std::string skills_prompt = FormatSkillsForPrompt(skills, read_tool);
+    if (!skills_prompt.empty()) section("skills", skills_prompt);
   }
   section("cwd", cwd.value());
   return prompt;

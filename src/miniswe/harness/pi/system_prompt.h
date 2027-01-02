@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "base/files/file_path.h"
+#include "miniswe/harness/pi/skills.h"
 #include "miniswe/harness/pi/tool.h"
 
 namespace miniswe::pi {
@@ -34,7 +35,8 @@ ContextFiles LoadContextFiles(const base::FilePath& cwd, const base::FilePath& g
 
 std::string BuildSystemPrompt(const std::vector<std::unique_ptr<Tool>>& tools,
                               const std::vector<ContextFile>& context_files,
-                              const base::FilePath& cwd);
+                              const base::FilePath& cwd,
+                              const std::vector<Skill>& skills = {});
 
 }  // namespace miniswe::pi
 

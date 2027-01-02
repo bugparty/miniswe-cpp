@@ -941,6 +941,8 @@ MINISWE_TEST(TerminalUiSuspendAndContinue) {
   // And once more, with SIGTSTP from outside.
   rig.tty().Signal(SIGTSTP);
   ASSERT_TRUE(rig.WaitUntil([&] { return rig.tty().stopped(); }, "the second stop"));
+  ASSERT_TRUE(rig.WaitUntil([&] { return !rig.tty().screen().bracketed_paste(); },
+                            "the modes to be undone again"));
   EXPECT_TRUE(SameAttributes(rig.tty().initial(), rig.tty().Attributes()));
   rig.tty().Continue();
   ASSERT_TRUE(rig.WaitUntil([&] { return rig.tty().screen().bracketed_paste(); },
@@ -1769,6 +1771,109 @@ MINISWE_TEST(TerminalUiMenuInASmallWindow) {
   Settle(base::Milliseconds(300));
   check(8, true);
   rig.Type("\x15");
+  rig.Type("\x04");
+  ASSERT_TRUE(rig.WaitExit());
+  ExpectRestored(rig);
+}
+
+MINISWE_TEST(TerminalUiSkillCommandIsSent) {
+  Rig rig;
+  const base::FilePath skill = rig.home.Append(".config/miniswe/skills/pdf-tools/SKILL.md");
+  ASSERT_TRUE(base::CreateDirectory(skill.DirName()));
+  ASSERT_TRUE(base::WriteFile(skill, "---\nname: pdf-tools\ndescription: Work with PDF files\n---\n"
+                                    "Extract the text first.\n"));
+  rig.model.script = {Text("ok")};
+  rig.Start();
+  ASSERT_TRUE(Started(rig));
+  rig.Type("/skill:pdf");
+  ASSERT_TRUE(rig.WaitUntil(
+      [&] { return MenuShown(rig) && Contains(SelectedRow(rig), "skill:pdf-tools"); },
+      "the skill in the menu"));
+  EXPECT_TRUE(rig.Has("Work with PDF files"));
+  rig.Type("\x15");
+  rig.Type("/skill:pdf-tools do-this");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("ok"));
+  EXPECT_FALSE(rig.Has("No command"));
+  ASSERT_TRUE(ChatBodies(rig).size() == size_t{1});
+  EXPECT_TRUE(Contains(ChatBodies(rig)[0], "skill name="));
+  EXPECT_TRUE(Contains(ChatBodies(rig)[0], "pdf-tools"));
+  EXPECT_TRUE(Contains(ChatBodies(rig)[0], "Extract the text first."));
+  EXPECT_TRUE(Contains(ChatBodies(rig)[0], "do-this"));
+  EXPECT_TRUE(Contains(ChatBodies(rig)[0], "available_skills"));
+  rig.Type("\x04");
+  ASSERT_TRUE(rig.WaitExit());
+  ExpectRestored(rig);
+}
+
+MINISWE_TEST(TerminalUiSkillIsShownAsTheCommand) {
+  Rig rig;
+  const base::FilePath skill = rig.home.Append(".config/miniswe/skills/pdf/SKILL.md");
+  ASSERT_TRUE(base::CreateDirectory(skill.DirName()));
+  ASSERT_TRUE(base::WriteFile(
+      skill, "---\nname: pdf\ndescription: Work with PDF files\n---\nExtract the text first.\n"));
+  rig.model.script = {Hang("working"), Text("all done")};
+  rig.Start({"--task=/skill:pdf start"});
+  ASSERT_TRUE(rig.WaitFor("working"));
+  EXPECT_TRUE(rig.Has("> /skill:pdf start"));
+  // In the queue, and back in the box.
+  rig.Type("/skill:pdf one");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("Steering: /skill:pdf one"));
+  rig.Type("and two");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("Steering: and two"));
+  rig.Type("\x1b[1;3A");
+  ASSERT_TRUE(rig.WaitGone("Steering:"));
+  ASSERT_TRUE(rig.WaitFor("> /skill:pdf one"));
+  EXPECT_TRUE(rig.Has("and two"));
+  // Sent from there, it is still the skill.
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("Steering: /skill:pdf one"));
+  rig.End();
+  ASSERT_TRUE(rig.WaitFor("all done"));
+  ASSERT_TRUE(rig.WaitIdle());
+  EXPECT_TRUE(Contains(rig.Request(1), "/skill>\\n\\none\\n\\nand two"));
+  EXPECT_FALSE(Contains(rig.tty().Text(), "Extract the text first."));
+  rig.Type("\x04");
+  ASSERT_TRUE(rig.WaitExit());
+
+  rig.model.script = {};
+  rig.Start({"--continue"});
+  ASSERT_TRUE(rig.WaitFor("You: /skill:pdf one"));
+  ASSERT_TRUE(Started(rig));
+  rig.Type("\x1b[A");  // the history
+  ASSERT_TRUE(rig.WaitFor("> /skill:pdf one"));
+  EXPECT_FALSE(Contains(rig.tty().Text(), "Extract the text first."));
+  rig.Type("\x03");
+  rig.Type("\x04");
+  ASSERT_TRUE(rig.WaitExit());
+  ExpectRestored(rig);
+}
+
+MINISWE_TEST(TerminalUiQueueKeepsASkillThatIsNotFirst) {
+  Rig rig;
+  const base::FilePath skill = rig.home.Append(".config/miniswe/skills/pdf/SKILL.md");
+  ASSERT_TRUE(base::CreateDirectory(skill.DirName()));
+  ASSERT_TRUE(base::WriteFile(
+      skill, "---\nname: pdf\ndescription: Work with PDF files\n---\nExtract the text first.\n"));
+  rig.model.script = {Hang("working"), Text("all done")};
+  rig.Start({"--task=go"});
+  ASSERT_TRUE(rig.WaitFor("working"));
+  rig.Type("before");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("Steering: before"));
+  rig.Type("/skill:pdf after");
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("Steering: /skill:pdf after"));
+  rig.Type("\x1b[1;3A");
+  ASSERT_TRUE(rig.WaitGone("Steering:"));
+  // A command counts only at the start of a message: here the whole text comes back.
+  rig.Type("\r");
+  ASSERT_TRUE(rig.WaitFor("Steering: before"));
+  rig.End();
+  ASSERT_TRUE(rig.WaitFor("all done"));
+  EXPECT_TRUE(Contains(rig.Request(1), "Extract the text first."));
   rig.Type("\x04");
   ASSERT_TRUE(rig.WaitExit());
   ExpectRestored(rig);

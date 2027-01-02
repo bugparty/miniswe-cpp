@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -19,10 +20,13 @@
 #include "base/files/scoped_temp_dir.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/values.h"
 #include "miniswe/harness/pi/commands.h"
 #include "miniswe/harness/pi/compaction.h"
 #include "miniswe/harness/pi/session_store.h"
+#include "miniswe/harness/pi/skills.h"
 #include "miniswe/harness/pi/tools/edit_diff.h"
 #include "miniswe/harness/pi/tools/output_accumulator.h"
 #include "miniswe/harness/pi/tools/path_utils.h"
@@ -1222,6 +1226,16 @@ MINISWE_TEST(Store_TheTitleIsFoundBeyondTheFirstChunkOfTheFile) {
   EXPECT_EQ(found[0].id, store->id());
 }
 
+MINISWE_TEST(Store_TheTitleOfASkillIsTheCommand) {
+  Dirs d;
+  auto store = SessionStore::Create(d.root, d.cwd);
+  store->Append(User("<skill name=\"pdf\" location=\"/s/SKILL.md\">\nThe body.\n</skill>\n\n"
+                     "do this\nand that"));
+  const auto found = ListSessions(d.root, d.cwd, 10);
+  ASSERT_TRUE(found.size() == 1);
+  EXPECT_EQ(found[0].title, std::string("/skill:pdf do this"));
+}
+
 MINISWE_TEST(Store_ListIsNewestFirstAndSkipsWhatIsNoSession) {
   Dirs d;
   std::vector<std::string> ids;
@@ -1418,8 +1432,15 @@ MINISWE_TEST(Commands_Parse) {
 
   // A path, an upper-case word, a bare slash and a double one are messages.
   for (const char* message : {"/home/me/x.c", "/", "/Compact", "//x", "", "  ", "compact",
-                              "/compact!", "/a.b", "/\xc3\xa9"})
+                              "/compact!", "/a.b", "/\xc3\xa9", "/skill:"})
     EXPECT_FALSE(ParseCommand(message).has_value());
+
+  const auto skill = ParseCommand("/skill:pdf-tools do this");
+  ASSERT_TRUE(skill.has_value());
+  EXPECT_EQ(skill->name, std::string("skill:pdf-tools"));
+  EXPECT_EQ(skill->argument, std::string("do this"));
+  EXPECT_TRUE(IsSkillCommand(skill->name));
+  EXPECT_FALSE(IsSkillCommand("compact"));
 }
 
 MINISWE_TEST(Commands_TableAndLookup) {
@@ -1514,4 +1535,399 @@ MINISWE_TEST(Store_ListingTheOpenOneKeepsItsLock) {
   // Without the exception the list reads the file and the lock of this process is gone.
   EXPECT_EQ(ListSessions(d.root, d.cwd, 20).size(), size_t{2});
   EXPECT_TRUE(can_lock());
+}
+
+namespace {
+
+bool WriteText(const base::FilePath& path, const std::string& text) {
+  return base::CreateDirectory(path.DirName()) && base::WriteFile(path, text);
+}
+
+bool WriteSkillFile(const base::FilePath& path,
+                    const std::string& name,
+                    const std::string& description,
+                    const std::string& body = "BODY") {
+  return WriteText(path, "---\nname: " + name + "\ndescription: " + description + "\n---\n" +
+                             body + "\n");
+}
+
+std::string Names(const Skills& loaded) {
+  std::string names;
+  for (const Skill& skill : loaded.skills) names += (names.empty() ? "" : ",") + skill.name;
+  return names;
+}
+
+bool HasWarning(const Skills& loaded, const std::string& part) {
+  for (const std::string& warning : loaded.warnings) {
+    if (Has(warning, part)) return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+MINISWE_TEST(Skills_DiscoveryHidesNestedAndHonorsLocations) {
+  base::ScopedTempDir dir;
+  ASSERT_TRUE(dir.CreateUniqueTempDir());
+  const base::FilePath root = base::MakeAbsoluteFilePath(dir.GetPath());
+  const base::FilePath home = root.Append("home");
+  const base::FilePath repo = root.Append("repo");
+  const base::FilePath cwd = repo.Append("work");
+  ASSERT_TRUE(base::CreateDirectory(home));
+  ASSERT_TRUE(base::CreateDirectory(cwd));
+  ASSERT_TRUE(base::CreateDirectory(repo.Append(".git")));
+
+  ASSERT_TRUE(WriteSkillFile(cwd.Append(".pi/skills/outer/SKILL.md"), "outer", "outer skill"));
+  ASSERT_TRUE(WriteSkillFile(cwd.Append(".pi/skills/outer/inner/SKILL.md"), "inner", "hidden"));
+  ASSERT_TRUE(WriteText(cwd.Append(".pi/skills/loose.md"),
+                        "---\nname: loose-pi\ndescription: from pi root\n---\nloose\n"));
+  ASSERT_TRUE(WriteText(cwd.Append(".agents/skills/root.md"),
+                        "---\nname: agents-root\ndescription: not taken\n---\nno\n"));
+  ASSERT_TRUE(WriteSkillFile(cwd.Append(".agents/skills/pack/tool/SKILL.md"), "tool", "nested"));
+  ASSERT_TRUE(WriteText(cwd.Append(".agents/skills/pack/note.md"),
+                        "---\nname: note\ndescription: from a subdirectory\n---\nnote\n"));
+  ASSERT_TRUE(WriteSkillFile(repo.Append(".agents/skills/parent/SKILL.md"), "parent", "parent"));
+  ASSERT_TRUE(WriteSkillFile(root.Append(".agents/skills/outside/SKILL.md"), "outside", "no"));
+  ASSERT_TRUE(WriteSkillFile(home.Append(".config/miniswe/skills/user/SKILL.md"), "user", "user"));
+  ASSERT_TRUE(WriteSkillFile(home.Append(".agents/skills/agents/SKILL.md"), "agents", "agents"));
+  ASSERT_TRUE(WriteSkillFile(home.Append(".pi/agent/skills/piuser/SKILL.md"), "piuser", "skip"));
+
+  SkillLoadOptions options;
+  options.cwd = cwd;
+  options.home = home;
+  const Skills loaded = LoadSkills(options);
+  EXPECT_EQ(Names(loaded), std::string("loose-pi,outer,note,tool,parent,user,agents"));
+}
+
+MINISWE_TEST(Skills_FirstNameWinsAndNoSkillsKeepsExplicit) {
+  base::ScopedTempDir dir;
+  ASSERT_TRUE(dir.CreateUniqueTempDir());
+  const base::FilePath root = base::MakeAbsoluteFilePath(dir.GetPath());
+  const base::FilePath cwd = root.Append("work");
+  const base::FilePath extra = root.Append("extra");
+  ASSERT_TRUE(base::CreateDirectory(cwd));
+  ASSERT_TRUE(WriteSkillFile(extra.Append("one/SKILL.md"), "same", "from extra", "EXTRA"));
+  ASSERT_TRUE(WriteSkillFile(cwd.Append(".pi/skills/one/SKILL.md"), "same", "from project",
+                             "PROJECT"));
+  ASSERT_TRUE(WriteSkillFile(cwd.Append(".pi/skills/other/SKILL.md"), "other", "other"));
+
+  SkillLoadOptions options;
+  options.cwd = cwd;
+  options.extra_paths = {extra};
+  Skills loaded = LoadSkills(options);
+  ASSERT_TRUE(loaded.skills.size() == size_t{2});
+  EXPECT_EQ(loaded.skills[0].name, std::string("same"));
+  EXPECT_EQ(loaded.skills[0].body, std::string("EXTRA"));
+  EXPECT_EQ(loaded.skills[1].name, std::string("other"));
+  EXPECT_TRUE(HasWarning(loaded, "collision"));
+
+  options.include_defaults = false;
+  loaded = LoadSkills(options);
+  ASSERT_TRUE(loaded.skills.size() == size_t{1});
+  EXPECT_EQ(loaded.skills[0].name, std::string("same"));
+}
+
+MINISWE_TEST(Skills_SkipsBadFilesAndDedupesSymlinks) {
+  base::ScopedTempDir dir;
+  ASSERT_TRUE(dir.CreateUniqueTempDir());
+  const base::FilePath root = base::MakeAbsoluteFilePath(dir.GetPath());
+  const base::FilePath cwd = root.Append("work");
+  const base::FilePath skills = cwd.Append(".pi/skills");
+  ASSERT_TRUE(base::CreateDirectory(skills));
+  ASSERT_TRUE(WriteSkillFile(skills.Append("good/SKILL.md"), "good", "ok", "GOOD"));
+  ASSERT_TRUE(WriteText(skills.Append("nodesc/SKILL.md"), "---\nname: nodesc\n---\nbody\n"));
+  ASSERT_TRUE(WriteText(skills.Append("broken/SKILL.md"), "---\nname: broken\n"));
+  ASSERT_TRUE(WriteText(skills.Append("quiet.md"), "no frontmatter and no description\n"));
+  ASSERT_TRUE(base::CreateDirectory(skills.Append("pipe")));
+  ASSERT_TRUE(mkfifo(skills.Append("pipe/SKILL.md").value().c_str(), 0600) == 0);
+  ASSERT_TRUE(WriteText(skills.Append("big/SKILL.md"),
+                        "---\nname: big\ndescription: big\n---\n" + std::string((1 << 20) + 8, 'x')));
+  ASSERT_TRUE(WriteSkillFile(root.Append("shared/SKILL.md"), "good", "shared"));
+  ASSERT_TRUE(base::CreateDirectory(skills.Append("alias")));
+  ASSERT_TRUE(base::CreateSymbolicLink(skills.Append("good/SKILL.md"),
+                                       skills.Append("alias/SKILL.md")));
+  ASSERT_TRUE(WriteText(skills.Append(".gitignore"), "ignored/\n"));
+  ASSERT_TRUE(WriteSkillFile(skills.Append("ignored/SKILL.md"), "ignored", "no"));
+  ASSERT_TRUE(WriteSkillFile(skills.Append(".hidden/SKILL.md"), "hidden", "no"));
+  ASSERT_TRUE(WriteSkillFile(skills.Append("node_modules/pkg/SKILL.md"), "pkg", "no"));
+
+  SkillLoadOptions options;
+  options.cwd = cwd;
+  const Skills loaded = LoadSkills(options);
+  EXPECT_EQ(Names(loaded), std::string("good"));
+  EXPECT_TRUE(HasWarning(loaded, "description is required"));
+  EXPECT_TRUE(HasWarning(loaded, "could not read the frontmatter"));
+  EXPECT_TRUE(HasWarning(loaded, "not a regular file"));
+  EXPECT_TRUE(HasWarning(loaded, "larger than 1 MiB"));
+}
+
+MINISWE_TEST(Skills_PromptEscapesAndHidesDisabled) {
+  Skill shown;
+  shown.name = "a&b";
+  shown.description = "use <x> and \"y\"";
+  shown.file_path = base::FilePath("/skills/a&b/SKILL.md");
+  Skill hidden = shown;
+  hidden.name = "secret";
+  hidden.disable_model_invocation = true;
+  const std::string text = FormatSkillsForPrompt({shown, hidden}, "read");
+  EXPECT_TRUE(Has(text, "Use the read tool"));
+  EXPECT_TRUE(Has(text, "<name>a&amp;b</name>"));
+  EXPECT_TRUE(Has(text, "use &lt;x&gt; and &quot;y&quot;"));
+  EXPECT_TRUE(Has(text, "/skills/a&amp;b/SKILL.md"));
+  EXPECT_FALSE(Has(text, "secret"));
+  EXPECT_TRUE(FormatSkillsForPrompt({hidden}, "read").empty());
+  EXPECT_TRUE(FormatSkillsForPrompt({}, "read").empty());
+}
+
+MINISWE_TEST(Skills_ExpandLeavesUnknownNames) {
+  Skill skill;
+  skill.name = "pdf-tools";
+  skill.file_path = base::FilePath("/tmp/pdf/SKILL.md");
+  skill.base_dir = base::FilePath("/tmp/pdf");
+  skill.body = "Do the work.";
+  EXPECT_EQ(ExpandSkillCommand("hello", {skill}), std::string("hello"));
+  EXPECT_EQ(ExpandSkillCommand("/skill:missing x", {skill}), std::string("/skill:missing x"));
+  const std::string expanded = ExpandSkillCommand("  /skill:pdf-tools do-this  ", {skill});
+  EXPECT_TRUE(Has(expanded, "<skill name=\"pdf-tools\" location=\"/tmp/pdf/SKILL.md\">"));
+  EXPECT_TRUE(Has(expanded, "References are relative to /tmp/pdf."));
+  EXPECT_TRUE(Has(expanded, "Do the work."));
+  EXPECT_TRUE(Has(expanded, "</skill>\n\ndo-this"));
+  EXPECT_TRUE(expanded.starts_with("<skill"));
+}
+
+MINISWE_TEST(Skills_CollapseIsTheReverseOfExpand) {
+  Skill skill;
+  skill.name = "pdf-tools";
+  skill.file_path = base::FilePath("/tmp/pdf/SKILL.md");
+  skill.base_dir = base::FilePath("/tmp/pdf");
+  skill.body = "Do the work.\n\n<b>Then</b> check it.";
+  for (const char* typed : {"/skill:pdf-tools", "/skill:pdf-tools do-this",
+                            "/skill:pdf-tools one\n\ntwo\n</skill>\n\nthree"}) {
+    const std::string expanded = ExpandSkillCommand(typed, {skill});
+    EXPECT_TRUE(expanded.starts_with("<skill "));
+    EXPECT_EQ(CollapseSkillBlock(expanded), std::string(typed));
+  }
+  skill.body.clear();
+  EXPECT_EQ(CollapseSkillBlock(ExpandSkillCommand("/skill:pdf-tools x", {skill})),
+            std::string("/skill:pdf-tools x"));
+}
+
+MINISWE_TEST(Skills_CollapseLeavesOtherText) {
+  for (const char* text :
+       {"", "hello", "/skill:pdf-tools x", "<skill name=\"a\">\nb\n</skill>",
+        "<skill name=\"a\" location=\"/a\">", "<skill name=\"a\" location=\"/a\">\nb",
+        "<skill name=\"\" location=\"/a\">\nb\n</skill>",
+        "<skill name=\"a\" location=\"/a\">\nb\n</skill> and more",
+        "<skill name=\"a\" location=\"/a\">\nb\n</skill>\none line end",
+        "see <skill name=\"a\" location=\"/a\">\nb\n</skill>"}) {
+    EXPECT_EQ(CollapseSkillBlock(text), std::string(text));
+  }
+}
+
+MINISWE_TEST(Skills_AnIgnoredSkillFileDoesNotHideTheSkillsBelow) {
+  base::ScopedTempDir dir;
+  ASSERT_TRUE(dir.CreateUniqueTempDir());
+  const base::FilePath cwd = base::MakeAbsoluteFilePath(dir.GetPath());
+  const base::FilePath skills = cwd.Append(".pi/skills");
+  ASSERT_TRUE(WriteSkillFile(skills.Append("pack/SKILL.md"), "pack", "ignored"));
+  ASSERT_TRUE(WriteText(skills.Append("pack/.gitignore"), "/SKILL.md\n"));
+  ASSERT_TRUE(WriteSkillFile(skills.Append("pack/tool/SKILL.md"), "tool", "below"));
+  // Neither does one that is no file; it is told once.
+  ASSERT_TRUE(WriteSkillFile(skills.Append("odd/SKILL.md/deep/SKILL.md"), "deep", "below"));
+  const base::FilePath agents = cwd.Append(".agents/skills/pipe");
+  ASSERT_TRUE(WriteSkillFile(agents.Append("tool/SKILL.md"), "piped", "below"));
+  ASSERT_TRUE(mkfifo(agents.Append("SKILL.md").value().c_str(), 0600) == 0);
+
+  SkillLoadOptions options;
+  options.cwd = cwd;
+  const Skills loaded = LoadSkills(options);
+  EXPECT_EQ(Names(loaded), std::string("deep,tool,piped"));
+  ASSERT_TRUE(loaded.warnings.size() == 1);
+  EXPECT_TRUE(HasWarning(loaded, "pipe/SKILL.md: not a regular file"));
+}
+
+namespace {
+
+/// Loads one `SKILL.md`, in a directory called "folder", whose frontmatter is |yaml|.
+Skills LoadFrontmatter(const std::string& yaml) {
+  base::ScopedTempDir dir;
+  if (!dir.CreateUniqueTempDir()) return {};
+  const base::FilePath file = dir.GetPath().Append("folder/SKILL.md");
+  if (!WriteText(file, "---\n" + yaml + "---\nBODY\n")) return {};
+  SkillLoadOptions options;
+  options.include_defaults = false;
+  options.extra_paths = {file};
+  return LoadSkills(options);
+}
+
+/// The description that |yaml|, all of the frontmatter, gives; "(not loaded)" if none.
+std::string DescriptionOf(const std::string& yaml) {
+  const Skills loaded = LoadFrontmatter(yaml);
+  return loaded.skills.size() == 1 ? loaded.skills[0].description : "(not loaded)";
+}
+
+/// The same for the name; the directory is "folder".
+std::string NameOf(const std::string& yaml) {
+  const Skills loaded = LoadFrontmatter(yaml);
+  return loaded.skills.size() == 1 ? loaded.skills[0].name : "(not loaded)";
+}
+
+}  // namespace
+
+MINISWE_TEST(Skills_FrontmatterBlockScalars) {
+  // Folded: a line break is a space, an empty line a line break.
+  for (const char* header : {">", ">-", ">+", ">2", ">2-", ">-2", ">- # why"}) {
+    EXPECT_EQ(DescriptionOf("description: " + std::string(header) +
+                            "\n  Use when: folded\n  text\n\n  next\nname: x\n"),
+              std::string("Use when: folded text\nnext"));
+  }
+  // Literal: the lines stay.
+  for (const char* header : {"|", "|-", "|+", "|2-"}) {
+    EXPECT_EQ(DescriptionOf("description: " + std::string(header) +
+                            "\n  one\n    # two\n\n  - three\nname: x\n"),
+              std::string("one\n  # two\n\n- three"));
+  }
+  // Lines that are indented more are not folded.
+  EXPECT_EQ(DescriptionOf("description: >-\n  a\n    b\n  c\n"), std::string("a\n  b\nc"));
+  // What follows the block is read.
+  EXPECT_EQ(NameOf("description: >-\n  folded\nname: after\n"), std::string("after"));
+}
+
+MINISWE_TEST(Skills_FrontmatterScalarsOverSeveralLines) {
+  EXPECT_EQ(DescriptionOf("description: first line\n  second line\n  - third line\nname: x\n"),
+            std::string("first line second line - third line"));
+  EXPECT_EQ(DescriptionOf("description:\n  on the next line\nname: x\n"),
+            std::string("on the next line"));
+  EXPECT_EQ(DescriptionOf("description: \"first\n  second # no comment\"\nname: x\n"),
+            std::string("first second # no comment"));
+  EXPECT_EQ(DescriptionOf("description: 'it''s\n\n  here'\n"), std::string("it's\nhere"));
+}
+
+MINISWE_TEST(Skills_FrontmatterUnusedFieldsMayHoldAnything) {
+  const std::string rest = "name: x\ndescription: d\n";
+  for (const char* unused : {
+           "allowed-tools:\n  - Read\n  - Bash(git *)\n",
+           "allowed-tools:\n- Read\n- Bash\n",
+           "allowed-tools: [Read,\n  Bash]\n",
+           "metadata:\n  tags:\n    - one\n  text: |\n    no key here\n",
+           "license: >-\n  two\n  lines\n",
+           "# a comment without a colon\n",
+           "argument-hint: \"<file> # x\"\n",
+       }) {
+    EXPECT_EQ(NameOf(unused + rest), std::string("x"));
+    EXPECT_EQ(DescriptionOf(rest + unused), std::string("d"));
+  }
+}
+
+MINISWE_TEST(Skills_FrontmatterNestedFieldsDoNotCount) {
+  const std::string yaml =
+      "name: real\ndescription: real one\nmetadata:\n  name: other\n  description: nested\n"
+      "  disable-model-invocation: true\n";
+  const Skills loaded = LoadFrontmatter(yaml);
+  ASSERT_TRUE(loaded.skills.size() == size_t{1});
+  EXPECT_EQ(loaded.skills[0].name, std::string("real"));
+  EXPECT_EQ(loaded.skills[0].description, std::string("real one"));
+  EXPECT_FALSE(loaded.skills[0].disable_model_invocation);
+  // Nor do they stand in for a missing one.
+  EXPECT_EQ(DescriptionOf("name: x\nmetadata:\n  description: nested\n"),
+            std::string("(not loaded)"));
+}
+
+MINISWE_TEST(Skills_FrontmatterCommentsAndQuotes) {
+  EXPECT_EQ(NameOf("name: x # the name\ndescription: d\n"), std::string("x"));
+  EXPECT_EQ(DescriptionOf("description: C#, a#b # comment\n"), std::string("C#, a#b"));
+  EXPECT_EQ(DescriptionOf("description: \"a # b\" # comment\n"), std::string("a # b"));
+  EXPECT_EQ(DescriptionOf(R"(description: "a\nb\t\"c\" \\ \u00e9 \x41")" "\n"),
+            std::string("a\nb\t\"c\" \\ \xc3\xa9 A"));
+  EXPECT_EQ(DescriptionOf("'description': 'say \"x\" \\n'\n"), std::string("say \"x\" \\n"));
+}
+
+MINISWE_TEST(Skills_FrontmatterDisableModelInvocation) {
+  const auto disabled = [](const std::string& value) {
+    const Skills loaded =
+        LoadFrontmatter("description: d\ndisable-model-invocation: " + value + "\n");
+    return loaded.skills.size() == 1 && loaded.skills[0].disable_model_invocation;
+  };
+  for (const char* yes : {"true", "True", "TRUE", "true # only by hand", "\n  true"})
+    EXPECT_TRUE(disabled(yes));
+  for (const char* no : {"false", "false # not true", "", "[true]"}) EXPECT_FALSE(disabled(no));
+}
+
+MINISWE_TEST(Skills_FrontmatterThatCannotBeRead) {
+  for (const char* yaml : {
+           "description: \"not closed\n",
+           "description: [unclosed bracket\n",
+           "description: d\nno key on this line\n",
+           "description:\n  - a\n  - list\n",
+           "description:\n  a: mapping\n",
+           "description:\n",
+           "description: ~\n",
+       }) {
+    const Skills loaded = LoadFrontmatter(yaml);
+    EXPECT_TRUE(loaded.skills.empty());
+    EXPECT_FALSE(loaded.warnings.empty());
+  }
+}
+
+MINISWE_TEST(Skills_LinksToTheirOwnDirectoryEnd) {
+  base::ScopedTempDir dir;
+  ASSERT_TRUE(dir.CreateUniqueTempDir());
+  const base::FilePath skills = dir.GetPath().Append("skills");
+  ASSERT_TRUE(WriteSkillFile(skills.Append("pack/tool/SKILL.md"), "tool", "d"));
+  // Each link leads to all of them again: without a check the paths double with every level.
+  for (const char* link : {"a", "b", "pack/up"})
+    ASSERT_TRUE(base::CreateSymbolicLink(skills, skills.Append(link)));
+  // A link to a directory elsewhere is followed.
+  ASSERT_TRUE(WriteSkillFile(dir.GetPath().Append("elsewhere/SKILL.md"), "linked", "d"));
+  ASSERT_TRUE(base::CreateSymbolicLink(dir.GetPath().Append("elsewhere"), skills.Append("z")));
+
+  SkillLoadOptions options;
+  options.include_defaults = false;
+  options.extra_paths = {skills};
+  const Skills loaded = LoadSkills(options);
+  EXPECT_EQ(Names(loaded), std::string("tool,linked"));
+}
+
+MINISWE_TEST(Skills_ScanOfAHugeTreeStops) {
+  base::ScopedTempDir dir;
+  ASSERT_TRUE(dir.CreateUniqueTempDir());
+  const base::FilePath skills = dir.GetPath().Append("skills");
+  ASSERT_TRUE(WriteSkillFile(skills.Append("first/SKILL.md"), "first", "d"));
+  ASSERT_TRUE(WriteSkillFile(skills.Append("zz/SKILL.md"), "last", "d"));
+  // What a link to "/" would lead to.
+  const base::FilePath huge = dir.GetPath().Append("huge");
+  ASSERT_TRUE(base::CreateDirectory(huge));
+  for (int i = 0; i < 10001; ++i)
+    ASSERT_TRUE(base::WriteFile(huge.Append(base::NumberToString(i)), ""));
+  ASSERT_TRUE(base::CreateSymbolicLink(huge, skills.Append("link")));
+
+  SkillLoadOptions options;
+  options.include_defaults = false;
+  options.extra_paths = {skills};
+  const Skills loaded = LoadSkills(options);
+  EXPECT_EQ(Names(loaded), std::string("first"));
+  EXPECT_TRUE(HasWarning(loaded, "Stopped looking for skills in " + skills.value()));
+}
+
+MINISWE_TEST(Skills_TextIsValidUtf8) {
+  const Skills loaded = LoadFrontmatter("name: b\xff\ndescription: d\xff\n");
+  ASSERT_TRUE(loaded.skills.size() == size_t{1});
+  EXPECT_EQ(loaded.skills[0].name, std::string("b\xef\xbf\xbd"));
+  EXPECT_EQ(loaded.skills[0].description, std::string("d\xef\xbf\xbd"));
+
+  // The directory gives the name, and is in the expanded text.
+  base::ScopedTempDir dir;
+  ASSERT_TRUE(dir.CreateUniqueTempDir());
+  const base::FilePath file = dir.GetPath().Append("c\xff/SKILL.md");
+  ASSERT_TRUE(WriteText(file, "---\ndescription: d\n---\nBODY\n"));
+  SkillLoadOptions options;
+  options.include_defaults = false;
+  options.extra_paths = {file};
+  const Skills unnamed = LoadSkills(options);
+  ASSERT_TRUE(unnamed.skills.size() == size_t{1});
+  EXPECT_EQ(unnamed.skills[0].name, std::string("c\xef\xbf\xbd"));
+  EXPECT_EQ(unnamed.skills[0].file_path, file);
+  const std::string text = ExpandSkillCommand("/skill:c\xef\xbf\xbd go", unnamed.skills);
+  EXPECT_TRUE(Has(text, "BODY"));
+  EXPECT_TRUE(base::IsStringUTF8(text));
 }

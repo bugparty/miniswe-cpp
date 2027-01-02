@@ -27,6 +27,7 @@
 #include "miniswe/harness/pi/agent.h"
 #include "miniswe/harness/pi/commands.h"
 #include "miniswe/harness/pi/session_store.h"
+#include "miniswe/harness/pi/skills.h"
 #include "miniswe/harness/pi/text_view.h"
 #include "miniswe/harness/pi/tools/path_utils.h"
 #include "miniswe/harness/pi/tools/truncate.h"
@@ -208,6 +209,7 @@ struct PiAcp::Created {
   std::string error;  ///< for the client; empty if the directory is fine
   std::unique_ptr<pi::SessionStore> store;
   pi::ContextFiles context;
+  pi::Skills skills;
 };
 
 /// What opening a saved session on the thread pool gave.
@@ -218,6 +220,7 @@ struct PiAcp::Opened {
   base::FilePath path;  ///< of the file
   base::FilePath cwd;   ///< the session's
   pi::ContextFiles context;
+  pi::Skills skills;
 };
 
 /// What the session tells and asks, as ACP messages. Lives in the session; the PiAcp
@@ -291,17 +294,30 @@ class PiAcp::View : public pi::SessionView {
     return options;
   }
 
-  static base::ListValue AvailableCommands() {
-    return base::ListValue()
-        .Append(base::DictValue()
-                    .Set("type", "command")
-                    .Set("name", "compact")
-                    .Set("description", "Summarize the older messages")
-                    .Set("input", base::DictValue().Set("type", "text").Set("hint", "what to keep")))
-        .Append(base::DictValue()
-                    .Set("type", "command")
-                    .Set("name", "session")
-                    .Set("description", "Show where this conversation is saved and how large it is"));
+  base::ListValue AvailableCommands() const {
+    base::ListValue commands =
+        base::ListValue()
+            .Append(base::DictValue()
+                        .Set("type", "command")
+                        .Set("name", "compact")
+                        .Set("description", "Summarize the older messages")
+                        .Set("input",
+                             base::DictValue().Set("type", "text").Set("hint", "what to keep")))
+            .Append(base::DictValue()
+                        .Set("type", "command")
+                        .Set("name", "session")
+                        .Set("description",
+                             "Show where this conversation is saved and how large it is"));
+    if (session_) {
+      for (const pi::Skill& skill : session_->skills()) {
+        commands.Append(base::DictValue()
+                            .Set("type", "command")
+                            .Set("name", "skill:" + skill.name)
+                            .Set("description", skill.description)
+                            .Set("input", base::DictValue().Set("type", "text").Set("hint", "text")));
+      }
+    }
+    return commands;
   }
 
   /// Why |text| cannot be a message: the commands that would replace the conversation under
@@ -478,7 +494,7 @@ class PiAcp::View : public pi::SessionView {
       pending_.erase(found);
       AnswerPrompt(std::move(reply), id);
     }
-    SendMessage("user_message", id, text);
+    SendMessage("user_message", id, pi::CollapseSkillBlock(text));
     SendState("running");
   }
 
@@ -787,7 +803,7 @@ class PiAcp::View : public pi::SessionView {
       const std::string id = i < ids.size() && !ids[i].empty() ? ids[i] : NewId();
       const std::string* content = message->FindString("content");
       if (*role == "user" && content) {
-        SendMessage("user_message", id, *content);
+        SendMessage("user_message", id, pi::CollapseSkillBlock(*content));
       } else if (*role == "assistant") {
         ReplayAssistant(id, *message, results);
       }
@@ -1078,12 +1094,14 @@ PiAcp::PiAcp(int in_fd,
              int out_fd,
              Factory factory,
              ContextLoader context_loader,
+             SkillLoader skill_loader,
              base::FilePath sessions_root,
              std::string version)
     : in_fd_(in_fd),
       out_fd_(out_fd),
       factory_(std::move(factory)),
       context_loader_(std::move(context_loader)),
+      skill_loader_(std::move(skill_loader)),
       sessions_root_(std::move(sessions_root)),
       version_(std::move(version)) {}
 
@@ -1195,17 +1213,19 @@ void PiAcp::NewSession(base::DictValue params, acp::Reply reply) {
         base::ThreadPool::PostTaskAndReplyWithResult(
             FROM_HERE, {base::MayBlock(), base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
             base::BindOnce(
-                [](base::FilePath root, ContextLoader loader, base::FilePath cwd) {
+                [](base::FilePath root, ContextLoader loader, SkillLoader skills,
+                   base::FilePath cwd) {
                   Created created;
                   if (!base::DirectoryExists(cwd)) {
                     created.error = "cwd is not an existing directory: " + cwd.value();
                   } else {
                     if (!root.empty()) created.store = pi::SessionStore::Create(root, cwd);
                     if (loader) created.context = loader.Run(cwd);
+                    if (skills) created.skills = skills.Run(cwd);
                   }
                   return created;
                 },
-                self->sessions_root_, self->context_loader_, cwd),
+                self->sessions_root_, self->context_loader_, self->skill_loader_, cwd),
             base::BindOnce(&PiAcp::OnCreated, self, cwd, std::move(reply)));
       },
       weak_factory_.GetWeakPtr(), std::move(*path), std::move(reply)));
@@ -1221,11 +1241,11 @@ void PiAcp::OnCreated(base::FilePath cwd, acp::Reply reply, Created created) {
   FinishCreating();
   const std::string id = created.store ? created.store->id() : NewId();
   View* view = StartSession(cwd, id, std::move(created.store), std::move(created.context.files),
-                            /*replay=*/false);
+                            std::move(created.skills.skills), /*replay=*/false);
   std::move(reply).Run(base::Value(base::DictValue()
                                        .Set("sessionId", id)
                                        .Set("configOptions", view->ConfigOptions())
-                                       .Set("availableCommands", View::AvailableCommands())));
+                                       .Set("availableCommands", view->AvailableCommands())));
   view->Announce();
 }
 
@@ -1233,13 +1253,14 @@ PiAcp::View* PiAcp::StartSession(const base::FilePath& cwd,
                                  std::string id,
                                  std::unique_ptr<pi::SessionStore> store,
                                  std::vector<pi::ContextFile> context_files,
+                                 std::vector<pi::Skill> skills,
                                  bool replay) {
   const uint64_t generation = next_generation_++;
   auto view = std::make_unique<View>(this, generation, std::move(id), cwd);
   View* raw_view = view.get();
   if (store) raw_view->PrepareResume(store->entry_ids(), replay);
-  std::unique_ptr<pi::Session> session =
-      factory_.Run(cwd, std::move(store), std::move(context_files), std::move(view));
+  std::unique_ptr<pi::Session> session = factory_.Run(
+      cwd, std::move(store), std::move(context_files), std::move(skills), std::move(view));
   raw_view->Attach(session.get());
   active_ = std::make_unique<Active>();
   active_->generation = generation;
@@ -1301,6 +1322,8 @@ void PiAcp::Prompt(base::DictValue params, acp::Reply reply, base::Value request
     std::move(reply).Run(Fail(kInvalidParams, refused));
     return;
   }
+  // The session tells the expanded text; the prompt is answered when that text is taken.
+  if (active->session) text = pi::ExpandSkillCommand(text, active->session->skills());
   if (active->view->idle()) {
     active->view->StartPrompt(text, std::move(request_id), std::move(reply));
   } else {
@@ -1348,7 +1371,7 @@ void PiAcp::ListSessions(base::DictValue params, acp::Reply reply) {
       const std::string* role = message.FindString("role");
       const std::string* content = message.FindString("content");
       if (role && *role == "user" && content) {
-        open.title = content->substr(0, content->find('\n'));
+        open.title = pi::SessionTitle(*content);
         break;
       }
     }
@@ -1494,7 +1517,7 @@ void PiAcp::OnOpenChecked(uint64_t generation, bool replay, acp::Reply reply, bo
   view->ReportState();
   std::move(reply).Run(base::Value(base::DictValue()
                                        .Set("configOptions", view->ConfigOptions())
-                                       .Set("availableCommands", View::AvailableCommands())));
+                                       .Set("availableCommands", view->AvailableCommands())));
 }
 
 void PiAcp::OnLocated(bool replay, acp::Reply reply, Opened located) {
@@ -1511,7 +1534,7 @@ void PiAcp::OnLocated(bool replay, acp::Reply reply, Opened located) {
         self->Files()->PostTaskAndReplyWithResult(
             FROM_HERE,
             base::BindOnce(
-                [](ContextLoader loader, base::FilePath path) {
+                [](ContextLoader loader, SkillLoader skills, base::FilePath path) {
                   Opened opened;
                   base::expected<std::unique_ptr<pi::SessionStore>, std::string> store =
                       pi::SessionStore::Open(path);
@@ -1523,9 +1546,10 @@ void PiAcp::OnLocated(bool replay, acp::Reply reply, Opened located) {
                   opened.cwd = (*store)->cwd();
                   opened.store = std::move(*store);
                   if (loader) opened.context = loader.Run(opened.cwd);
+                  if (skills) opened.skills = skills.Run(opened.cwd);
                   return opened;
                 },
-                self->context_loader_, std::move(path)),
+                self->context_loader_, self->skill_loader_, std::move(path)),
             base::BindOnce(&PiAcp::OnOpened, self, replay, std::move(reply)));
       },
       weak_factory_.GetWeakPtr(), std::move(located.path), replay, std::move(reply)));
@@ -1540,13 +1564,14 @@ void PiAcp::OnOpened(bool replay, acp::Reply reply, Opened opened) {
   }
   const std::string id = opened.store->id();
   View* view = StartSession(opened.cwd, id, std::move(opened.store),
-                            std::move(opened.context.files), replay);
+                            std::move(opened.context.files), std::move(opened.skills.skills),
+                            replay);
   FinishCreating();
   // The state comes before the response, after what was replayed.
   view->Announce();
   std::move(reply).Run(base::Value(base::DictValue()
                                        .Set("configOptions", view->ConfigOptions())
-                                       .Set("availableCommands", View::AvailableCommands())));
+                                       .Set("availableCommands", view->AvailableCommands())));
 }
 
 void PiAcp::Cancel(const base::DictValue& params) {

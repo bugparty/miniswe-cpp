@@ -39,6 +39,7 @@
 #include "miniswe/harness/pi/session.h"
 #include "miniswe/harness/pi/session_view.h"
 #include "miniswe/harness/pi/session_store.h"
+#include "miniswe/harness/pi/skills.h"
 #include "tests/integration/mock_model.h"
 #include "tests/loop_util.h"
 #include "tests/test_util.h"
@@ -120,7 +121,7 @@ struct Fixture {
     options.sessions = sessions;
     session = std::make_unique<Session>(client.get(), env.get(), std::move(request), command,
                                         config, options, std::vector<ContextFile>(),
-                                        "/nonexistent-home", io);
+                                        "/nonexistent-home", io, skills);
     if (store) session->SetStore(std::move(store));
     session->SetChangeCallback(base::BindRepeating(&Fixture::OnChange, base::Unretained(this)));
     return *session;
@@ -261,6 +262,7 @@ struct Fixture {
   std::vector<std::string> changes;
   bool was_running = false;
   int ends = 0;
+  std::vector<Skill> skills;
   std::unique_ptr<Session> session;
   std::optional<RunResult> result;
   int done_calls = 0;
@@ -284,6 +286,36 @@ miniswe::testing::Reply Used(miniswe::testing::Reply reply, int64_t context) {
 bool IsApproval(const std::string& prompt) { return prompt.starts_with("Run it?"); }
 
 }  // namespace
+
+MINISWE_TEST(Session_SkillPromptAndExpansion) {
+  Fixture f;
+  Skill skill;
+  skill.name = "pdf-tools";
+  skill.description = "Work with PDF files";
+  skill.file_path = f.cwd.Append("pdf-tools/SKILL.md");
+  skill.base_dir = f.cwd.Append("pdf-tools");
+  skill.body = "Extract the text first.";
+  f.skills.push_back(skill);
+  f.model.script = {Text("ok")};
+  ASSERT_TRUE(f.Run("/skill:pdf-tools do-this"));
+  const base::DictValue chat = f.Chat(0);
+  const base::ListValue* messages = chat.FindList("messages");
+  ASSERT_TRUE(messages != nullptr && !messages->empty());
+  const std::string* system = (*messages)[0].GetDict().FindString("content");
+  ASSERT_TRUE(system != nullptr);
+  EXPECT_TRUE(Has(*system, "<available_skills>"));
+  EXPECT_TRUE(Has(*system, "<name>pdf-tools</name>"));
+  EXPECT_TRUE(Has(*system, skill.file_path.value()));
+  EXPECT_FALSE(Has(*system, "Extract the text first."));
+  EXPECT_TRUE(Has(f.LastSent(0), "<skill name=\"pdf-tools\""));
+  EXPECT_TRUE(Has(f.LastSent(0), "Extract the text first."));
+  EXPECT_TRUE(Has(f.LastSent(0), "do-this"));
+
+  Fixture unknown;
+  unknown.model.script = {Text("ok")};
+  ASSERT_TRUE(unknown.Run("/skill:missing please"));
+  EXPECT_EQ(unknown.LastSent(0), std::string("/skill:missing please"));
+}
 
 MINISWE_TEST(Session_EnterRunsAndTextRejects) {
   Fixture f;

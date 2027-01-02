@@ -15,6 +15,7 @@
 #include "miniswe/harness/common/sanitize.h"
 #include "miniswe/harness/common/shell_command.h"
 #include "miniswe/harness/pi/commands.h"
+#include "miniswe/harness/pi/skills.h"
 #include "miniswe/harness/pi/tools/truncate.h"
 
 namespace miniswe::pi {
@@ -110,10 +111,11 @@ void TextView::EndLine() {
 void TextView::OnUserMessage(const std::string& text) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   EndLine();
+  const std::string told = CollapseSkillBlock(text);
   std::string out = "\n";
   const char* mark = "> ";
   for (const std::string& line :
-       base::SplitString(base::TrimString(text, "\n", base::TRIM_TRAILING), "\n",
+       base::SplitString(base::TrimString(told, "\n", base::TRIM_TRAILING), "\n",
                          base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL)) {
     out += mark + SanitizeForTerminal(line) + "\n";
     mark = "  ";
@@ -202,7 +204,7 @@ void TextView::OnResumed(const std::string& session_id,
   size_t question = messages.size();
   while (question > 1 && role_of(question - 1) != "user") --question;
   if (question > 1) {
-    text += "You: " + SanitizeForTerminal(Collapse(text_of(question - 1)));
+    text += "You: " + SanitizeForTerminal(Collapse(CollapseSkillBlock(text_of(question - 1))));
     for (size_t i = messages.size(); i > question; --i) {
       const base::DictValue& message = messages[i - 1].GetDict();
       const base::DictValue* extra = message.FindDict("extra");

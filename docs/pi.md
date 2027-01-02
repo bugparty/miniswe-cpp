@@ -63,8 +63,9 @@ Typing `/` lists the commands in a menu that filters as you type. Up and Down se
 | `/y`, `/c` | run tool calls without asking; ask again | any time |
 | `/h` | help | any time |
 | `/quit` | quits | any time |
+| `/skill:name [text]` | sends that skill's instructions, then `text` | any time |
 
-After `/resume` and `/thinking` the menu goes on with the conversations or levels to choose from. The letters you type need not be neighbours: `/cpt` finds `compact`, and Enter runs what the menu has selected. If nothing matches, or the menu is closed, a text that starts with an unknown `/name` is not sent at once; Enter again sends it as a message. A path such as `/home/me/x.c` is sent directly.
+After `/resume` and `/thinking` the menu goes on with the conversations or levels to choose from. Loaded skills appear as `skill:name`. The letters you type need not be neighbours: `/cpt` finds `compact`, and Enter runs what the menu has selected. If nothing matches, or the menu is closed, a text that starts with an unknown `/name` is not sent at once; Enter again sends it as a message. `/skill:...` is sent at once. A path such as `/home/me/x.c` is sent directly.
 
 ### Without the live terminal
 
@@ -93,6 +94,14 @@ With `--plain`, Ctrl+C while the agent works stops it and returns to the `>` pro
 ## Context files
 
 The system prompt includes `~/.config/miniswe/AGENTS.md` and, from the root down to the working directory, the first of `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md` and `CLAUDE.MD` in each directory. `--no-context-files` turns this off. **They are instructions to the model taken from the directory you work in**; read those of a repository you did not write.
+
+## Skills
+
+A skill is a directory with `SKILL.md`. The harness reads the skill files at session start, puts each visible skill's name, description and path into the system prompt, and leaves the body out. The model loads a body with `read`. `/skill:name` followed by optional text sends the body and that text; the conversation, the queue and the title of a saved conversation show the command.
+
+Skills are read, first name wins, from each `--skill` file or directory, then `<cwd>/.pi/skills`, then `.agents/skills` in the working directory and its parents up to the Git root, then `~/.config/miniswe/skills` and `~/.agents/skills`. `~/.pi/agent/skills` is not read. `--no-skills` skips every directory except `--skill`. `--no-context-files` does not turn skills off. Each loaded file is named on stderr as `Skill:`, and a file that cannot be used with the reason. The search below one of these directories stops at 10,000 files and directories.
+
+A skill with `disable-model-invocation: true` can still be invoked with `/skill:name` and is left out of the prompt. A `read` of a skill outside the working directory still asks. **Skill files are instructions to the model**; read those of a repository you did not write.
 
 ## Limits, retries, trajectory
 
@@ -159,8 +168,8 @@ Model, limits and `--yolo` come from the command line and the environment. The c
 
 | ACP | Here |
 | --- | --- |
-| `session/new` | `cwd` must be an absolute, existing directory: where commands run and where `AGENTS.md` and the saved conversations are looked up. One session at a time; a new or resumed one closes the open one |
-| `session/prompt` | text blocks are joined; a `resource_link` becomes a line `[name](uri)`; other blocks are `-32602`. Answered at once as commands: `/h`, `/y`, `/c`, `/compact`, `/thinking` and `/session` (without an argument). `/new` and `/resume` are refused. Any other text, an unknown `/foo` too, goes to the model as a message |
+| `session/new` | `cwd` must be an absolute, existing directory: where commands run and where `AGENTS.md`, skills and the saved conversations are looked up. One session at a time; a new or resumed one closes the open one |
+| `session/prompt` | text blocks are joined; a `resource_link` becomes a line `[name](uri)`; other blocks are `-32602`. Answered at once as commands: `/h`, `/y`, `/c`, `/compact`, `/thinking` and `/session` (without an argument). `/new` and `/resume` are refused. `/skill:name` is expanded to the skill body. Any other text, an unknown `/foo` too, goes to the model as a message |
 | `delivery` | unstable RFD #1261, may change. Top-level parameter of a prompt sent while the agent works: `steer` is delivered after the running tools, `queue` (or none) when the agent would stop. The response comes when the agent takes the message. `$/cancel_request` withdraws it (`-32800`) |
 | `session/cancel`, `session/close` | stop the run; queued prompts get `-32800`, an open permission request is cancelled; after close the id gives `-32002`, and closing an id that is not open is answered with `{}` |
 | `session/list`, `session/resume` | the saved conversations, newest first (50): of the `cwd` if there is one, of every directory if it is omitted or null; resume by exact id and in the same `cwd`, with a replay of the history if `replayFrom` is `start` |
@@ -178,12 +187,13 @@ The library is `pi`. `pi::Agent` (`harness/pi/agent.h`) is the loop: `Prompt`, `
 
 ## Differences from pi
 
-Only the core harness is ported: no session tree (`/tree`, `/fork`, `/clone`), session names or search, skills, prompt templates, extensions, MCP, RPC mode, other provider APIs or images. Other differences:
+Only the core harness is ported: no session tree (`/tree`, `/fork`, `/clone`), session names or search, prompt templates, extensions, MCP, RPC mode, other provider APIs or images. Other differences:
 
 | Topic | Here |
 | --- | --- |
 | Approval | asked by default; pi runs tools directly |
 | Commands | only those [above](#commands); an unknown `/name` needs Enter twice, pi sends it at once |
+| Skills | `~/.config/miniswe/skills` and `~/.agents/skills`, not `~/.pi/agent/skills`; no `/reload`, packages or project-trust prompt |
 | `/resume` | a list in the menu, of this directory only, without search in the texts |
 | Thinking | levels from the server, pi has a catalogue of models; not shown in the conversation and not saved with it |
 | Terminal | no full-screen mode, Markdown, completion of file names, expanding of output, themes or own key settings |

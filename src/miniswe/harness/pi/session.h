@@ -25,6 +25,7 @@
 #include "miniswe/harness/pi/commands.h"
 #include "miniswe/harness/pi/session_store.h"
 #include "miniswe/harness/pi/session_view.h"
+#include "miniswe/harness/pi/skills.h"
 #include "miniswe/harness/pi/system_prompt.h"
 
 namespace miniswe::pi {
@@ -67,8 +68,8 @@ class Session {
   enum class Waiting { kNothing, kMessage, kApproval, kLimit };
 
   /// |command| supplies the working directory, which must be set, and bash's settings.
-  /// |config|'s system prompt is replaced by one built from the tools and
-  /// |context_files|. |home| is what "~" means to the tools.
+  /// |config|'s system prompt is replaced by one built from the tools,
+  /// |context_files| and |skills|. |home| is what "~" means to the tools.
   Session(openai::ChatCompletionClient* client,
           environment::Environment* environment,
           openai::ChatCompletionRequest model,
@@ -77,7 +78,8 @@ class Session {
           SessionOptions options,
           const std::vector<ContextFile>& context_files,
           const std::string& home,
-          std::unique_ptr<SessionView> view);
+          std::unique_ptr<SessionView> view,
+          std::vector<Skill> skills = {});
   /// The terminal's and the plain mode's text: a TextView over |io|.
   Session(openai::ChatCompletionClient* client,
           environment::Environment* environment,
@@ -87,7 +89,8 @@ class Session {
           SessionOptions options,
           const std::vector<ContextFile>& context_files,
           const std::string& home,
-          harness::UserIO io);
+          harness::UserIO io,
+          std::vector<Skill> skills = {});
   /// A conversation still running ends here, with kAborted.
   ~Session();
   Session(const Session&) = delete;
@@ -175,6 +178,8 @@ class Session {
   static void SetWriteLookHookForTesting(base::RepeatingClosure hook);
   /// The working directory.
   const std::string& cwd_path() const { return cwd_.value(); }
+  /// The skills loaded for this session, in discovery order.
+  const std::vector<Skill>& skills() const { return skills_; }
 
  private:
   /// Marks that |waiting| is asked, and wraps |then| as the answer: it is dropped if the
@@ -261,6 +266,7 @@ class Session {
   const std::unique_ptr<SessionView> view_;
   const base::FilePath cwd_;
   const std::string home_;
+  std::vector<Skill> skills_;
   std::unique_ptr<Agent> agent_;
   std::unique_ptr<SessionStore> store_;
   bool resumed_ = false;     ///< SetStore() gave a conversation: Run() shows it
