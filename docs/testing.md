@@ -18,6 +18,10 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release   # Debug selects DCHECK
 cmake --build build && ctest --test-dir build --output-on-failure
 ```
 
+### arm64
+
+An arm64 build (`-DFOUNDATION_ARCH=aarch64`) cannot run its tests on the x86-64 machine that made it. `tools/pack-tests.sh <build-dir> tests.tar.gz` packs the programs; on the arm64 machine unpack them at the same path as the build directory (the tests know the path of `miniswe`) and run `ctest --test-dir <build-dir>`. CI does this on an arm64 runner. On x86-64 with QEMU registered for arm64 programs, an arm64 container with the repository mounted at the same path works too. Start the programs from `sh` there: an emulated bash leaves `SIGTSTP` blocked in its children, which fails `TerminalUiSuspendAndContinue`.
+
 ## Live provider smoke tests (opt-in)
 
 The live cases are skipped unless `MINISWE_LIVE_TESTS=1`. They may spend money depending on the model:

@@ -2,7 +2,7 @@
 
 ## What is reused and what is new
 
-From the Foundation: `base::LaunchProcess` with `LaunchOptions` (`clear_environment`, `current_directory`, `fds_to_remap`, `new_process_group`; it closes all other descriptors in the child), `FileDescriptorWatcher`, timers, `ThreadPool`, callbacks, `WeakPtr`, `Environment`. POSIX, because Base has no equivalent: `pipe2`, `pidfd_open`, `waitid(WNOWAIT)`, `waitpid`, `kill` on a process group. Chromium is not modified.
+From the Foundation: `base::LaunchProcess` with `LaunchOptions` (`clear_environment`, `current_directory`, `fds_to_remap`, `new_process_group`; it closes all other descriptors in the child; `pre_exec_delegate` resets every signal to its default, which `LaunchProcess` itself does on x86-64 but not on arm64), `FileDescriptorWatcher`, timers, `ThreadPool`, callbacks, `WeakPtr`, `Environment`. POSIX, because Base has no equivalent: `pipe2`, `pidfd_open`, `waitid(WNOWAIT)`, `waitpid`, `kill` on a process group. Chromium is not modified.
 
 ## Lifecycle
 

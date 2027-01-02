@@ -1,6 +1,8 @@
 // Copyright 2026 MiniSWE++ contributors
 // Use of this source code is governed by a BSD-style license.
 
+#include <signal.h>
+
 #include <string>
 
 #include "base/environment.h"
@@ -297,6 +299,14 @@ MINISWE_TEST(ChildEnv_OverridesAndDefaults) {
   env = BuildChildEnvironment(custom, {}, parent);
   EXPECT_EQ(env.at("HOME"), std::string("/home/u"));
   EXPECT_EQ(env.at("PATH"), std::string("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"));
+}
+
+MINISWE_TEST(Signals_AllAreReset) {
+  signal(SIGPIPE, SIG_IGN);
+  signal(SIGUSR1, SIG_IGN);
+  ResetSignalsToDefault();
+  EXPECT_TRUE(signal(SIGPIPE, SIG_DFL) == SIG_DFL);
+  EXPECT_TRUE(signal(SIGUSR1, SIG_DFL) == SIG_DFL);
 }
 
 MINISWE_TEST(Status_Names) {

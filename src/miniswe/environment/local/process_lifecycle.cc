@@ -3,6 +3,8 @@
 
 #include "miniswe/environment/local/process_lifecycle.h"
 
+#include <signal.h>
+
 namespace miniswe::environment {
 
 const char* LifecycleStateToString(LifecycleState state) {
@@ -15,6 +17,10 @@ const char* LifecycleStateToString(LifecycleState state) {
     case LifecycleState::kCompleted: return "completed";
   }
   return "?";
+}
+
+void ResetSignalsToDefault() {
+  for (int number = 1; number < NSIG; ++number) signal(number, SIG_DFL);
 }
 
 bool ExecutionLifecycle::Transition(LifecycleState next) {

@@ -8,39 +8,81 @@ permissions:
   contents: read
 
 env:
-  FOUNDATION_PACKAGE_SHA256: af8b2f19c7bcb917572566e0826719b2bf8f488b561636222766f9f5d4bb832b
-  MINISWE_SNAPSHOT_SHA256: 013185e203ee86d139e4e09365a54cbeb0a97da676e9c922cf7b3637395a3f35
+  MINISWE_SNAPSHOT_SHA256: 40188f804e02be0550283a1fe8f76a67850f24c1aea9ad264304e534ed49610b
 
 jobs:
   build:
+    name: Build ${{ matrix.arch }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            sha256: e1c79bceb8f2e490a1fc7c6f11cc466b878aa58f97851a69f46319f301cee5e5
+          - arch: aarch64
+            sha256: c0afb3d8489350c79c40b955533a836a68ecac87a2a15db0b67ce13d6c5501b6
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - name: Install Ninja
         run: sudo apt-get update && sudo apt-get install -y ninja-build
       - name: Build
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DFOUNDATION_PACKAGE_SHA256="$FOUNDATION_PACKAGE_SHA256" \
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFOUNDATION_ARCH=${{ matrix.arch }} \
+            -DFOUNDATION_PACKAGE_SHA256=${{ matrix.sha256 }} \
             -DMINISWE_SNAPSHOT_SHA256="$MINISWE_SNAPSHOT_SHA256"
           cmake --build build
       - name: Test
+        if: matrix.arch == 'x86_64'
         run: ctest --test-dir build --output-on-failure --timeout 300
       - name: Package
         run: tools/package-release.sh build "$GITHUB_REF_NAME" dist
       - name: Check that the packaged binary starts on CentOS 7
+        if: matrix.arch == 'x86_64'
         run: |
           mkdir smoke && tar -C smoke --strip-components=1 -xzf dist/*.tar.gz
           docker run --rm -v "$PWD/smoke:/m:ro" quay.io/centos/centos:7 /m/miniswe --help
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: release
+          name: release-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
+      # arm64 is cross-compiled; its tests run on an arm64 machine.
+      - name: Pack the arm64 test programs
+        if: matrix.arch == 'aarch64'
+        run: tools/pack-tests.sh build arm64-tests.tar.gz
+      - if: matrix.arch == 'aarch64'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: arm64-tests
+          path: arm64-tests.tar.gz
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  arm64-test:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: arm64-tests
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-aarch64
+          path: dist
+      - name: Test
+        run: |
+          mkdir build && tar -C build -xzf arm64-tests.tar.gz
+          ctest --test-dir build --output-on-failure --timeout 300
+      - name: Check that the packaged binary starts on CentOS 7
+        run: |
+          mkdir smoke && tar -C smoke --strip-components=1 -xzf dist/*.tar.gz
+          docker run --rm -v "$PWD/smoke:/m:ro" docker.io/library/centos:7 /m/miniswe --help
 
   publish:
-    needs: build
+    needs: [build, arm64-test]
     runs-on: ubuntu-24.04
     # Only this job, which runs no downloaded code, may write to the repository.
     permissions:
@@ -48,7 +90,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: release
+          pattern: release-*
+          merge-multiple: true
           path: dist
       - name: Create the release
         env:
@@ -56,4 +99,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" \
-            --notes "Linux x86-64 binary; needs glibc 2.17 or newer and /bin/bash. Commands it runs have your permissions: this is not a sandbox. License notices of bundled components are in licenses/."
+            --notes "Linux binaries for x86-64 and arm64 (aarch64); they need glibc 2.17 or newer and /bin/bash. Commands it runs have your permissions: this is not a sandbox. License notices of bundled components are in licenses/."
